@@ -30,7 +30,7 @@ nonisolated enum PlaylistDurationFormat {
         guard duration > 0, duration.isFinite else {
             return (0, 0)
         }
-        let totalMinutes = max(Int((duration / 60).rounded()), 1)
+        let totalMinutes = max(Int(min((duration / 60).rounded(), Double(Int32.max))), 1)
         return (totalMinutes / 60, totalMinutes % 60)
     }
 }

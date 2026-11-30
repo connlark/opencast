@@ -70,6 +70,53 @@ struct AnalysisPolicyLoaderTests {
         #expect(snapshot.fallbackReason?.code == "min_app_build")
     }
 
+    @Test("A newer bundle whose playlist builder block does not decode serves its own ad detection and Chapters, without the builder")
+    func unreadableBuilderBlockKeepsTheDownload() async throws {
+        defer { cleanUp() }
+        let bundle = try PolicyTestSupport.bakedJSON(setting: [
+            (["bundle_version"], .integer(Self.goodVersion)),
+            (["features", "ad_detection", "revision"], .string("downloaded-ad-detection")),
+            (["features", "chapters_summary", "revision"], .string("downloaded-chapters")),
+            (["features", "playlist_builder", "models"], .string("none")),
+        ])
+        let signed = try PolicyTestSupport.signedWithTestKey(bundle, version: Self.goodVersion)
+
+        let snapshot = await loader(ScriptedPolicyFetcher(.documents(bundle: signed.bundle, signature: signed.signature))).refresh()
+
+        guard case .downloaded = snapshot.source else {
+            Issue.record("the download was not adopted: \(snapshot.source), \(String(describing: snapshot.fallbackReason))")
+            return
+        }
+        #expect(snapshot.adDetection(provider: .google)?.settings.revision == "downloaded-ad-detection")
+        #expect(snapshot.chaptersSummary(provider: .openai)?.settings.revision == "downloaded-chapters")
+        #expect(snapshot.playlistBuilder == nil)
+        #expect(snapshot.bundle.features.playlistBuilderRefusal == .malformed)
+    }
+
+    @Test("A newer bundle whose playlist builder limit is past its bound serves its own ad detection and Chapters, and the builder is refused when it is built")
+    func overBoundBuilderBlockKeepsTheDownload() async throws {
+        defer { cleanUp() }
+        let turns = try #require(AnalysisPolicyClamp.bounds["features.playlist_builder.limits.max_turns"])
+        let bundle = try PolicyTestSupport.bakedJSON(setting: [
+            (["bundle_version"], .integer(Self.goodVersion)),
+            (["features", "ad_detection", "revision"], .string("downloaded-ad-detection")),
+            (["features", "chapters_summary", "revision"], .string("downloaded-chapters")),
+            (["features", "playlist_builder", "limits", "max_turns"], .integer(Int(turns.upperBound) + 1)),
+        ])
+        let signed = try PolicyTestSupport.signedWithTestKey(bundle, version: Self.goodVersion)
+
+        let snapshot = await loader(ScriptedPolicyFetcher(.documents(bundle: signed.bundle, signature: signed.signature))).refresh()
+
+        guard case .downloaded = snapshot.source else {
+            Issue.record("the download was not adopted: \(snapshot.source), \(String(describing: snapshot.fallbackReason))")
+            return
+        }
+        #expect(snapshot.adDetection(provider: .google)?.settings.revision == "downloaded-ad-detection")
+        #expect(snapshot.chaptersSummary(provider: .openai)?.settings.revision == "downloaded-chapters")
+        let block = try #require(snapshot.playlistBuilder)
+        #expect(throws: PlaylistBuilderPolicyRefusal.limitBounds) { try block.builtPolicy() }
+    }
+
     @Test("An attempted widening is rejected whole and named")
     func wideningRejectedWhole() async {
         defer { cleanUp() }
@@ -291,6 +338,21 @@ struct AnalysisPolicyLoaderTests {
         #expect(snapshot.source == .baked)
         #expect(snapshot.fallbackReason == nil)
         #expect(snapshot.lastRefreshFailure == nil)
+    }
+
+    @Test("A served bundle below the baked version keeps the baked builder at the baked limits")
+    func servedBelowBakedKeepsTheBakedBuilder() async throws {
+        defer { cleanUp() }
+        let fetcher = try ScriptedPolicyFetcher(.documents(
+            bundle: PolicyTestSupport.gatewayFile("manifests/analysis-policy/v5.json"),
+            signature: PolicyTestSupport.gatewayFile("manifests/analysis-policy/v5.json.sig")
+        ))
+        let snapshot = await loader(fetcher, verifier: .pinned).refresh()
+        #expect(snapshot.source == .baked)
+        #expect(snapshot.fallbackReason == nil)
+        #expect(snapshot.lastRefreshFailure == nil)
+        let builder = try #require(snapshot.playlistBuilder).builtPolicy()
+        #expect(builder.limits.maxSessionInputTokens == 520_000)
     }
 
     @Test("A corrupted cache is re-verified on launch and ignored")

@@ -4,6 +4,7 @@ import SwiftUI
 /// isolated, so neither is this type or anything its witnesses call.
 nonisolated struct FlowLayout: Layout {
     var spacing: Double = 8
+    var alignment: HorizontalAlignment = .center
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let arrangement = arrangement(of: subviews, maxWidth: proposal.width)
@@ -18,14 +19,14 @@ nonisolated struct FlowLayout: Layout {
     }
 
     // Lines are rebuilt from the proposal, not the bounds, so placement
-    // breaks exactly where `sizeThatFits` did; the bounds only centre them.
+    // breaks exactly where `sizeThatFits` did; the bounds only align them.
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let arrangement = arrangement(of: subviews, maxWidth: proposal.width)
         let gap = CGFloat(spacing)
         var y = bounds.minY
         for line in arrangement.lines {
             let height = lineHeight(line, sizes: arrangement.sizes)
-            var x = bounds.minX + (bounds.width - lineWidth(line, sizes: arrangement.sizes)) / 2
+            var x = lineStart(width: lineWidth(line, sizes: arrangement.sizes), in: bounds)
             for offset in line {
                 let size = arrangement.sizes[offset]
                 subviews[subviews.startIndex + offset].place(
@@ -73,6 +74,16 @@ nonisolated struct FlowLayout: Layout {
             lines.append(lineStart..<sizes.count)
         }
         return (sizes, lines)
+    }
+
+    private func lineStart(width: CGFloat, in bounds: CGRect) -> CGFloat {
+        if alignment == .leading {
+            return bounds.minX
+        }
+        if alignment == .trailing {
+            return bounds.maxX - width
+        }
+        return bounds.minX + (bounds.width - width) / 2
     }
 
     private func lineWidth(_ line: Range<Int>, sizes: [CGSize]) -> CGFloat {

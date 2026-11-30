@@ -17,7 +17,7 @@ struct TranscriptAdAnalysisBanner: View {
         case .failed(let record, let isStale):
             VStack(alignment: .leading, spacing: 2) {
                 Label(
-                    isStale ? EpisodeAdAnalysisControlsView.outdatedStatusTitle : "Ad Detection Failed",
+                    isStale ? EpisodeAdFreePassPresentation.outdated.statusText : "Ad Detection Failed",
                     systemImage: "exclamationmark.triangle"
                 )
                 .font(.footnote)
@@ -31,7 +31,7 @@ struct TranscriptAdAnalysisBanner: View {
             }
             .padding(.vertical, 4)
         case .completed(_, isStale: true):
-            Label(EpisodeAdAnalysisControlsView.outdatedStatusTitle, systemImage: "megaphone")
+            Label(EpisodeAdFreePassPresentation.outdated.statusText, systemImage: "megaphone")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 4)

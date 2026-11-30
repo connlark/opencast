@@ -51,6 +51,7 @@ struct OpenCastLaunchConfiguration {
     var uiTestAnalysisKeyStorageFailures: [AnalysisUITestFixtures.KeyStorageFailure]?
     var uiTestAnalysisKeyRequiredFeature: AnalysisFeature?
     var uiTestAnalysisTransport: AnalysisUITestTransportMode?
+    var uiTestAnalysisConversationProvider: AnalysisProvider?
     var uiTestChaptersSummarySession: UITestAnalysisContinuedTaskScheduler.Mode?
     var seedsAnalysisKeyNoticeSeen: Bool
     var seedsUpNextTab = false
@@ -115,6 +116,13 @@ struct OpenCastLaunchConfiguration {
         let arguments = Set(arguments)
         let isUITesting = arguments.contains("--opencast-ui-testing")
             || environment["OPENCAST_UI_TESTING"] == "1"
+        #if DEBUG
+        // Its stores are in memory whenever the evaluation can run, with or without UI testing.
+        let requestsEvaluation = arguments.contains(PlaylistBuilderEvaluationRunner.requestArgument)
+            || environment[PlaylistBuilderEvaluationRunner.requestEnvironmentKey] == "1"
+        #else
+        let requestsEvaluation = false
+        #endif
         let shouldSeedUITestData = arguments.contains("--opencast-seed-ui-library")
             || environment["OPENCAST_SEED_UI_LIBRARY"] == "1"
         let shouldSeedAppStoreScreenshotData = arguments.contains("--opencast-seed-app-store-screenshots")
@@ -168,6 +176,8 @@ struct OpenCastLaunchConfiguration {
             || environment["OPENCAST_SEED_ANALYSIS_KEYS_LOCAL_ONLY"] == "1"
         let holdsAnalysisTransport = arguments.contains("--opencast-ui-test-analysis-transport-hold")
             || environment["OPENCAST_UI_TEST_ANALYSIS_TRANSPORT_HOLD"] == "1"
+        let shouldScriptAnalysisConversation = arguments.contains("--opencast-ui-test-analysis-conversation")
+            || environment["OPENCAST_UI_TEST_ANALYSIS_CONVERSATION"] == "1"
         let shouldForceAnalysisKeyNotice = arguments.contains("--opencast-force-analysis-key-notice")
             || environment["OPENCAST_FORCE_ANALYSIS_KEY_NOTICE"] == "1"
         let shouldGateAnalysisKeyTest = arguments.contains("--opencast-seed-analysis-key-test-gated")
@@ -237,7 +247,7 @@ struct OpenCastLaunchConfiguration {
             : .system
 
         return OpenCastLaunchConfiguration(
-            usesInMemoryStore: isUITesting,
+            usesInMemoryStore: isUITesting || requestsEvaluation,
             seedsUITestData: isUITesting && shouldSeedUITestData,
             seedsAppStoreScreenshotData: isUITesting && shouldSeedAppStoreScreenshotData,
             seedsCompletedDownload: isUITesting && shouldSeedCompletedDownload,
@@ -302,6 +312,9 @@ struct OpenCastLaunchConfiguration {
                     holds: holdsAnalysisTransport,
                     tierAnswer: AnalysisUITestTransportMode.tierAnswer(analysisTierAnswer)
                 )
+                : nil,
+            uiTestAnalysisConversationProvider: isUITesting && shouldScriptAnalysisConversation
+                ? seededAnalysisKeyProviders.first
                 : nil,
             uiTestChaptersSummarySession: isUITesting
                 ? chaptersSummarySession.flatMap(UITestAnalysisContinuedTaskScheduler.Mode.init(rawValue:))

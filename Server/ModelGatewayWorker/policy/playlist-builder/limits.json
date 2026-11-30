@@ -1,0 +1,23 @@
+{
+  "max_turns": 8,
+  "max_tool_calls": 9,
+  "max_request_chars": 500,
+  "max_drafts": 4,
+  "list_shows_about_chars": 200,
+  "list_episodes_default_rows": 50,
+  "list_episodes_max_rows": 100,
+  "search_episodes_default_rows": 25,
+  "search_episodes_max_rows": 50,
+  "snippet_chars": 200,
+  "get_episodes_max_ids": 10,
+  "get_episodes_about_chars": 700,
+  "propose_playlist_max_episodes": 200,
+  "smart_preview_rows": 10,
+  "max_result_chars": 24000,
+  "max_output_tokens": 8192,
+  "per_call_timeout_seconds": 120,
+  "max_session_input_tokens": 520000,
+  "list_shows_page_rows": 250,
+  "list_shows_max_result_chars": 100000,
+  "list_playlists_page_rows": 50
+}

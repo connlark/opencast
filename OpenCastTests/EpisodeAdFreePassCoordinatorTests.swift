@@ -15,7 +15,6 @@ struct EpisodeAdFreePassCoordinatorTests {
         #expect(outdated.primaryActionTitle == "Skip Promos & Ads")
         #expect(outdated.isPrimaryActionEnabled)
         #expect(outdated.stage == .idle)
-        #expect(EpisodeAdAnalysisControlsView.outdatedStatusTitle == "Outdated — run again")
     }
 
     @Test("First tap downloads episode and parks at model consent; second tap finishes transcript and analysis")

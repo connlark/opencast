@@ -7,22 +7,17 @@ struct SettingsAIServicesProvidersSection: View {
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
+        let features = appModel.analysisModelChoiceFeatures
         Section {
-            ForEach(AnalysisFeature.allCases, id: \.self) { feature in
-                AnalysisProviderPickerRow(title: AIServicesCopy.featureName(feature)) {
-                    AnalysisProviderPickerChip(
-                        feature: feature,
-                        options: options(for: feature),
-                        selection: appModel.effectiveAnalysisModel(for: feature),
-                        onSelect: selectModel(for: feature)
-                    )
-                }
+            ForEach(features, id: \.self) { feature in
+                modelRow(for: feature)
+                    .onAppear(perform: loadChoice(for: feature))
             }
         } header: {
             Text(AIServicesCopy.providerHeader)
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
-                Text(footer)
+                Text(footer(listsPlaylistBuilder: features.contains(.playlistBuilder)))
                 if let message = appModel.analysisProviderSelection.lastErrorMessage {
                     Text(message)
                         .foregroundStyle(.red)
@@ -35,11 +30,31 @@ struct SettingsAIServicesProvidersSection: View {
         .labelStyle(.titleAndIcon)
     }
 
-    private var footer: String {
+    private func modelRow(for feature: AnalysisFeature) -> some View {
+        AnalysisProviderPickerRow(title: AIServicesCopy.featureName(feature)) {
+            AnalysisProviderPickerChip(
+                feature: feature,
+                options: options(for: feature),
+                selection: appModel.effectiveAnalysisModel(for: feature),
+                onSelect: selectModel(for: feature)
+            )
+        }
+    }
+
+    private func footer(listsPlaylistBuilder: Bool) -> String {
+        let footer = listsPlaylistBuilder
+            ? AIServicesCopy.providersFooterWithPlaylistBuilder
+            : AIServicesCopy.providersFooter
         let trial = appModel.analysisPolicy.snapshot.bundle.trial
         return appModel.analysisTrialReachability.isHandoverWindowOpen(trialStartsAt: trial.startsAt, now: .now)
-            ? AIServicesCopy.providersFooterInHandoverWindow(date: AIServicesCopy.trialDate(trial.startsAt))
-            : AIServicesCopy.providersFooter
+            ? AIServicesCopy.providersFooterInHandoverWindow(footer, date: AIServicesCopy.trialDate(trial.startsAt))
+            : footer
+    }
+
+    private func loadChoice(for feature: AnalysisFeature) -> () -> Void {
+        {
+            appModel.analysisProviderSelection.loadChoice(for: feature, modelContext: modelContext)
+        }
     }
 
     private func options(for feature: AnalysisFeature) -> [AnalysisModelEntry] {

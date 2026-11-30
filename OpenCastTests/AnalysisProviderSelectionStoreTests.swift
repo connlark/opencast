@@ -13,6 +13,8 @@ struct AnalysisProviderSelectionStoreTests {
     private let chaptersSummaryKey = "aiServices.provider.chaptersSummary"
     private let adDetectionModelKey = "aiServices.model.adDetection"
     private let chaptersSummaryModelKey = "aiServices.model.chaptersSummary"
+    private let playlistBuilderKey = "aiServices.provider.playlistBuilder"
+    private let playlistBuilderModelKey = "aiServices.model.playlistBuilder"
     private let bothKeys: [AnalysisProvider: AnalysisKeyPresence] = [.google: .saved(synced: true), .openai: .saved(synced: false)]
     private let googleOnly: [AnalysisProvider: AnalysisKeyPresence] = [.google: .saved(synced: true), .openai: AnalysisKeyPresence.none]
     private let openAIOnly: [AnalysisProvider: AnalysisKeyPresence] = [.google: AnalysisKeyPresence.none, .openai: .saved(synced: true)]
@@ -66,6 +68,47 @@ struct AnalysisProviderSelectionStoreTests {
         #expect(store.storedChoice(for: .chaptersSummary) == .init(provider: .google, modelID: nil))
         #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: .baked)?.modelID == "gemini-3.8-flash")
         #expect(try storedValues(forKey: chaptersSummaryModelKey, in: container).isEmpty)
+    }
+
+    @Test("The launch load leaves the playlist builder's choice unread until its own load reads it")
+    func playlistBuilderChoiceLoadsLazily() throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        try LocalPreferenceRecord.upsert(key: chaptersSummaryKey, value: "google", modelContext: context)
+        try LocalPreferenceRecord.upsert(key: playlistBuilderKey, value: "openai", modelContext: context)
+        try LocalPreferenceRecord.upsert(key: playlistBuilderModelKey, value: "gpt-6.1-sol", modelContext: context)
+        try context.save()
+        let store = AnalysisProviderSelectionStore()
+
+        store.load(modelContext: context)
+        #expect(store.storedChoices == [.chaptersSummary: .init(provider: .google, modelID: nil)])
+
+        store.loadChoice(for: .playlistBuilder, modelContext: context)
+        #expect(store.storedChoice(for: .playlistBuilder) == .init(provider: .openai, modelID: "gpt-6.1-sol"))
+    }
+
+    @Test(
+        "AI Services offers a playlist builder model choice only with the flag on and a key saved",
+        arguments: [
+            (false, true, [AnalysisFeature.adDetection, .chaptersSummary]),
+            (true, false, [AnalysisFeature.adDetection, .chaptersSummary]),
+            (true, true, [AnalysisFeature.adDetection, .chaptersSummary, .playlistBuilder]),
+        ]
+    )
+    func playlistBuilderModelChoiceIsGated(isEnabled: Bool, seedsKey: Bool, expected: [AnalysisFeature]) async {
+        let seeded: [AnalysisProvider: (AnalysisProviderKey, syncs: Bool)] = seedsKey
+            ? [.google: (AnalysisKeyFixtures.key(AnalysisKeyFixtures.googleText), syncs: true)]
+            : [:]
+        let appModel = OpenCastAppModel(
+            localLibraryCacheStore: SQLiteLocalLibraryCacheStore.inMemory(),
+            analysisPolicy: .fixed(.baked),
+            analysisKeys: AnalysisProviderKeyStore(storage: InMemoryAnalysisProviderKeyStorage(seeded: seeded)),
+            allowsAutomaticFeedRefresh: false,
+            isPlaylistBuilderEnabled: isEnabled
+        )
+        await appModel.analysisKeys.refreshPresences()
+
+        #expect(appModel.analysisModelChoiceFeatures == expected)
     }
 
     @Test("A failed save keeps the previous choice and reports the error")

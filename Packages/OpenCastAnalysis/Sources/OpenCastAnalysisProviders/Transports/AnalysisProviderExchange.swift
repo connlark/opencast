@@ -53,28 +53,71 @@ struct AnalysisProviderExchange: Sendable {
         interpret: (String) -> AnalysisProviderInterpretation,
         classify: (_ status: Int, _ retryAfter: String?, _ body: String) -> AnalysisProviderErrorClassification
     ) async throws(AnalysisTransportError) -> AnalysisProviderReply {
+        do throws(AnalysisProviderErrorClassification) {
+            return try await exchange(
+                timeoutSeconds: request.timeoutSeconds,
+                refusal: refusal,
+                perform: perform,
+                interpret: { text in
+                    let interpretation = interpret(text)
+                    return Interpreted(value: interpretation.reply, finishReason: interpretation.finishReason, usage: interpretation.usage)
+                },
+                classify: classify,
+                record: { measures, failure, cancelled in record(request, measures, failure: failure, cancelled: cancelled) }
+            )
+        } catch {
+            throw error.transport
+        }
+    }
+
+    struct Interpreted<Value> {
+        var value: Value
+        var finishReason: AnalysisFinishReason?
+        var usage: AnalysisBilledUsage?
+    }
+
+    /// One send: admission, the pre-dispatch check, the exchange, classification, and exactly one
+    /// `record` call whatever the ending.
+    func exchange<Value>(
+        timeoutSeconds: Double,
+        refusal: AnalysisProviderErrorClassification?,
+        perform: (_ deadline: Double, _ waits: AnalysisSendWaitMeter) async throws(AnalysisHTTPFailure) -> AnalysisHTTPResponse,
+        interpret: (String) -> Interpreted<Value>,
+        classify: (_ status: Int, _ retryAfter: String?, _ body: String) -> AnalysisProviderErrorClassification,
+        record: (_ measures: Measures, _ failure: AnalysisProviderFailure?, _ cancelled: Bool) -> Void
+    ) async throws(AnalysisProviderErrorClassification) -> Value {
         let start = clock.now()
-        let deadline = start + AnalysisProviderLimits.waitSeconds(request.timeoutSeconds)
-        var outcome = Outcome(request: request, provider: provider)
+        let deadline = start + AnalysisProviderLimits.waitSeconds(timeoutSeconds)
+        var measures = Measures()
+        /// A send the run cancelled carries no listener-facing failure: the provider said nothing.
+        func finish(_ classification: AnalysisProviderErrorClassification) -> AnalysisProviderErrorClassification {
+            measures.freeTier = classification.freeTier
+            if Task.isCancelled, measures.status == nil {
+                record(measures, nil, true)
+            } else {
+                record(measures, classification.listener, false)
+            }
+            return classification
+        }
         if let refusal {
-            throw finish(&outcome, refusal)
+            throw finish(refusal)
         }
         if let pacer {
             switch await pacer.admit(deadline: deadline) {
             case .admitted(let waited):
-                outcome.pacedSeconds = waited
+                measures.pacedSeconds = waited
             case .deadlinePassed:
-                outcome.pacedSeconds = clock.now() - start
+                measures.pacedSeconds = clock.now() - start
                 let listener: AnalysisProviderFailure = await pacer.isSerial ? .rateLimited : .timeout
-                throw finish(&outcome, .init(transport: .timeout, listener: listener))
+                throw finish(.init(transport: .timeout, listener: listener))
             case .cancelled:
-                throw finish(&outcome, .init(.network))
+                throw finish(.init(.network))
             }
         }
         // After admission, so what the send waited for cannot outlast it.
         if let preDispatch, let refusal = await preDispatch() {
             await pacer?.release()
-            throw finish(&outcome, refusal)
+            throw finish(refusal)
         }
         let admitted = clock.now()
         let waits = AnalysisSendWaitMeter()
@@ -84,15 +127,15 @@ struct AnalysisProviderExchange: Sendable {
             response = try await perform(deadline, waits)
         } catch {
             await pacer?.release()
-            outcome.note(exchangeFrom: admitted, to: clock.now(), waits: waits.seconds)
-            throw finish(&outcome, .init(error))
+            measures.note(exchangeFrom: admitted, to: clock.now(), waits: waits.seconds)
+            throw finish(.init(error))
         }
-        outcome.note(exchangeFrom: admitted, to: clock.now(), waits: waits.seconds)
-        outcome.status = response.status
+        measures.note(exchangeFrom: admitted, to: clock.now(), waits: waits.seconds)
+        measures.status = response.status
         // The body must be UTF-8 whatever the status.
         guard let text = String(validating: response.body, as: UTF8.self) else {
             await pacer?.release()
-            throw finish(&outcome, .invalidEncoding)
+            throw finish(.invalidEncoding)
         }
         guard (200..<300).contains(response.status) else {
             let classification = classify(response.status, response.retryAfter, text)
@@ -104,19 +147,17 @@ struct AnalysisProviderExchange: Sendable {
             } else {
                 await pacer?.release()
             }
-            throw finish(&outcome, classification)
+            throw finish(classification)
         }
         await pacer?.release()
         let interpretation = interpret(text)
-        outcome.finishReason = interpretation.finishReason
-        outcome.usage = interpretation.usage
-        record(outcome, failure: nil)
-        return interpretation.reply
+        measures.finishReason = interpretation.finishReason
+        measures.usage = interpretation.usage
+        record(measures, nil, false)
+        return interpretation.value
     }
 
-    struct Outcome {
-        var request: AnalysisProviderRequest
-        var provider: AnalysisProvider
+    struct Measures {
         var status: Int?
         var finishReason: AnalysisFinishReason?
         var usage: AnalysisBilledUsage?
@@ -131,33 +172,21 @@ struct AnalysisProviderExchange: Sendable {
         }
     }
 
-    /// A send the run cancelled carries no listener-facing failure: the provider said nothing.
-    private func finish(_ outcome: inout Outcome, _ classification: AnalysisProviderErrorClassification) -> AnalysisTransportError {
-        outcome.freeTier = classification.freeTier
-        if Task.isCancelled, outcome.status == nil {
-            record(outcome, failure: nil, cancelled: true)
-        } else {
-            record(outcome, failure: classification.listener)
-        }
-        return classification.transport
-    }
-
-    private func record(_ outcome: Outcome, failure: AnalysisProviderFailure?, cancelled: Bool = false) {
-        let request = outcome.request
+    private func record(_ request: AnalysisProviderRequest, _ measures: Measures, failure: AnalysisProviderFailure?, cancelled: Bool) {
         let send = AnalysisProviderSendRecord(
             provider: provider,
             modelID: Self.observableModelID(request.model.modelID, verifier: verifier),
             feature: request.feature,
             purpose: request.purpose,
             sendIndex: request.sendIndex,
-            status: outcome.status,
-            finishReason: outcome.finishReason,
+            status: measures.status,
+            finishReason: measures.finishReason,
             failure: failure,
             cancelled: cancelled,
-            freeTier: outcome.freeTier,
-            usage: outcome.usage,
-            pacedSeconds: outcome.pacedSeconds,
-            exchangeSeconds: outcome.exchangeSeconds
+            freeTier: measures.freeTier,
+            usage: measures.usage,
+            pacedSeconds: measures.pacedSeconds,
+            exchangeSeconds: measures.exchangeSeconds
         )
         observer?.record(send)
         logger.log(Self.line(send))
@@ -199,7 +228,7 @@ struct AnalysisProviderExchange: Sendable {
         }
     }
 
-    private static func milliseconds(_ seconds: Double) -> Int {
+    static func milliseconds(_ seconds: Double) -> Int {
         seconds.isFinite ? Int((max(seconds, 0) * 1000).rounded()) : 0
     }
 }

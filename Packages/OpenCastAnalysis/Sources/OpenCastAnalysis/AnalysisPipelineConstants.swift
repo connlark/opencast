@@ -1,6 +1,7 @@
 public enum AnalysisFeature: String, Sendable, Hashable, CaseIterable, Codable {
     case adDetection = "ad_detection"
     case chaptersSummary = "chapters_summary"
+    case playlistBuilder = "playlist_builder"
 }
 
 /// Each value must equal the ad-analysis service's constant of the same meaning.

@@ -9,6 +9,7 @@ import {
   CodeXml,
   CreditCard,
   ListMusic,
+  ListPlus,
   Lock,
   Mail,
   Rss,
@@ -33,7 +34,7 @@ export const metadata: Metadata = createPageMetadata({
 });
 
 const effectiveDate = "June 21, 2026";
-const lastUpdated = "November 7, 2026";
+const lastUpdated = "November 29, 2026";
 
 // The in-app notice shown once before the first Recap or Ask request. The
 // sentences below are the app's own words and the section repeats them
@@ -47,6 +48,11 @@ const recapDisclosure =
 const playlistDisclosure =
   "This show’s name, its episode titles, dates, lengths and short descriptions, and your request are sent to Apple’s Private Cloud Compute to answer. Apple does not store them. Your audio and transcripts are never sent. Playlists you save sync through your iCloud like any other playlist.";
 
+// The Build a Playlist consent step as the app shows it for Google, its list
+// run into the sentence. Change the two together.
+const playlistBuilderConsent =
+  "To build a playlist, opencast sends Google your request, today’s date, and details of your shows and episodes: titles, authors, languages, descriptions, dates, lengths, episode counts, which episodes you have played or started, and your playlists’ names and rules. It goes straight from this device to Google with your key, under Google’s terms and your account’s settings there. opencast receives none of it. Audio, transcripts, your private notes, and the feed addresses and links in your library are never sent. You can turn this off in Settings › AI Services.";
+
 const tocItems = [
   { id: "short-version", label: "The short version" },
   { id: "on-your-device", label: "On your device" },
@@ -57,6 +63,7 @@ const tocItems = [
   { id: "ad-detection-and-chapters", label: "Your AI provider" },
   { id: "recap-and-ask", label: "Recap and Ask on Apple Intelligence" },
   { id: "ai-playlists", label: "Make a Playlist on Apple Intelligence" },
+  { id: "build-a-playlist", label: "Build a Playlist on your own AI key" },
   { id: "purchases", label: "Purchases" },
   { id: "how-services-verify-the-app", label: "How services verify the app" },
   { id: "your-choices-and-deletion", label: "Your choices and deletion" },
@@ -161,7 +168,10 @@ export default function PrivacyPage() {
                   Every cloud feature is opt-in. When you use one, opencast
                   sends only what that job needs and deletes it when the job
                   is done. With your own AI key, the text goes straight to
-                  your provider instead, under its terms. From version
+                  your provider instead, under its terms. Build a Playlist,
+                  from version 2026.12.1, sends that provider details of your
+                  shows, episodes and what you have played, and only after you
+                  allow it. From version
                   2026.11.2 and until January 1, 2027, ad detection with a
                   Google key on the free tier goes through opencast&apos;s
                   trial service, as a run without a key does.
@@ -196,8 +206,9 @@ export default function PrivacyPage() {
                   device: subscriptions, episode lists, playback progress,
                   downloads, transcripts, ad-break analyses, generated chapters
                   and summaries, recaps, feed and artwork caches, downloaded
-                  Whisper models, and your settings. None of it is sent
-                  anywhere by default.
+                  Whisper models, and your settings. By default none of it goes
+                  to opencast or to an AI provider; iCloud sync, described
+                  next, is the one path that is on when your iCloud is.
                 </p>
                 <p>
                   Settings › Delete Data removes all of it and asks the opencast
@@ -600,8 +611,130 @@ export default function PrivacyPage() {
               </PolicyArticleSection>
 
               <PolicyArticleSection
-                id="purchases"
+                id="build-a-playlist"
                 index="09"
+                icon={<ListPlus aria-hidden="true" />}
+                title="Build a Playlist on your own AI key"
+                tags={[
+                  optIn,
+                  { label: "Google Gemini" },
+                  { label: "OpenAI" },
+                  { label: "Beta" },
+                ]}
+              >
+                <p>
+                  Build a Playlist drafts a playlist across all the shows you
+                  follow from a request you type: a list of episodes, or a
+                  smart playlist that keeps filling. It is in opencast from
+                  version 2026.12.1, runs only on your own Google or OpenAI
+                  key, and is labelled Beta in the app. A model at that
+                  provider looks through your library with a few lookups that
+                  run on your device, and the app shows each one as it
+                  happens. Nothing is sent until you have allowed that
+                  provider, and the app asks in these words:
+                </p>
+                <figure className="policy-quote">
+                  <blockquote>
+                    <p>{playlistBuilderConsent}</p>
+                  </blockquote>
+                  <figcaption>
+                    The question in the app, asked once for each provider
+                    before the first request. With an OpenAI key it names
+                    OpenAI.
+                  </figcaption>
+                </figure>
+                <ul className="policy-list">
+                  <li>
+                    Your provider receives your request and anything you type
+                    after it, as you typed them; the date and weekday on your
+                    device when the conversation starts; and what the model
+                    looks up. For a show that is its title, author, language, a
+                    short description, how many episodes it has and how many
+                    are unplayed, and the date of its newest episode. For an
+                    episode it is its title, date, length, which show it
+                    belongs to, a description, and whether it is unplayed, in
+                    progress, or played. The description is the
+                    publisher&apos;s summary, or the start of its show notes
+                    when there is none, or the passage of them that matched a
+                    search. For a playlist it is its name, its kind, how many
+                    episodes a manual one holds, and a smart one&apos;s rule.
+                  </li>
+                  <li>
+                    Shows and episodes are named to the model by short labels
+                    made for that conversation, never by the app&apos;s own
+                    identifiers. When the model proposes a playlist, the app
+                    answers with what it accepted: for a list, how many
+                    episodes and their total length; for a smart playlist, how
+                    many episodes match now and the first few of them. Each
+                    request also carries opencast&apos;s fixed instructions and
+                    the list of lookups the model may use.
+                  </li>
+                  <li>
+                    Never sent: your audio, transcripts, private notes, how far
+                    you are into an episode, which of your playlists holds
+                    which episode, your downloads, your queue, and your time
+                    zone. Feed, audio and artwork addresses are never sent. Web
+                    links and email addresses in a title, an author&apos;s
+                    name, a description or a playlist&apos;s name are taken
+                    out before the text goes; a site&apos;s name written on its
+                    own, with a capital letter and no path, is left in. Your
+                    request goes as you typed it, so a link you type is sent.
+                  </li>
+                  <li>
+                    It goes straight from your device to the provider with your
+                    key. opencast&apos;s servers are not in that path and
+                    receive none of it, and opencast&apos;s trial service is
+                    never used for this feature.
+                  </li>
+                  <li>
+                    Each request that carries your words or your library asks
+                    the provider not to keep the conversation for later use.
+                    What it logs beyond that, and whether it may use your data,
+                    is set by its API terms and your own account&apos;s
+                    settings with it, as described under Your AI provider.
+                  </li>
+                  <li>
+                    With a Google key, opencast first checks that the key has
+                    billing set up, with the same small fixed request described
+                    under Your AI provider, which carries none of your content.
+                    It checks at the start of each conversation, and when Google
+                    answers that the key is on its free tier, nothing about
+                    your library is sent with it. If Google first says so later
+                    in a conversation, opencast stops sending.
+                  </li>
+                  <li>
+                    The draft lives only in the open sheet, and your request is
+                    not kept. A playlist you save is an ordinary playlist that
+                    syncs through your private iCloud like any other. A smart
+                    playlist&apos;s rule runs on your device afterwards and
+                    sends nothing.
+                  </li>
+                  <li>
+                    On your device, opencast keeps the token counts your
+                    provider reported and a short record of each run for
+                    diagnostics: the model, how many steps it took, how it
+                    ended. That record holds no title, no request and no search
+                    text.
+                  </li>
+                  <li>
+                    To stop, turn off the provider&apos;s switch under Build a
+                    Playlist in Settings › AI Services, and Build a Playlist
+                    asks again before it sends that provider anything; if the
+                    app cannot save that change, it tells you. The switch is
+                    for this feature only. Delete Data clears your answer too.
+                    opencast never runs Build a Playlist on its own.
+                  </li>
+                </ul>
+                <DataPathFacts
+                  leaves="Your request, today's date, and details of your shows, episodes and playlists: titles, authors, languages, descriptions, dates, lengths, episode counts, and which episodes you have played or started."
+                  receiver="Google or OpenAI, whichever key you chose, straight from your device and under your own account. No opencast server is in the path."
+                  kept="Nothing by opencast. Each request that carries your library asks the provider not to keep it; what the provider logs is set by its API terms and your account's settings."
+                />
+              </PolicyArticleSection>
+
+              <PolicyArticleSection
+                id="purchases"
+                index="10"
                 icon={<CreditCard aria-hidden="true" />}
                 title="Purchases"
                 tags={[{ label: "App Store" }]}
@@ -639,7 +772,7 @@ export default function PrivacyPage() {
 
               <PolicyArticleSection
                 id="how-services-verify-the-app"
-                index="10"
+                index="11"
                 icon={<ShieldCheck aria-hidden="true" />}
                 title="How services verify the app"
                 tags={[{ label: "Apple App Attest" }, { label: "Cloudflare" }]}
@@ -666,15 +799,16 @@ export default function PrivacyPage() {
 
               <PolicyArticleSection
                 id="your-choices-and-deletion"
-                index="11"
+                index="12"
                 icon={<Lock aria-hidden="true" />}
                 title="Your choices and deletion"
               >
                 <p>
                   Every cloud feature is opt-in and has an on-device
                   alternative. Turn notifications off in Settings, keep
-                  transcription on the device, leave Recap, Ask, and Make a
-                  Playlist untapped, or use Delete Data to erase local data
+                  transcription on the device, leave Recap, Ask, Make a
+                  Playlist, and Build a Playlist untapped, or use Delete Data
+                  to erase local data
                   and ask every opencast service this app uses to forget this
                   install. If a service can&apos;t be reached, the
                   next Delete Data asks again. Your own AI keys
@@ -690,7 +824,7 @@ export default function PrivacyPage() {
 
               <PolicyArticleSection
                 id="what-opencast-never-does"
-                index="12"
+                index="13"
                 icon={<Ban aria-hidden="true" />}
                 title="What opencast never does"
               >
@@ -705,7 +839,7 @@ export default function PrivacyPage() {
 
               <PolicyArticleSection
                 id="open-source"
-                index="13"
+                index="14"
                 icon={<CodeXml aria-hidden="true" />}
                 title="Open source"
               >
@@ -722,7 +856,7 @@ export default function PrivacyPage() {
 
               <PolicyArticleSection
                 id="changes-and-contact"
-                index="14"
+                index="15"
                 icon={<Mail aria-hidden="true" />}
                 title="Changes and contact"
               >

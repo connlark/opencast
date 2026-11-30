@@ -2,7 +2,7 @@ import Foundation
 import OpenCastAnalysis
 import OpenCastAnalysisProviders
 
-nonisolated struct AnalysisUITestTransportMode: Sendable, Hashable {
+nonisolated struct AnalysisUITestTransportMode: Sendable {
     enum Answer: String, Sendable, Hashable {
         case fixture
         case invalidKey = "invalid-key"
@@ -15,6 +15,7 @@ nonisolated struct AnalysisUITestTransportMode: Sendable, Hashable {
     var answer: Answer
     var holds: Bool
     var tierAnswer = AnalysisTierCheckResult.inconclusive
+    var conversationClient: (any AnalysisHTTPClient)? = nil
 
     static func tierAnswer(_ rawValue: String?) -> AnalysisTierCheckResult {
         switch rawValue {
@@ -47,6 +48,7 @@ nonisolated struct AnalysisUITestFixtureTransport: AnalysisProviderTransport {
             let body: String? = switch request.feature {
             case .adDetection: Self.adBody(for: request)
             case .chaptersSummary: ChaptersSummaryFixtureAnswer.geminiBody(for: request)
+            case .playlistBuilder: nil
             }
             guard let body else {
                 record(request, status: 400, failure: .requestRejected)

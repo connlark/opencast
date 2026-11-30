@@ -5,23 +5,36 @@ nonisolated struct EpisodeSearchIndexRequest: Sendable {
     let mode: EpisodeSearchMode
     let activePodcastIDs: Set<String>
     let allowedEpisodeIDs: Set<String>?
+    let includesTranscripts: Bool
+    /// How many of the leading hits get a summary or show-notes snippet.
+    let snippetHitLimit: Int
     let limit: Int
 
     /// A top-K safety bound, not a presentation cap: no real library should reach it.
     static let defaultLimit = 1000
+    static let maximumLimit = 2 * defaultLimit
+    static let defaultSnippetHitLimit = 10
 
     init(
         query: String,
         mode: EpisodeSearchMode,
         activePodcastIDs: Set<String>,
         allowedEpisodeIDs: Set<String>? = nil,
+        includesTranscripts: Bool = true,
+        snippetHitLimit: Int = EpisodeSearchIndexRequest.defaultSnippetHitLimit,
         limit: Int = EpisodeSearchIndexRequest.defaultLimit
     ) {
         self.query = query
         self.mode = mode
         self.activePodcastIDs = activePodcastIDs
         self.allowedEpisodeIDs = allowedEpisodeIDs
-        self.limit = max(1, min(limit, 2 * EpisodeSearchIndexRequest.defaultLimit))
+        self.includesTranscripts = includesTranscripts
+        self.snippetHitLimit = snippetHitLimit
+        self.limit = max(1, min(limit, EpisodeSearchIndexRequest.maximumLimit))
+    }
+
+    var searchesTranscripts: Bool {
+        mode == .fullText && includesTranscripts
     }
 }
 

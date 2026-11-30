@@ -38,6 +38,9 @@ final class AnalysisRouteResolver {
 
     /// A trial resume needs no unit: the trial already admitted the run.
     func resolve(feature: AnalysisFeature, resumingRunID: String? = nil) async -> AnalysisRouteResolution {
+        guard feature != .playlistBuilder else {
+            return .keyRequired(.noKey, feature: feature)
+        }
         trialReachability.start()
         let snapshot = policy.snapshot
         if let resumingRunID, let record = runs.record(id: resumingRunID), record.feature == feature,
@@ -135,44 +138,86 @@ final class AnalysisRouteResolver {
         )
     }
 
-    /// Reads each key from the Keychain itself, never a presence cache that may be unread. A failed
-    /// read is `keychainUnreadable`, never "no key", unless the stored choice read a key; `nil`
-    /// means no provider holds one.
+    func resolvePlaylistBuilder() -> PlaylistBuilderRouteResolution {
+        guard let active = policy.playlistBuilder() else {
+            return .unavailable
+        }
+        let snapshot = policy.snapshot
+        let choice = storedChoice(.playlistBuilder)
+        let pick: KeyedEntry<AnalysisModelEntry>?
+        do {
+            pick = try keyedEntry(stored: choice?.provider) { provider in
+                AnalysisProviderSelectionStore.effectiveModel(for: .playlistBuilder, provider: provider, stored: choice, snapshot: snapshot)
+            }
+        } catch {
+            return .keyRequired(.keychainUnreadable)
+        }
+        guard let pick else {
+            return .keyRequired(.noKey)
+        }
+        return .route(PlaylistBuilderRoute(
+            provider: pick.provider,
+            key: pick.key,
+            model: pick.entry,
+            block: active.block,
+            policy: active.policy,
+            bundleVersion: active.bundleVersion
+        ))
+    }
+
     private func directResolution(feature: AnalysisFeature, snapshot: AnalysisPolicySnapshot) -> AnalysisRouteResolution? {
         let choice = storedChoice(feature)
-        let stored = choice?.provider
-        var eligible: [(provider: AnalysisProvider, key: AnalysisProviderKey, policy: AnalysisRoutePolicy)] = []
-        var unreadable = false
-        for provider in AnalysisProvider.allCases {
-            guard let routePolicy = Self.directPolicy(feature: feature, provider: provider, stored: choice, snapshot: snapshot) else {
-                continue
+        let pick: KeyedEntry<AnalysisRoutePolicy>?
+        do {
+            pick = try keyedEntry(stored: choice?.provider) { provider in
+                Self.directPolicy(feature: feature, provider: provider, stored: choice, snapshot: snapshot)
             }
-            do {
-                if let key = try keys.key(for: provider) {
-                    eligible.append((provider, key, routePolicy))
-                }
-            } catch {
-                unreadable = true
-            }
-        }
-        let storedMatch = stored.flatMap { stored in eligible.first { $0.provider == stored } }
-        if storedMatch == nil, unreadable {
+        } catch {
             return .keyRequired(.keychainUnreadable, feature: feature)
         }
-        guard let pick = storedMatch ?? AnalysisProviderSelectionStore
-            .effectiveProvider(stored: stored, eligible: eligible.map(\.provider))
-            .flatMap({ provider in eligible.first { $0.provider == provider } })
-        else {
+        guard let pick else {
             return nil
         }
         return AnalysisRouteResolution(
             feature: feature,
             route: .direct(provider: pick.provider),
-            policy: pick.policy,
+            policy: pick.entry,
             key: pick.key,
             resumingRunID: nil,
             trialExchange: nil
         )
+    }
+
+    private typealias KeyedEntry<Entry> = (provider: AnalysisProvider, key: AnalysisProviderKey, entry: Entry)
+
+    /// Reads each key from the Keychain itself, never a presence cache that may be unread. A failed
+    /// read throws, never "no key", unless the stored choice read a key; `nil` means no provider
+    /// with an entry holds one.
+    private func keyedEntry<Entry>(
+        stored: AnalysisProvider?,
+        entry: (AnalysisProvider) -> Entry?
+    ) throws(AnalysisProviderKeyStoreError) -> KeyedEntry<Entry>? {
+        var eligible: [KeyedEntry<Entry>] = []
+        var failure: AnalysisProviderKeyStoreError?
+        for provider in AnalysisProvider.allCases {
+            guard let providerEntry = entry(provider) else {
+                continue
+            }
+            do throws(AnalysisProviderKeyStoreError) {
+                if let key = try keys.key(for: provider) {
+                    eligible.append((provider, key, providerEntry))
+                }
+            } catch {
+                failure = error
+            }
+        }
+        let storedMatch = stored.flatMap { stored in eligible.first { $0.provider == stored } }
+        if storedMatch == nil, let failure {
+            throw failure
+        }
+        return storedMatch ?? AnalysisProviderSelectionStore
+            .effectiveProvider(stored: stored, eligible: eligible.map(\.provider))
+            .flatMap { provider in eligible.first { $0.provider == provider } }
     }
 
     /// `nil` resolves the run as a new one.
@@ -244,6 +289,7 @@ final class AnalysisRouteResolver {
         switch feature {
         case .adDetection: snapshot.adDetection(model: model).map(AnalysisRoutePolicy.adDetection)
         case .chaptersSummary: snapshot.chaptersSummary(model: model).map(AnalysisRoutePolicy.chaptersSummary)
+        case .playlistBuilder: nil
         }
     }
 
@@ -262,6 +308,8 @@ final class AnalysisRouteResolver {
                 return nil
             }
             return .chaptersSummary(entry)
+        case .playlistBuilder:
+            return nil
         }
     }
 }

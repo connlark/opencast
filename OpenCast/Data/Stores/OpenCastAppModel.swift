@@ -58,6 +58,12 @@ final class OpenCastAppModel {
     let upNextQueue: UpNextQueueStore
     let playlists: PlaylistStore
     let playlistDisplaySettings: PlaylistDisplaySettingsStore
+    let isPlaylistBuilderEnabled: Bool
+    @ObservationIgnored private var playlistBuilderConsentStore: PlaylistBuilderConsentStore?
+    /// Weak, and made with the first session: the sheet that opens a session owns it.
+    @ObservationIgnored private var playlistBuilderSessions: NSHashTable<PlaylistBuilderSession>?
+    @ObservationIgnored private var playlistBuilderSummaryWrite: Task<Void, Never>?
+    @ObservationIgnored private var playlistBuilderDataGeneration = 0
     let adFreePassBackgroundSession: EpisodeAdFreePassBackgroundSession
     let transcriptGenerationBackgroundSession: EpisodeTranscriptGenerationBackgroundSession
     let remoteTranscriptionBackgroundSession: EpisodeRemoteTranscriptionBackgroundSession
@@ -270,7 +276,8 @@ final class OpenCastAppModel {
         siriMediaDiscovery: SiriMediaDiscovery = SiriMediaDiscovery(),
         unsubscribeSidecarCleanupOverride: ((String, [String], ModelContext) throws -> Void)? = nil,
         legacyLocalPlaylists: LegacyLocalPlaylistSnapshot? = nil,
-        playlistMigrationDefaults: UserDefaults = .standard
+        playlistMigrationDefaults: UserDefaults = .standard,
+        isPlaylistBuilderEnabled: Bool = PlaylistBuilderFeatureFlags.isEnabledForProcess
     ) {
         // Before any session configuration is built: configurations capture
         // the user agent at creation time.
@@ -455,6 +462,7 @@ final class OpenCastAppModel {
         pendingLegacyLocalPlaylists = legacyLocalPlaylists
         self.playlistMigrationDefaults = playlistMigrationDefaults
         self.playlistDisplaySettings = playlistDisplaySettings
+        self.isPlaylistBuilderEnabled = isPlaylistBuilderEnabled
         self.adFreePassBackgroundSession = adFreePassBackgroundSession
         self.transcriptGenerationBackgroundSession = transcriptGenerationBackgroundSession
         self.remoteTranscriptionBackgroundSession = remoteTranscriptionBackgroundSession
@@ -465,8 +473,16 @@ final class OpenCastAppModel {
         self.playback = playback ?? AVFoundationPlaybackController(
             nowPlayingArtworkLoader: SharedNowPlayingArtworkLoader()
         )
-        self.playback.setEventLogHandler { message in
-            Task { await PlaybackEventLog.shared.record(message) }
+        #if DEBUG
+        let logsPlaybackEvents = !PlaylistBuilderEvaluationRunner.isRequested
+        #else
+        let logsPlaybackEvents = true
+        #endif
+        // A check launch writes nothing to the listener's playback log.
+        if logsPlaybackEvents {
+            self.playback.setEventLogHandler { message in
+                Task { await PlaybackEventLog.shared.record(message) }
+            }
         }
         skipZones = PlaybackSkipZoneCoordinator(
             playback: self.playback,
@@ -2798,6 +2814,92 @@ final class OpenCastAppModel {
         )
     }
 
+    /// In this order, so nothing of the builder or the policy is read for a listener without the
+    /// flag or a key.
+    var isPlaylistBuilderEligible: Bool {
+        isPlaylistBuilderEnabled
+            && hasPlaylistBuilderKey
+            && !analysisProviderSelection.eligibleProviders(
+                for: .playlistBuilder,
+                presences: analysisKeys.presences,
+                snapshot: analysisPolicy.snapshot
+            ).isEmpty
+            && analysisPolicy.playlistBuilder() != nil
+    }
+
+    /// A key saved for a provider the builder can use, whatever the policy holds now.
+    var hasPlaylistBuilderKey: Bool {
+        AnalysisProvider.allCases.contains { (analysisKeys.presences[$0] ?? .none).isSaved }
+    }
+
+    var playlistBuilderEntryProvider: AnalysisProvider? {
+        isPlaylistBuilderEligible ? effectiveAnalysisProvider(for: .playlistBuilder) : nil
+    }
+
+    /// Made on first use, so a listener who never opens the builder never makes it.
+    var playlistBuilderConsent: PlaylistBuilderConsentStore {
+        if let playlistBuilderConsentStore {
+            return playlistBuilderConsentStore
+        }
+        let store = PlaylistBuilderConsentStore()
+        playlistBuilderConsentStore = store
+        return store
+    }
+
+    func makePlaylistBuilderSession() -> PlaylistBuilderSession {
+        let session = PlaylistBuilderSession(PlaylistBuilderSessionDependencies(
+            isEnabled: isPlaylistBuilderEnabled,
+            library: library,
+            playlists: playlists,
+            policy: analysisPolicy,
+            keys: analysisKeys,
+            selection: analysisProviderSelection,
+            routes: analysisRoutes,
+            transports: analysisTransports,
+            usage: analysisUsage,
+            consent: playlistBuilderConsent,
+            downloadRecords: { [downloads] in downloads.records },
+            writeSummary: { [weak self] summary in self?.writePlaylistBuilderSummary(summary) },
+            now: { .now }
+        ))
+        // Made already ended while Delete Data runs, so it reads nothing back from the rows it wipes.
+        if isNukingData {
+            session.endForDataNuke()
+        }
+        let sessions = playlistBuilderSessions ?? NSHashTable<PlaylistBuilderSession>.weakObjects()
+        sessions.add(session)
+        playlistBuilderSessions = sessions
+        return session
+    }
+
+    /// In order, so a later summary of a run overwrites an earlier one under the same run id; a
+    /// write still queued when Delete Data starts is dropped.
+    private func writePlaylistBuilderSummary(_ summary: PlaylistBuilderRunSummary) {
+        let previous = playlistBuilderSummaryWrite
+        let generation = playlistBuilderDataGeneration
+        playlistBuilderSummaryWrite = Task {
+            await previous?.value
+            guard generation == playlistBuilderDataGeneration else {
+                return
+            }
+            await Self.storePlaylistBuilderSummary(summary)
+        }
+    }
+
+    @concurrent
+    private static func storePlaylistBuilderSummary(_ summary: PlaylistBuilderRunSummary) async {
+        PlaylistBuilderRunSummaryStore.write(summary)
+    }
+
+    private func endPlaylistBuilderSessionsForDataNuke() async {
+        playlistBuilderDataGeneration += 1
+        for session in playlistBuilderSessions?.allObjects ?? [] {
+            session.endForDataNuke()
+        }
+        playlistBuilderConsentStore?.resetAfterDataNuke()
+        await playlistBuilderSummaryWrite?.value
+    }
+
     func cancelAnalysisRuns(onProvider provider: AnalysisProvider) {
         if adAnalyses.activeDirectProvider == provider {
             adAnalyses.cancelActiveRun(reason: .keyRemoved)
@@ -2871,6 +2973,7 @@ final class OpenCastAppModel {
         await notificationSettings.deleteInstallIfRegistered()
         library.prepareForDataNuke()
         await transcriptAnalysisQueue.cancelPending()
+        await endPlaylistBuilderSessionsForDataNuke()
     }
 
     @discardableResult
@@ -3294,6 +3397,7 @@ final class OpenCastAppModel {
         playlistDisplaySettings.load(modelContext: modelContext)
         playlists.sortOrder = playlistDisplaySettings.sortOrder
         inboxEpisodeListSettings.load(modelContext: modelContext)
+        playlistBuilderConsentStore?.resetAfterDataNuke()
         // Provider keys are Keychain credentials and survive the wipe.
         analysisProviderSelection.load(modelContext: modelContext)
         analysisUsage.load(modelContext: modelContext)

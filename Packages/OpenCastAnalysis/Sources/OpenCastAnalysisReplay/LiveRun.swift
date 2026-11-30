@@ -120,6 +120,8 @@ struct LiveRun {
             let count = await context.transport.countTokens(feature: feature, model: entry, payload: payload, thinking: thinking)
             try Self.write(Self.countJSON(count), to: context.out.appending(path: "input-count.json"), key: context.key)
             outcome = await runner.generateChapters(request, policy: policy)
+        case .playlistBuilder:
+            throw AnalysisReplay.InputError(description: "the playlist builder runs through `playlists`")
         }
         let elapsed = started.duration(to: .now)
         let sends = context.sends.sends

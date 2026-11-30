@@ -120,7 +120,9 @@ final class AnalysisProviderKeyStore {
     /// synced proves a synced copy, whatever the earlier read found.
     private func publish(_ reading: Reading, for provider: AnalysisProvider) {
         if let presence = reading.presence {
-            presences[provider] = presence
+            if presences[provider] != presence {
+                presences[provider] = presence
+            }
             unreadProviders.remove(provider)
         } else {
             unreadProviders.insert(provider)

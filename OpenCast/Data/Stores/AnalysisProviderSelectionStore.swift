@@ -11,6 +11,8 @@ final class AnalysisProviderSelectionStore {
     static let chaptersSummaryPreferenceKey = "aiServices.provider.chaptersSummary"
     static let adDetectionModelPreferenceKey = "aiServices.model.adDetection"
     static let chaptersSummaryModelPreferenceKey = "aiServices.model.chaptersSummary"
+    static let playlistBuilderPreferenceKey = "aiServices.provider.playlistBuilder"
+    static let playlistBuilderModelPreferenceKey = "aiServices.model.playlistBuilder"
 
     nonisolated struct StoredChoice: Equatable, Sendable {
         var provider: AnalysisProvider
@@ -22,6 +24,7 @@ final class AnalysisProviderSelectionStore {
     private(set) var lastErrorMessage: String?
 
     @ObservationIgnored private let save: (ModelContext) throws -> Void
+    @ObservationIgnored private var loadedFeatures: Set<AnalysisFeature> = []
 
     init(save: @escaping (ModelContext) throws -> Void = { try $0.save() }) {
         self.save = save
@@ -31,6 +34,7 @@ final class AnalysisProviderSelectionStore {
         switch feature {
         case .adDetection: adDetectionPreferenceKey
         case .chaptersSummary: chaptersSummaryPreferenceKey
+        case .playlistBuilder: playlistBuilderPreferenceKey
         }
     }
 
@@ -38,31 +42,53 @@ final class AnalysisProviderSelectionStore {
         switch feature {
         case .adDetection: adDetectionModelPreferenceKey
         case .chaptersSummary: chaptersSummaryModelPreferenceKey
+        case .playlistBuilder: playlistBuilderModelPreferenceKey
         }
     }
 
     func load(modelContext: ModelContext) {
+        loadedFeatures = []
         let context = ModelContext(modelContext.container)
         do {
             var choices: [AnalysisFeature: StoredChoice] = [:]
-            for feature in AnalysisFeature.allCases {
-                let provider = try LocalPreferenceRecord.preference(
-                    forKey: Self.preferenceKey(for: feature),
-                    modelContext: context
-                )?.value
-                let modelID = try LocalPreferenceRecord.preference(
-                    forKey: Self.modelPreferenceKey(for: feature),
-                    modelContext: context
-                )?.value
-                choices[feature] = provider.flatMap(AnalysisProvider.init(rawValue:)).map {
-                    StoredChoice(provider: $0, modelID: modelID)
-                }
+            let features = AnalysisFeature.allCases.filter { $0 != .playlistBuilder }
+            for feature in features {
+                choices[feature] = try Self.readChoice(for: feature, modelContext: context)
             }
             storedChoices = choices
+            loadedFeatures = Set(features)
             lastErrorMessage = nil
         } catch {
             storedChoices = [:]
             lastErrorMessage = "Unable to load AI Services providers: \(error.localizedDescription)"
+        }
+    }
+
+    /// Reads a feature not loaded yet, once until `load` runs again.
+    func loadChoice(for feature: AnalysisFeature, modelContext: ModelContext) {
+        guard !loadedFeatures.contains(feature) else {
+            return
+        }
+        do {
+            let context = ModelContext(modelContext.container)
+            storedChoices[feature] = try Self.readChoice(for: feature, modelContext: context)
+            loadedFeatures.insert(feature)
+        } catch {
+            lastErrorMessage = "Unable to load AI Services providers: \(error.localizedDescription)"
+        }
+    }
+
+    private static func readChoice(for feature: AnalysisFeature, modelContext: ModelContext) throws -> StoredChoice? {
+        let provider = try LocalPreferenceRecord.preference(
+            forKey: preferenceKey(for: feature),
+            modelContext: modelContext
+        )?.value
+        let modelID = try LocalPreferenceRecord.preference(
+            forKey: modelPreferenceKey(for: feature),
+            modelContext: modelContext
+        )?.value
+        return provider.flatMap(AnalysisProvider.init(rawValue:)).map {
+            StoredChoice(provider: $0, modelID: modelID)
         }
     }
 

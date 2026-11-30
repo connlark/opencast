@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-21T04:12:55Z",
+  "updatedAt": "2026-11-29T05:45:08Z",
   "topics": [
     {
       "id": "why-we-charge",
@@ -169,16 +169,17 @@
       "title": "Using your own API key",
       "symbol": "key",
       "summary": "Ad detection and Chapters & Summary on your own Google or OpenAI account.",
-      "updatedAt": "2026-11-21T04:12:55Z",
+      "updatedAt": "2026-11-29T05:25:07Z",
       "minAppBuild": 301,
       "related": [
         "ad-detection",
-        "why-we-charge"
+        "why-we-charge",
+        "build-a-playlist"
       ],
       "blocks": [
         {
           "type": "paragraph",
-          "text": "Ad detection and Chapters & Summary run on your device and call the AI provider whose key you add in **Settings › AI Services**: Google Gemini or OpenAI. Your device sends the transcript text straight to that provider, sometimes with the episode and show titles, never the audio, and opencast never sees your key. From version 2026.11.2 the one exception is ad detection that runs on the trial service for a free-tier key (see \"Keys on Google's free tier\"). Recap and Ask use Apple's Private Cloud Compute and need no key."
+          "text": "Ad detection and Chapters & Summary run on your device and call the AI provider whose key you add in **Settings › AI Services**: Google Gemini or OpenAI. Your device sends the transcript text straight to that provider, sometimes with the episode and show titles, never the audio, and opencast never sees your key. From version 2026.11.2 the one exception is ad detection that runs on the trial service for a free-tier key (see \"Keys on Google's free tier\"). Recap and Ask use Apple's Private Cloud Compute and need no key. With a key saved, Settings › AI Services may also list **Build a Playlist**. Where it does, that feature runs on your key too, and only on your key. It sends the provider details of your shows and episodes, not a transcript, and asks you first; see \"Build a Playlist with your own key\"."
         },
         {
           "type": "heading",
@@ -209,7 +210,7 @@
         },
         {
           "type": "paragraph",
-          "text": "If **Settings › AI Services** has a section titled **Model**, it lists every model your saved keys can use, and you choose one for ad detection and one for Chapters & Summary: with a Google key, Gemini 3.8 Flash or Gemini 4 Hydrogen; with an OpenAI key, GPT-6.1 Sol. **About the Models** shows each model's price, strengths and weaknesses. If the section is titled **Provider** instead, each provider offers one model and you choose the provider."
+          "text": "If **Settings › AI Services** has a section titled **Model**, it lists every model your saved keys can use, and you choose one for ad detection and one for Chapters & Summary: with a Google key, Gemini 3.8 Flash or Gemini 4 Hydrogen; with an OpenAI key, GPT-6.1 Sol. **About the Models** shows each model's price, strengths and weaknesses. If the section is titled **Provider** instead, each provider offers one model and you choose the provider. Where the section has a row for Build a Playlist, that feature uses Gemini 4 Hydrogen with a Google key and GPT-6.1 Sol with an OpenAI key."
         },
         {
           "type": "heading",
@@ -225,7 +226,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Your provider bills your own account at its API prices; opencast charges nothing for these features. In opencast's own testing, ad detection costs about 6 cents an episode with Gemini 3.8 Flash, about 12 cents from January 1, 2027, when Google's price for it doubles, and about 6 cents with GPT-6.1 Sol. Gemini 4 Hydrogen, offered where the section is titled **Model**, costs about 9 cents an episode. Settings › AI Services shows the tokens your provider reported for runs on your key, the last run and this month's total, counted on your device. When opencast finishes a run on its trial service, opencast covers that part and it is not included in Usage; tokens your provider reported for calls made with your key before the handover still appear there. The small free-tier check is not counted. Your provider's dashboard is the bill."
+          "text": "Your provider bills your own account at its API prices; opencast charges nothing for these features. In opencast's own testing, ad detection costs about 6 cents an episode with Gemini 3.8 Flash, about 12 cents from January 1, 2027, when Google's price for it doubles, and about 6 cents with GPT-6.1 Sol. Gemini 4 Hydrogen, offered where the section is titled **Model**, costs about 9 cents an episode. Settings › AI Services shows the tokens your provider reported for runs on your key, the last run and this month's total, counted on your device. When opencast finishes a run on its trial service, opencast covers that part and it is not included in Usage; tokens your provider reported for calls made with your key before the handover still appear there. The small free-tier check is not counted. Your provider's dashboard is the bill. Where Settings › AI Services lists Build a Playlist, a request cost about 1 to 8 cents in opencast's own testing, by model and by the size of your library."
         },
         {
           "type": "heading",
@@ -254,7 +255,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Without a key, ad detection and Chapters & Summary go through opencast's trial service, which adds opencast's own Google key. Until January 1, 2027 they work without a key. After that, every install keeps five free analyses across both features, then asks for a key. One analysis is one Detect Ads or Chapters & Summary run on one episode, and a run that picks up again after an interruption doesn't count twice."
+          "text": "Without a key, ad detection and Chapters & Summary go through opencast's trial service, which adds opencast's own Google key. Until January 1, 2027 they work without a key. After that, every install keeps five free analyses across both features, then asks for a key. One analysis is one Detect Ads or Chapters & Summary run on one episode, and a run that picks up again after an interruption doesn't count twice. Build a Playlist, where Settings › AI Services lists it, is not one of them: it never uses the trial service."
         },
         {
           "type": "heading",
@@ -265,7 +266,8 @@
           "items": [
             "**Google Gemini**: on Google's free tier, Google may use what you send and its answers to improve its products, and human reviewers may read them. With a paid Gemini key, Google doesn't use your prompts or responses to improve its products, and logs them for a limited period only to detect abuse and meet legal requirements. Ad detection that runs on the trial service is covered by the Free analyses bullet. The free-tier check sends Google a fixed sentence and none of your content.",
             "**OpenAI**: OpenAI doesn't use API data to train its models unless you opt in, and keeps abuse-monitoring logs for up to 30 days.",
-            "**Free analyses**: the trial service holds the text in memory only for the request and stores no results. To count free analyses it keeps this install's App Attest key and, under one-way hashes, how many free analyses the install has used and each run's feature, times, token counts and cost, plus daily and monthly totals that carry no identifier; Google does not use trial requests to improve its products."
+            "**Free analyses**: the trial service holds the text in memory only for the request and stores no results. To count free analyses it keeps this install's App Attest key and, under one-way hashes, how many free analyses the install has used and each run's feature, times, token counts and cost, plus daily and monthly totals that carry no identifier; Google does not use trial requests to improve its products.",
+            "**Build a Playlist**, where Settings › AI Services lists it: your provider receives details of your shows and episodes and which ones you have played, never transcripts, and only after you allow that provider. A Google key on the free tier is not used for it."
           ]
         },
         {
@@ -359,15 +361,16 @@
       "title": "Make a Playlist with Apple Intelligence",
       "symbol": "sparkles",
       "summary": "Playlists drafted from one show's episode list, on Apple Intelligence.",
-      "updatedAt": "2026-10-25T00:00:00Z",
+      "updatedAt": "2026-11-29T05:25:07Z",
       "minAppBuild": 284,
       "related": [
-        "recap-and-ask"
+        "recap-and-ask",
+        "build-a-playlist"
       ],
       "blocks": [
         {
           "type": "paragraph",
-          "text": "**Make a Playlist** drafts playlists from one show's episodes, for a request you type or as suggested groups, and you choose which ones to save. On a show's page, open the **Podcast Actions** menu, or open the Playlists screen's **Add** menu, and choose **Make a Playlist…** under **Apple Intelligence · Beta**; from the Playlists screen you then pick the show. It appears on devices that support Apple Intelligence, for shows with at least three episodes."
+          "text": "**Make a Playlist** drafts playlists from one show's episodes, for a request you type or as suggested groups, and you choose which ones to save. On a show's page, open the **Podcast Actions** menu and choose **Make a Playlist…** under **Apple Intelligence · Beta**. Where the Playlists screen's **Add** menu also lists **Make a Playlist…**, under **With AI · Beta** or **Apple Intelligence · Beta**, you can start there and then pick the show. It appears on devices that support Apple Intelligence, for shows with at least three episodes."
         },
         {
           "type": "heading",
@@ -393,9 +396,100 @@
           "text": "Make a Playlist is labelled Beta. Apple's model may decline a request; opencast tries once more before telling you, and you can then try again or choose **Try a Simpler Answer**, an experimental retry that asks only for episode numbers and names the playlists on your device. Results may vary. It uses the same Apple Intelligence allowance as Recap and Ask, with nothing to buy and no API key, and turning off Apple Intelligence in iOS Settings stops it."
         },
         {
+          "type": "paragraph",
+          "text": "Make a Playlist works inside one show. Where the Playlists screen's **Add** menu also has **Build a Playlist…**, that builds across all your shows on your own Google or OpenAI key; see \"Build a Playlist with your own key\"."
+        },
+        {
           "type": "link",
           "title": "Privacy Policy: Make a Playlist",
           "url": "https://support.opencast.mobile/privacy#ai-playlists"
+        }
+      ]
+    },
+    {
+      "id": "build-a-playlist",
+      "title": "Build a Playlist with your own key",
+      "symbol": "wand.and.sparkles",
+      "summary": "A playlist across all your shows from a request you type, on your own Google or OpenAI key.",
+      "updatedAt": "2026-11-29T05:45:08Z",
+      "minAppBuild": 334,
+      "related": [
+        "ai-keys",
+        "ai-playlists"
+      ],
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "**Build a Playlist** makes a playlist across all the shows you follow from a request you type, such as \"my news shows, newest first\" or \"catch me up on this week in under two hours\". A model at your AI provider looks through your library with a few lookups that run on your device, and the sheet shows each step as it happens. It ends with a draft for you to review, or tells you it found nothing, and no playlist is created until you save. It is labelled Beta."
+        },
+        {
+          "type": "heading",
+          "text": "What you need"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "A Google Gemini or OpenAI key saved in **Settings › AI Services**. Build a Playlist always runs on your own key; opencast's free analyses do not cover it.",
+            "With Google, a key from a project with billing set up. opencast checks the key with Google first, and a key on Google's free tier is not used: it is too limited to build a playlist, and Google may use what a free-tier key sends to improve its products.",
+            "Then open the Playlists screen's **Add** menu and choose **Build a Playlist…** under **With AI · Beta**. The row is there only while a key is saved.",
+            "With keys for both providers, the **Build a Playlist** row in Settings › AI Services picks which one it uses."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Using it"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "The first time you open it for a provider, opencast asks whether it may send library details to that provider. **Allow** goes on; **Not Now** closes the sheet and sends nothing.",
+            "Type what the playlist should play, or tap an example, then tap **Build**.",
+            "The steps appear as the model works: reading your shows, listing or searching episodes, drafting. **Stop** ends the request, and nothing more is sent.",
+            "The draft is a list of episodes or a smart playlist. In a list, rename it, swipe an episode to remove it, or use **Edit** to reorder the episodes or sort them oldest or newest first. A smart playlist shows its rule as a sentence and what matches now. When it draws from particular shows, they are listed under **Shows**; uncheck the ones you don't want.",
+            "To change the draft, type it in **Change something…** under the draft, such as \"drop the sports ones\". Each change is another request to your provider.",
+            "Tap the checkmark to save. The sheet closes and the new playlist opens. From then on it is a playlist like any other, and a smart one keeps itself up to date on your device with no further requests. **Cancel** asks before it discards a draft."
+          ]
+        },
+        {
+          "type": "callout",
+          "symbol": "lock.shield",
+          "title": "What is sent",
+          "text": "Your request as you typed it, today's date, and details of your shows and episodes go straight from your device to the provider you chose, with your key: titles, authors, languages, descriptions, dates, lengths, episode counts, which episodes you have played or started, and your playlists' names and rules. opencast receives none of it. Audio, transcripts, your private notes, and the feed addresses and links in your library are never sent."
+        },
+        {
+          "type": "heading",
+          "text": "What it costs"
+        },
+        {
+          "type": "paragraph",
+          "text": "Your provider bills your own account at its API prices; opencast charges nothing. In opencast's own testing a request cost about 4 cents with Gemini 4 Hydrogen and about 1 cent with GPT-6.1 Sol on a library of 50 shows, and 5 to 8 cents on a library of 200. Each change you ask for is another request, billed the same way. opencast limits how many steps one request may take and how much one conversation may send. Settings › AI Services shows the tokens your provider reported, and your provider's dashboard is the bill."
+        },
+        {
+          "type": "heading",
+          "text": "What it can't do"
+        },
+        {
+          "type": "bullets",
+          "items": [
+            "It reads only the shows you follow, and cannot find or add a show from outside your library.",
+            "It makes new playlists. It never changes or deletes one you have.",
+            "It does not read transcripts or your notes and does not hear the audio. It goes by titles, descriptions, dates, lengths, and what you have played.",
+            "When a smart playlist it drafts lists particular shows, a show you follow later does not join by itself: open the playlist, tap its **Shows** chip and check the show, or build again.",
+            "It works while its sheet is open. Closing the sheet ends the request and discards a draft you have not saved."
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Turning it off"
+        },
+        {
+          "type": "paragraph",
+          "text": "In **Settings › AI Services**, under **Build a Playlist**, turn off the **Google** or **OpenAI** switch, and Build a Playlist asks again before it sends that provider anything. A provider's switch is there once you have allowed it. With no key saved, the menu row is gone. opencast never runs Build a Playlist on its own."
+        },
+        {
+          "type": "link",
+          "title": "Privacy Policy: Build a Playlist",
+          "url": "https://support.opencast.mobile/privacy#build-a-playlist"
         }
       ]
     },

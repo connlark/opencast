@@ -328,6 +328,39 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
         return summariesByEpisodeID
     }
 
+    // `async` so a call on the concrete store resolves here, not to the protocol's default.
+    func episodeTexts(episodeIDs: [String], maximumCharacters: Int) async throws -> [String: String] {
+        guard !episodeIDs.isEmpty else {
+            return [:]
+        }
+
+        let operation = "episode texts load"
+        let db = try database()
+        var textsByEpisodeID: [String: String] = [:]
+        try query(
+            """
+            SELECT episode_id, substr(COALESCE(NULLIF(summary, ''), show_notes_html), 1, ?)
+            FROM episode_cache
+            WHERE episode_id IN (SELECT value FROM json_each(?))
+            """,
+            operation: operation,
+            db: db,
+            bindings: { statement in
+                try bind(maximumCharacters, at: 1, statement: statement, db: db, operation: operation)
+                try bind(jsonArray(episodeIDs), at: 2, statement: statement, db: db, operation: operation)
+            }
+        ) { statement in
+            guard let episodeID = columnText(statement, 0),
+                  let text = columnText(statement, 1),
+                  !text.isEmpty
+            else {
+                return
+            }
+            textsByEpisodeID[episodeID] = text
+        }
+        return textsByEpisodeID
+    }
+
     func prepareEpisodeSearchIndex() async throws {
         let db = try database()
         guard episodeSearchIndexState != .unavailable else {

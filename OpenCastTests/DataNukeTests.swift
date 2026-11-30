@@ -195,6 +195,17 @@ struct DataNukeTests {
         #expect(customSkipSoundFiles.fileExists(named: customSkipSoundFileName))
         #expect(appModel.playbackSettings.autoSkipSound?.id == SkipSoundCatalog.customID)
         #expect(appModel.playbackSettings.customSkipSound?.fileName == customSkipSoundFileName)
+        PlaylistBuilderRunSummaryStore.write(
+            PlaylistBuilderRunRecorder(
+                runID: UUID(),
+                provider: .google,
+                modelID: "gemini-4-hydrogen",
+                policyRevision: "playlist_builder_v1",
+                bundleVersion: 5,
+                startedAt: .now
+            ).summary(requests: [], saved: nil, endedAt: .now)
+        )
+        #expect(!PlaylistBuilderRunSummaryStore.summaries(limit: 1).isEmpty)
 
         try await appModel.nukeAllData(modelContext: context)
 
@@ -223,6 +234,7 @@ struct DataNukeTests {
         #expect(!FileManager.default.fileExists(atPath: transcriptFileStore.transcriptsDirectory.path))
         #expect(!FileManager.default.fileExists(atPath: adAnalysisFileStore.analysesDirectory.path))
         #expect(!FileManager.default.fileExists(atPath: customSkipSoundFiles.directory.path))
+        #expect(!FileManager.default.fileExists(atPath: PlaylistBuilderRunSummaryStore.defaultDirectory.path))
         #expect(appModel.playbackSettings.autoSkipSound == nil)
         #expect(appModel.playbackSettings.customSkipSound == nil)
     }

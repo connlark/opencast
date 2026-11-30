@@ -1,0 +1,905 @@
+{
+  "source": "Recorded 2026-11-27 from a live session on the invented four-show library, kept as the recorder's projections with call ids renumbered. Tests rebuild each provider body around these fields, with synthetic values of the recorded lengths where the provider signs or encrypts.",
+  "provider": "google",
+  "model": "gemini-4-hydrogen",
+  "turns": [
+    {
+      "request_items": [
+        {
+          "type": "user_text",
+          "text": "Everything about volcanoes and earthquakes."
+        }
+      ],
+      "reply": {
+        "items": [
+          {
+            "type": "model_text",
+            "text": "I'll check the shows in your library first."
+          },
+          {
+            "type": "tool_call",
+            "id": "call_1",
+            "name": "list_shows",
+            "arguments": {},
+            "signature_length": 720
+          }
+        ],
+        "finish_reason": "STOP",
+        "usage": {
+          "input": 2758,
+          "cached": 0,
+          "write": 0,
+          "output": 119,
+          "reasoning": 92
+        }
+      }
+    },
+    {
+      "request_items": [
+        {
+          "type": "user_text",
+          "text": "Everything about volcanoes and earthquakes."
+        },
+        {
+          "type": "model_text",
+          "text": "I'll check the shows in your library first."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_1",
+          "name": "list_shows",
+          "arguments": {},
+          "signature_length": 720
+        },
+        {
+          "type": "tool_result",
+          "id": "call_1",
+          "name": "list_shows",
+          "output": {
+            "rows": [
+              {
+                "id": "s1",
+                "title": "Crosscourt",
+                "author": "Baseline Audio",
+                "categories": [
+                  "Sports",
+                  "Tennis"
+                ],
+                "language": "en",
+                "episodes": 4,
+                "unplayed": 1,
+                "newest": "2026-11-17",
+                "about": "Two former club players talk through the week in tennis. More at or write to"
+              },
+              {
+                "id": "s2",
+                "title": "Deep Field",
+                "author": "Orrery Media",
+                "categories": [
+                  "Science",
+                  "Astronomy"
+                ],
+                "language": "en",
+                "episodes": 5,
+                "unplayed": 3,
+                "newest": "2026-11-16",
+                "about": "A weekly hour on astronomy and planetary science, one question at a time."
+              },
+              {
+                "id": "s3",
+                "title": "Harbor Morning Report",
+                "author": "Harbor Public Radio",
+                "categories": [
+                  "News",
+                  "Daily News"
+                ],
+                "language": "en",
+                "episodes": 6,
+                "unplayed": 4,
+                "newest": "2026-11-20",
+                "about": "The day's news from the harbor city in fifteen minutes, every weekday morning."
+              },
+              {
+                "id": "s4",
+                "title": "Quiet Riffs",
+                "author": "Lowlight Records",
+                "categories": [
+                  "Music",
+                  "Music Interviews"
+                ],
+                "language": "en",
+                "episodes": 4,
+                "unplayed": 3,
+                "newest": "2026-11-14",
+                "about": "Guitar players on the records that shaped them, with the songs played in full."
+              }
+            ]
+          }
+        }
+      ],
+      "reply": {
+        "items": [
+          {
+            "type": "model_text",
+            "text": "I'll search your episodes for volcanoes and earthquakes."
+          },
+          {
+            "type": "tool_call",
+            "id": "call_2",
+            "name": "search_episodes",
+            "arguments": {
+              "query": "volcano"
+            },
+            "signature_length": 1008
+          },
+          {
+            "type": "tool_call",
+            "id": "call_3",
+            "name": "search_episodes",
+            "arguments": {
+              "query": "earthquake"
+            }
+          }
+        ],
+        "finish_reason": "STOP",
+        "usage": {
+          "input": 3231,
+          "cached": 709,
+          "write": 0,
+          "output": 224,
+          "reasoning": 172
+        }
+      }
+    },
+    {
+      "request_items": [
+        {
+          "type": "user_text",
+          "text": "Everything about volcanoes and earthquakes."
+        },
+        {
+          "type": "model_text",
+          "text": "I'll check the shows in your library first."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_1",
+          "name": "list_shows",
+          "arguments": {},
+          "signature_length": 720
+        },
+        {
+          "type": "tool_result",
+          "id": "call_1",
+          "name": "list_shows",
+          "output": {
+            "rows": [
+              {
+                "id": "s1",
+                "title": "Crosscourt",
+                "author": "Baseline Audio",
+                "categories": [
+                  "Sports",
+                  "Tennis"
+                ],
+                "language": "en",
+                "episodes": 4,
+                "unplayed": 1,
+                "newest": "2026-11-17",
+                "about": "Two former club players talk through the week in tennis. More at or write to"
+              },
+              {
+                "id": "s2",
+                "title": "Deep Field",
+                "author": "Orrery Media",
+                "categories": [
+                  "Science",
+                  "Astronomy"
+                ],
+                "language": "en",
+                "episodes": 5,
+                "unplayed": 3,
+                "newest": "2026-11-16",
+                "about": "A weekly hour on astronomy and planetary science, one question at a time."
+              },
+              {
+                "id": "s3",
+                "title": "Harbor Morning Report",
+                "author": "Harbor Public Radio",
+                "categories": [
+                  "News",
+                  "Daily News"
+                ],
+                "language": "en",
+                "episodes": 6,
+                "unplayed": 4,
+                "newest": "2026-11-20",
+                "about": "The day's news from the harbor city in fifteen minutes, every weekday morning."
+              },
+              {
+                "id": "s4",
+                "title": "Quiet Riffs",
+                "author": "Lowlight Records",
+                "categories": [
+                  "Music",
+                  "Music Interviews"
+                ],
+                "language": "en",
+                "episodes": 4,
+                "unplayed": 3,
+                "newest": "2026-11-14",
+                "about": "Guitar players on the records that shaped them, with the songs played in full."
+              }
+            ]
+          }
+        },
+        {
+          "type": "model_text",
+          "text": "I'll search your episodes for volcanoes and earthquakes."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_2",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "volcano"
+          },
+          "signature_length": 1008
+        },
+        {
+          "type": "tool_call",
+          "id": "call_3",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "earthquake"
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_2",
+          "name": "search_episodes",
+          "output": {
+            "rows": [
+              {
+                "id": "e1",
+                "show": "s2",
+                "title": "A Volcano Under the Ice",
+                "date": "2026-08-24",
+                "min": 58,
+                "state": "played",
+                "about": "An eruption beneath a glacier, followed hour by hour with Dr. Ana Reyes."
+              },
+              {
+                "id": "e2",
+                "show": "s2",
+                "title": "The Volcanoes of Io",
+                "date": "2026-11-16",
+                "min": 62,
+                "state": "unplayed",
+                "about": "Jupiter's moon Io erupts more than any world we know. Planetary scientist Dr. Ana Reyes explains what the newest images show."
+              },
+              {
+                "id": "e3",
+                "show": "s3",
+                "title": "Tuesday: Port Expansion",
+                "date": "2026-11-17",
+                "min": 17,
+                "state": "played",
+                "about": "What the port expansion means for the old town, and a volcano alert abroad grounds flights."
+              }
+            ],
+            "total": 3
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_3",
+          "name": "search_episodes",
+          "output": {
+            "rows": [
+              {
+                "id": "e4",
+                "show": "s2",
+                "title": "Earthquakes on the Moon",
+                "date": "2026-11-02",
+                "min": 70,
+                "state": "in_progress",
+                "about": "Moonquakes last for an hour. A seismologist on what the old instruments still teach."
+              }
+            ],
+            "total": 1
+          }
+        }
+      ],
+      "reply": {
+        "items": [
+          {
+            "type": "tool_call",
+            "id": "call_4",
+            "name": "search_episodes",
+            "arguments": {
+              "query": "eruption"
+            },
+            "signature_length": 1076
+          },
+          {
+            "type": "tool_call",
+            "id": "call_5",
+            "name": "search_episodes",
+            "arguments": {
+              "query": "quake"
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "call_6",
+            "name": "list_playlists",
+            "arguments": {}
+          }
+        ],
+        "finish_reason": "STOP",
+        "usage": {
+          "input": 3793,
+          "cached": 1182,
+          "write": 0,
+          "output": 242,
+          "reasoning": 189
+        }
+      }
+    },
+    {
+      "request_items": [
+        {
+          "type": "user_text",
+          "text": "Everything about volcanoes and earthquakes."
+        },
+        {
+          "type": "model_text",
+          "text": "I'll check the shows in your library first."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_1",
+          "name": "list_shows",
+          "arguments": {},
+          "signature_length": 720
+        },
+        {
+          "type": "tool_result",
+          "id": "call_1",
+          "name": "list_shows",
+          "output": {
+            "rows": [
+              {
+                "id": "s1",
+                "title": "Crosscourt",
+                "author": "Baseline Audio",
+                "categories": [
+                  "Sports",
+                  "Tennis"
+                ],
+                "language": "en",
+                "episodes": 4,
+                "unplayed": 1,
+                "newest": "2026-11-17",
+                "about": "Two former club players talk through the week in tennis. More at or write to"
+              },
+              {
+                "id": "s2",
+                "title": "Deep Field",
+                "author": "Orrery Media",
+                "categories": [
+                  "Science",
+                  "Astronomy"
+                ],
+                "language": "en",
+                "episodes": 5,
+                "unplayed": 3,
+                "newest": "2026-11-16",
+                "about": "A weekly hour on astronomy and planetary science, one question at a time."
+              },
+              {
+                "id": "s3",
+                "title": "Harbor Morning Report",
+                "author": "Harbor Public Radio",
+                "categories": [
+                  "News",
+                  "Daily News"
+                ],
+                "language": "en",
+                "episodes": 6,
+                "unplayed": 4,
+                "newest": "2026-11-20",
+                "about": "The day's news from the harbor city in fifteen minutes, every weekday morning."
+              },
+              {
+                "id": "s4",
+                "title": "Quiet Riffs",
+                "author": "Lowlight Records",
+                "categories": [
+                  "Music",
+                  "Music Interviews"
+                ],
+                "language": "en",
+                "episodes": 4,
+                "unplayed": 3,
+                "newest": "2026-11-14",
+                "about": "Guitar players on the records that shaped them, with the songs played in full."
+              }
+            ]
+          }
+        },
+        {
+          "type": "model_text",
+          "text": "I'll search your episodes for volcanoes and earthquakes."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_2",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "volcano"
+          },
+          "signature_length": 1008
+        },
+        {
+          "type": "tool_call",
+          "id": "call_3",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "earthquake"
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_2",
+          "name": "search_episodes",
+          "output": {
+            "rows": [
+              {
+                "id": "e1",
+                "show": "s2",
+                "title": "A Volcano Under the Ice",
+                "date": "2026-08-24",
+                "min": 58,
+                "state": "played",
+                "about": "An eruption beneath a glacier, followed hour by hour with Dr. Ana Reyes."
+              },
+              {
+                "id": "e2",
+                "show": "s2",
+                "title": "The Volcanoes of Io",
+                "date": "2026-11-16",
+                "min": 62,
+                "state": "unplayed",
+                "about": "Jupiter's moon Io erupts more than any world we know. Planetary scientist Dr. Ana Reyes explains what the newest images show."
+              },
+              {
+                "id": "e3",
+                "show": "s3",
+                "title": "Tuesday: Port Expansion",
+                "date": "2026-11-17",
+                "min": 17,
+                "state": "played",
+                "about": "What the port expansion means for the old town, and a volcano alert abroad grounds flights."
+              }
+            ],
+            "total": 3
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_3",
+          "name": "search_episodes",
+          "output": {
+            "rows": [
+              {
+                "id": "e4",
+                "show": "s2",
+                "title": "Earthquakes on the Moon",
+                "date": "2026-11-02",
+                "min": 70,
+                "state": "in_progress",
+                "about": "Moonquakes last for an hour. A seismologist on what the old instruments still teach."
+              }
+            ],
+            "total": 1
+          }
+        },
+        {
+          "type": "tool_call",
+          "id": "call_4",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "eruption"
+          },
+          "signature_length": 1076
+        },
+        {
+          "type": "tool_call",
+          "id": "call_5",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "quake"
+          }
+        },
+        {
+          "type": "tool_call",
+          "id": "call_6",
+          "name": "list_playlists",
+          "arguments": {}
+        },
+        {
+          "type": "tool_result",
+          "id": "call_4",
+          "name": "search_episodes",
+          "output": {
+            "rows": [
+              {
+                "id": "e1",
+                "show": "s2",
+                "title": "A Volcano Under the Ice",
+                "date": "2026-08-24",
+                "min": 58,
+                "state": "played",
+                "about": "An eruption beneath a glacier, followed hour by hour with Dr. Ana Reyes."
+              }
+            ],
+            "total": 1
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_5",
+          "name": "search_episodes",
+          "output": {
+            "rows": [],
+            "total": 0
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_6",
+          "name": "list_playlists",
+          "output": {
+            "rows": [
+              {
+                "name": "Weekend",
+                "kind": "manual",
+                "episodes": 3
+              },
+              {
+                "name": "Short and New",
+                "kind": "smart",
+                "rule": {
+                  "state": "unplayed",
+                  "max_minutes": 30,
+                  "max_age_days": 14,
+                  "sort": "newest",
+                  "limit": 25
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "reply": {
+        "items": [
+          {
+            "type": "model_text",
+            "text": "I'll put together a playlist with all the episodes about volcanoes and earthquakes."
+          },
+          {
+            "type": "tool_call",
+            "id": "call_7",
+            "name": "propose_playlist",
+            "arguments": {
+              "name": "Volcanoes and Earthquakes",
+              "note": "Every episode in your library that covers volcanoes, volcanic eruptions, or earthquakes, ordered newest first.",
+              "episodes": [
+                "e3",
+                "e2",
+                "e4",
+                "e1"
+              ]
+            },
+            "signature_length": 1996
+          }
+        ],
+        "finish_reason": "STOP",
+        "usage": {
+          "input": 4225,
+          "cached": 1744,
+          "write": 0,
+          "output": 536,
+          "reasoning": 447
+        }
+      }
+    },
+    {
+      "request_items": [
+        {
+          "type": "user_text",
+          "text": "Everything about volcanoes and earthquakes."
+        },
+        {
+          "type": "model_text",
+          "text": "I'll check the shows in your library first."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_1",
+          "name": "list_shows",
+          "arguments": {},
+          "signature_length": 720
+        },
+        {
+          "type": "tool_result",
+          "id": "call_1",
+          "name": "list_shows",
+          "output": {
+            "rows": [
+              {
+                "id": "s1",
+                "title": "Crosscourt",
+                "author": "Baseline Audio",
+                "categories": [
+                  "Sports",
+                  "Tennis"
+                ],
+                "language": "en",
+                "episodes": 4,
+                "unplayed": 1,
+                "newest": "2026-11-17",
+                "about": "Two former club players talk through the week in tennis. More at or write to"
+              },
+              {
+                "id": "s2",
+                "title": "Deep Field",
+                "author": "Orrery Media",
+                "categories": [
+                  "Science",
+                  "Astronomy"
+                ],
+                "language": "en",
+                "episodes": 5,
+                "unplayed": 3,
+                "newest": "2026-11-16",
+                "about": "A weekly hour on astronomy and planetary science, one question at a time."
+              },
+              {
+                "id": "s3",
+                "title": "Harbor Morning Report",
+                "author": "Harbor Public Radio",
+                "categories": [
+                  "News",
+                  "Daily News"
+                ],
+                "language": "en",
+                "episodes": 6,
+                "unplayed": 4,
+                "newest": "2026-11-20",
+                "about": "The day's news from the harbor city in fifteen minutes, every weekday morning."
+              },
+              {
+                "id": "s4",
+                "title": "Quiet Riffs",
+                "author": "Lowlight Records",
+                "categories": [
+                  "Music",
+                  "Music Interviews"
+                ],
+                "language": "en",
+                "episodes": 4,
+                "unplayed": 3,
+                "newest": "2026-11-14",
+                "about": "Guitar players on the records that shaped them, with the songs played in full."
+              }
+            ]
+          }
+        },
+        {
+          "type": "model_text",
+          "text": "I'll search your episodes for volcanoes and earthquakes."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_2",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "volcano"
+          },
+          "signature_length": 1008
+        },
+        {
+          "type": "tool_call",
+          "id": "call_3",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "earthquake"
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_2",
+          "name": "search_episodes",
+          "output": {
+            "rows": [
+              {
+                "id": "e1",
+                "show": "s2",
+                "title": "A Volcano Under the Ice",
+                "date": "2026-08-24",
+                "min": 58,
+                "state": "played",
+                "about": "An eruption beneath a glacier, followed hour by hour with Dr. Ana Reyes."
+              },
+              {
+                "id": "e2",
+                "show": "s2",
+                "title": "The Volcanoes of Io",
+                "date": "2026-11-16",
+                "min": 62,
+                "state": "unplayed",
+                "about": "Jupiter's moon Io erupts more than any world we know. Planetary scientist Dr. Ana Reyes explains what the newest images show."
+              },
+              {
+                "id": "e3",
+                "show": "s3",
+                "title": "Tuesday: Port Expansion",
+                "date": "2026-11-17",
+                "min": 17,
+                "state": "played",
+                "about": "What the port expansion means for the old town, and a volcano alert abroad grounds flights."
+              }
+            ],
+            "total": 3
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_3",
+          "name": "search_episodes",
+          "output": {
+            "rows": [
+              {
+                "id": "e4",
+                "show": "s2",
+                "title": "Earthquakes on the Moon",
+                "date": "2026-11-02",
+                "min": 70,
+                "state": "in_progress",
+                "about": "Moonquakes last for an hour. A seismologist on what the old instruments still teach."
+              }
+            ],
+            "total": 1
+          }
+        },
+        {
+          "type": "tool_call",
+          "id": "call_4",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "eruption"
+          },
+          "signature_length": 1076
+        },
+        {
+          "type": "tool_call",
+          "id": "call_5",
+          "name": "search_episodes",
+          "arguments": {
+            "query": "quake"
+          }
+        },
+        {
+          "type": "tool_call",
+          "id": "call_6",
+          "name": "list_playlists",
+          "arguments": {}
+        },
+        {
+          "type": "tool_result",
+          "id": "call_4",
+          "name": "search_episodes",
+          "output": {
+            "rows": [
+              {
+                "id": "e1",
+                "show": "s2",
+                "title": "A Volcano Under the Ice",
+                "date": "2026-08-24",
+                "min": 58,
+                "state": "played",
+                "about": "An eruption beneath a glacier, followed hour by hour with Dr. Ana Reyes."
+              }
+            ],
+            "total": 1
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_5",
+          "name": "search_episodes",
+          "output": {
+            "rows": [],
+            "total": 0
+          }
+        },
+        {
+          "type": "tool_result",
+          "id": "call_6",
+          "name": "list_playlists",
+          "output": {
+            "rows": [
+              {
+                "name": "Weekend",
+                "kind": "manual",
+                "episodes": 3
+              },
+              {
+                "name": "Short and New",
+                "kind": "smart",
+                "rule": {
+                  "state": "unplayed",
+                  "max_minutes": 30,
+                  "max_age_days": 14,
+                  "sort": "newest",
+                  "limit": 25
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "model_text",
+          "text": "I'll put together a playlist with all the episodes about volcanoes and earthquakes."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_7",
+          "name": "propose_playlist",
+          "arguments": {
+            "name": "Volcanoes and Earthquakes",
+            "note": "Every episode in your library that covers volcanoes, volcanic eruptions, or earthquakes, ordered newest first.",
+            "episodes": [
+              "e3",
+              "e2",
+              "e4",
+              "e1"
+            ]
+          },
+          "signature_length": 1996
+        },
+        {
+          "type": "tool_result",
+          "id": "call_7",
+          "name": "propose_playlist",
+          "output": {
+            "draft": "d1",
+            "accepted": 4,
+            "total_minutes": 207,
+            "dropped": []
+          }
+        }
+      ],
+      "reply": {
+        "items": [
+          {
+            "type": "model_text",
+            "text": "I've proposed a manual playlist called \"Volcanoes and Earthquakes\" with the 4 matching episodes from your library (207 minutes total), ordered newest first. Since it's a topic-based mix, I made it a manual playlist rather than a smart rule.",
+            "signature_length": 480
+          }
+        ],
+        "finish_reason": "STOP",
+        "usage": {
+          "input": 4795,
+          "cached": 2743,
+          "write": 0,
+          "output": 112,
+          "reasoning": 51
+        }
+      }
+    }
+  ]
+}

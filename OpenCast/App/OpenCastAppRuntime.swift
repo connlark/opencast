@@ -88,7 +88,7 @@ final class OpenCastAppRuntime {
             let voiceBoostDiagnostics = launchConfiguration.capturesVoiceBoostDiagnostics
                 ? VoiceBoostAudioTapDiagnostics()
                 : nil
-            let cacheController = OpenCastCacheController()
+            let cacheController = Self.cacheController()
             let httpClient = URLSessionOpenCastHTTPClient(
                 configuration: OpenCastURLSessionFactory.sharedConfiguration(
                     cacheDirectory: cacheController.httpCacheDirectory
@@ -96,7 +96,7 @@ final class OpenCastAppRuntime {
             )
             let playback = AVFoundationPlaybackController(
                 voiceBoostTapDiagnostics: voiceBoostDiagnostics,
-                nowPlayingArtworkLoader: SharedNowPlayingArtworkLoader()
+                nowPlayingArtworkLoader: Self.nowPlayingArtworkLoader(cacheController: cacheController)
             )
             let localLibraryCacheStore = Self.localLibraryCacheStore(inMemoryStore: inMemoryCacheStore)
             let library = Self.libraryStore(
@@ -124,6 +124,7 @@ final class OpenCastAppRuntime {
                 httpClient: httpClient,
                 library: library,
                 localLibraryCacheStore: localLibraryCacheStore,
+                downloads: Self.downloadStore(),
                 transcriptionModels: transcriptionModels,
                 appleSpeechAssets: appleSpeechAssets,
                 transcriptions: transcriptions,
@@ -136,11 +137,12 @@ final class OpenCastAppRuntime {
                 analysisRuns: Self.analysisRunRecordStore(launchConfiguration: launchConfiguration),
                 analysisTrialConnection: trialConnection,
                 analysisServicesDeregistration: deregistration,
-                analysisTransportFixture: launchConfiguration.uiTestAnalysisTransport,
+                analysisTransportFixture: Self.analysisTransportFixture(launchConfiguration: launchConfiguration),
                 analysisContinuedTaskScheduler: launchConfiguration.uiTestChaptersSummarySession
                     .map(UITestAnalysisContinuedTaskScheduler.init(mode:)),
                 analysisTrialStatusDefaults: Self.analysisTrialStatusDefaults(launchConfiguration: launchConfiguration),
                 playback: playback,
+                notificationSettings: Self.notificationSettings(),
                 onboardingState: onboardingState,
                 voiceBoostDiagnostics: voiceBoostDiagnostics,
                 exposesVoiceBoostDiagnosticsStatus: launchConfiguration.exposesVoiceBoostDiagnosticsStatus,
@@ -152,6 +154,7 @@ final class OpenCastAppRuntime {
                 adFreePassPresentationOverride: launchConfiguration.adFreePassPresentationOverride,
                 adFreePassQueueOverride: launchConfiguration.adFreePassQueueOverride,
                 uiTestSeededChapters: launchConfiguration.seedsChapters ? OpenCastUITestSeedData.seededChapters : nil,
+                siriMediaDiscovery: Self.siriMediaDiscovery(),
                 legacyLocalPlaylists: stores.legacyLocalPlaylists
             )
             // Runs before the first scene is built: the launch's settings load waits
@@ -211,6 +214,67 @@ final class OpenCastAppRuntime {
         }
     }
 
+    // A check launch writes nothing of the listener's: no cache or download folder, no defaults key,
+    // no Siri context. These keep each of its stores off them.
+    private static func cacheController() -> OpenCastCacheController {
+        #if DEBUG
+        if PlaylistBuilderEvaluationRunner.isRequested {
+            return OpenCastCacheController(
+                rootDirectory: FileManager.default.temporaryDirectory
+                    .appending(path: "PlaylistBuilderEvaluationCaches-\(UUID().uuidString)", directoryHint: .isDirectory)
+            )
+        }
+        #endif
+        return OpenCastCacheController()
+    }
+
+    private static func downloadStore() -> DownloadStore {
+        #if DEBUG
+        if PlaylistBuilderEvaluationRunner.isRequested {
+            return DownloadStore(fileStore: EpisodeDownloadFileStore(
+                baseDirectory: FileManager.default.temporaryDirectory
+                    .appending(path: "PlaylistBuilderEvaluationDownloads-\(UUID().uuidString)", directoryHint: .isDirectory)
+            ))
+        }
+        #endif
+        return DownloadStore()
+    }
+
+    private static func nowPlayingArtworkLoader(cacheController: OpenCastCacheController) -> SharedNowPlayingArtworkLoader {
+        #if DEBUG
+        if PlaylistBuilderEvaluationRunner.isRequested {
+            return SharedNowPlayingArtworkLoader(artworkLoader: ArtworkLoader(
+                diskCache: ArtworkDiskCache(directory: cacheController.artworkCacheDirectory),
+                httpClient: URLSessionOpenCastHTTPClient(
+                    configuration: OpenCastURLSessionFactory.sharedConfiguration(cacheDirectory: cacheController.httpCacheDirectory)
+                )
+            ))
+        }
+        #endif
+        return SharedNowPlayingArtworkLoader()
+    }
+
+    private static func notificationSettings() -> NotificationSettingsStore {
+        #if DEBUG
+        if PlaylistBuilderEvaluationRunner.isRequested,
+           let defaults = UserDefaults(suiteName: "opencast.evaluation.notifications.\(UUID().uuidString)") {
+            return NotificationSettingsStore(
+                registrationService: NotificationRegistrationService(tokenStore: NotificationDeviceTokenStore(defaults: defaults))
+            )
+        }
+        #endif
+        return NotificationSettingsStore()
+    }
+
+    private static func siriMediaDiscovery() -> SiriMediaDiscovery {
+        #if DEBUG
+        if PlaylistBuilderEvaluationRunner.isRequested {
+            return SiriMediaDiscovery(userContextPublisher: { _ in }, interactionDonator: { _ in }, interactionGroupDeleter: { _ in })
+        }
+        #endif
+        return SiriMediaDiscovery()
+    }
+
     private static func transcriptIntelligenceStore(
         launchConfiguration: OpenCastLaunchConfiguration
     ) -> TranscriptIntelligenceStore {
@@ -260,6 +324,14 @@ final class OpenCastAppRuntime {
             )
         }
         return presenter
+    }
+
+    private static func analysisTransportFixture(launchConfiguration: OpenCastLaunchConfiguration) -> AnalysisUITestTransportMode? {
+        guard var mode = launchConfiguration.uiTestAnalysisTransport else { return nil }
+        mode.conversationClient = launchConfiguration.uiTestAnalysisConversationProvider.map { provider in
+            AnalysisUITestConversationClient(AnalysisUITestFixtures.conversationScript(for: provider))
+        }
+        return mode
     }
 
     private static func analysisRunRecordStore(launchConfiguration: OpenCastLaunchConfiguration) -> AnalysisRunRecordStore {

@@ -1,8 +1,10 @@
-//! A JSON Schema (draft 2020-12) validator for the subset of keywords the
-//! analysis policy schema uses. Any other keyword is an error, never silently
-//! ignored, so the schema cannot claim a constraint this checker skips.
+//! A JSON Schema (draft 2020-12) validator for the keywords the analysis policy
+//! schema uses; any other keyword is an error, so no constraint is skipped.
+//! `contentSchema` is asserted, not only annotated: the string's JSON must match.
 
 use serde_json::{Map, Value};
+
+const JSON_MEDIA_TYPE: &str = "application/json";
 
 const ANNOTATIONS: &[&str] = &[
     "$schema",
@@ -32,6 +34,8 @@ const KEYWORDS: &[&str] = &[
     "exclusiveMaximum",
     "minLength",
     "maxLength",
+    "contentMediaType",
+    "contentSchema",
 ];
 
 /// Validates `instance` against `schema`, collecting every violation as a
@@ -74,9 +78,17 @@ fn lint(schema: &Value, path: &str, errors: &mut Vec<String>) {
                     lint(child, &format!("{path}/{keyword}/{name}"), errors);
                 }
             }
-            "additionalProperties" | "items" => lint(value, &format!("{path}/{keyword}"), errors),
+            "additionalProperties" | "items" | "contentSchema" => {
+                lint(value, &format!("{path}/{keyword}"), errors);
+            }
+            "contentMediaType" if value.as_str() != Some(JSON_MEDIA_TYPE) => {
+                errors.push(format!("{path}: unsupported contentMediaType {value}"));
+            }
             _ => {}
         }
+    }
+    if schema.contains_key("contentSchema") && !schema.contains_key("contentMediaType") {
+        errors.push(format!("{path}: contentSchema without contentMediaType"));
     }
 }
 
@@ -123,6 +135,21 @@ impl Validator<'_> {
             }
             if bound(schema, "maxLength").is_some_and(|max| length > max) {
                 errors.push(format!("{path}: longer than maxLength"));
+            }
+            if schema.contains_key("contentMediaType") {
+                match serde_json::from_str::<Value>(text) {
+                    Ok(content) => {
+                        if let Some(content_schema) = schema.get("contentSchema") {
+                            self.check(
+                                content_schema,
+                                &content,
+                                &format!("{path}<content>"),
+                                errors,
+                            );
+                        }
+                    }
+                    Err(_) => errors.push(format!("{path}: not JSON")),
+                }
             }
         }
         if let Some(items) = instance.as_array() {

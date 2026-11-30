@@ -25,6 +25,7 @@ nonisolated enum AIServicesCopy {
         switch feature {
         case .adDetection: "Ad detection"
         case .chaptersSummary: "Chapters & Summary"
+        case .playlistBuilder: "Build a Playlist"
         }
     }
 
@@ -89,9 +90,10 @@ nonisolated enum AIServicesCopy {
     static let providerHeader = "Model"
     static let usageHeader = "Usage"
     static let providersFooter = "Ad detection and Chapters & Summary run on your device and call the provider you choose with your own key. Recap and Ask use Apple's Private Cloud Compute and need no key."
+    static let providersFooterWithPlaylistBuilder = "Ad detection, Chapters & Summary and Build a Playlist run on your device and call the provider you choose with your own key. Build a Playlist always needs your own key. Recap and Ask use Apple's Private Cloud Compute and need no key."
 
-    static func providersFooterInHandoverWindow(date: String) -> String {
-        "\(providersFooter) Until \(date), when Google says a Google key is on its free tier, opencast runs ad detection on its trial service instead when that service is available."
+    static func providersFooterInHandoverWindow(_ footer: String, date: String) -> String {
+        "\(footer) Until \(date), when Google says a Google key is on its free tier, opencast runs ad detection on its trial service instead when that service is available."
     }
 
     static let geminiPrivacyFootnote = "Use a key from a Google project with billing set up, or an OpenAI account with credit. A key on Google's free tier is too limited for these features, and Google may use what a free-tier key sends to improve its products."
@@ -110,6 +112,12 @@ nonisolated enum AIServicesCopy {
     static func hubValue(hasSavedKey: Bool) -> String {
         hasSavedKey ? keySaved : noKey
     }
+
+    // MARK: Build a Playlist consent
+
+    static let playlistBuilderConsentHeader = "Build a Playlist"
+    static let playlistBuilderConsentLine = "Build a Playlist can send library details to:"
+    static let playlistBuilderConsentWithdrawFailed = "opencast couldn't save this change. Sending is off for now and may turn back on after a restart; switch it off again then."
 
     // MARK: Free tier
 
@@ -139,6 +147,12 @@ nonisolated enum AIServicesCopy {
 
     static func usageMonth(inputTokens: Int, outputTokens: Int) -> String {
         "This month: \(inputTokens.formatted()) in · \(outputTokens.formatted()) out"
+    }
+
+    // MARK: Diagnostics
+
+    static func analysisRunsFooter(maximumRuns: Int) -> String {
+        "Stored on this device only, the last \(maximumRuns.formatted()) runs of each kind. Exports contain run outcomes, models and token counts, without episode titles, transcripts, keys, or addresses."
     }
 
     // MARK: Key sheet

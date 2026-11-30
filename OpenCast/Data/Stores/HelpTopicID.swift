@@ -12,6 +12,7 @@ nonisolated enum HelpTopicID {
     static let notifications = "notifications"
     static let siri = "siri"
     static let playlistOrganizer = "ai-playlists"
+    static let playlistBuilder = "build-a-playlist"
 
     static let all = [
         whyWeCharge,
@@ -25,5 +26,6 @@ nonisolated enum HelpTopicID {
         notifications,
         siri,
         playlistOrganizer,
+        playlistBuilder,
     ]
 }

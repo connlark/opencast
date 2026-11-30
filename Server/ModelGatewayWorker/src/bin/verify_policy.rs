@@ -1,12 +1,11 @@
-//! Re-verifies a signed analysis policy bundle the way the app will: the
-//! detached Ed25519 signature against the pinned key, the JSON schema (with
-//! the app's numeric bounds) and the relational rules. Also reports whether
-//! the bytes still equal what the generator produces from today's constants.
+//! Re-verifies a signed analysis policy bundle as the app will (size, pinned-key
+//! signature, schema with the app's bounds, relational rules) and reports whether
+//! the bytes still equal today's generator output.
 
 use opencast_model_gateway_worker::{
     analysis_policy::{
-        bundle_json_bytes, check_bundle, generate, parse_bundle, verify_policy_bytes,
-        GenerationInputs, PINNED_PUBLIC_KEY_HEX, SIGNATURE_KEY_ID,
+        bundle_json_bytes, check_bundle, check_bundle_size, generate, parse_bundle,
+        verify_policy_bytes, GenerationInputs, PINNED_PUBLIC_KEY_HEX, SIGNATURE_KEY_ID,
     },
     manifest_signature::ManifestSignature,
     policy_schema,
@@ -38,6 +37,7 @@ fn run(args: &[String]) -> Result<(), String> {
     );
 
     let bytes = read(&input)?;
+    check_bundle_size(&bytes)?;
     let signature: ManifestSignature = serde_json::from_slice(&read(&signature_path)?)
         .map_err(|error| format!("signature envelope: {error}"))?;
     verify_policy_bytes(&bytes, &signature, &public_key_hex, &key_id)?;
@@ -58,6 +58,7 @@ fn run(args: &[String]) -> Result<(), String> {
         bundle_version: bundle.bundle_version,
         generated_at: bundle.generated_at.clone(),
         min_app_build: bundle.min_app_build,
+        playlist_builder: bundle.features.playlist_builder.is_some(),
     })?)?;
     println!(
         "bundle_version {} min_app_build {} bytes {} sha256 {}",

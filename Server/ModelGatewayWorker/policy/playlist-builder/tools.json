@@ -1,0 +1,304 @@
+[
+  {
+    "name": "list_shows",
+    "description": "Lists the shows the listener follows. Call it first. Returns `rows`, one per show: `id` (use it wherever a tool takes shows), `title`, `author`, `language`, `episodes` (how many episodes of it are in the library), `unplayed`, `newest` (date of its newest episode) and `about` (a short description). A large library is paged: when the answer has `more`, call again with it as `cursor` to get the rest.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "type": "string",
+          "description": "The `more` value of an earlier answer, to continue it."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_episodes",
+    "description": "Lists episodes by filters, without searching text. Use it for requests about dates, lengths or played state. Returns `rows` (each with `id`, `show`, `title`, `date`, `min` for minutes, `state`), `total` (how many match in all) and `more` (a cursor, present when there are further rows). An episode whose length is unknown never matches a minutes filter.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "shows": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Show ids from `list_shows`. Omit for every show."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "any",
+            "unplayed",
+            "in_progress",
+            "played"
+          ],
+          "description": "Listening state. Omit for any."
+        },
+        "published_after": {
+          "type": "string",
+          "description": "Earliest publish date, inclusive, as YYYY-MM-DD."
+        },
+        "published_before": {
+          "type": "string",
+          "description": "Latest publish date, exclusive, as YYYY-MM-DD."
+        },
+        "min_minutes": {
+          "type": "integer",
+          "description": "Shortest length, inclusive."
+        },
+        "max_minutes": {
+          "type": "integer",
+          "description": "Longest length, exclusive."
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "newest",
+            "oldest",
+            "longest",
+            "shortest"
+          ],
+          "description": "Row order. Omit for newest."
+        },
+        "detail": {
+          "type": "string",
+          "enum": [
+            "titles",
+            "snippets"
+          ],
+          "description": "`snippets` adds a short description (`about`) to each row. Omit for titles only."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Rows to return, at most 100. Omit for 50."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "The `more` value of an earlier result, to continue it."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_episodes",
+    "description": "Finds episodes whose title, show title or description contains the query's words. It is keyword search: use a few plain words, not a sentence, and try a synonym or a narrower word when a query finds too little or too much. Returns `rows` best match first (each with `id`, `show`, `title`, `date`, `min`, `state` and `about`, the matching text) and `total`. An empty result means no episode's text contains those words. If the result says the index is not ready, use `list_episodes` instead.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Words to look for."
+        },
+        "shows": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Show ids to search within. Omit for every show."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "any",
+            "unplayed",
+            "in_progress",
+            "played"
+          ],
+          "description": "Listening state. Omit for any."
+        },
+        "published_after": {
+          "type": "string",
+          "description": "Earliest publish date, inclusive, as YYYY-MM-DD."
+        },
+        "published_before": {
+          "type": "string",
+          "description": "Latest publish date, exclusive, as YYYY-MM-DD."
+        },
+        "min_minutes": {
+          "type": "integer",
+          "description": "Shortest length, inclusive."
+        },
+        "max_minutes": {
+          "type": "integer",
+          "description": "Longest length, exclusive."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Rows to return, at most 50. Omit for 25."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_episodes",
+    "description": "Returns a longer description of particular episodes, with their listening state. Use it only when a title and snippet are not enough to decide.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Episode ids from an earlier result, at most 10."
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_playlists",
+    "description": "Lists the listener's existing playlists: `name`, `kind` (manual or smart), `episodes` for a manual playlist, and for a smart playlist its `rule` with show ids. Use it to avoid a duplicate name or to follow the shape of a playlist the request mentions. Paged like `list_shows`.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "type": "string",
+          "description": "The `more` value of an earlier answer, to continue it."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "propose_playlist",
+    "description": "Proposes a manual playlist: a fixed, ordered list of episodes. Nothing is saved; the listener reviews it. Returns `draft` (its id), `accepted` (how many episodes were kept), `total_minutes` and `dropped` (ids that were unknown or repeated, with the reason). Call it again with `replaces` to correct a proposal.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "A short, plain playlist name."
+        },
+        "episodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Episode ids in playing order."
+        },
+        "note": {
+          "type": "string",
+          "description": "One sentence for the listener: what this is and why these episodes."
+        },
+        "replaces": {
+          "type": "string",
+          "description": "The id of an earlier draft this one replaces."
+        }
+      },
+      "required": [
+        "name",
+        "episodes",
+        "note"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "propose_smart_playlist",
+    "description": "Proposes a smart playlist: a rule over whole shows that keeps filling as new episodes arrive. Nothing is saved; the listener reviews it. The rule can only say what these arguments say. Returns `draft` (its id), `matches_now` (how many episodes the rule selects today), `first` (the first rows it selects) and `dropped` (show ids that were unknown). Call it again with `replaces` to correct a proposal.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "A short, plain playlist name."
+        },
+        "shows": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Show ids the rule draws from. Omit for every show, including shows followed later."
+        },
+        "priority_shows": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Show ids whose episodes come first, in this order. Must be among `shows` when `shows` is given."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "unplayed",
+            "in_progress",
+            "played",
+            "any"
+          ],
+          "description": "Which episodes by listening state. In a smart playlist `unplayed` means not finished: episodes the listener has started and not finished are included."
+        },
+        "length": {
+          "type": "string",
+          "enum": [
+            "any",
+            "under_15",
+            "under_30",
+            "under_45",
+            "under_60",
+            "over_30",
+            "over_60",
+            "over_120"
+          ],
+          "description": "Episode length in minutes. Omit for any. No other lengths exist."
+        },
+        "max_age_days": {
+          "type": "integer",
+          "enum": [
+            7,
+            14,
+            30,
+            90,
+            365
+          ],
+          "description": "Only episodes published within this many days. Omit for any age."
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "newest",
+            "oldest",
+            "longest",
+            "shortest"
+          ],
+          "description": "Order within the playlist, after any priority shows."
+        },
+        "limit": {
+          "type": "integer",
+          "enum": [
+            10,
+            25,
+            50,
+            100
+          ],
+          "description": "Most episodes shown at once. Omit for no limit."
+        },
+        "note": {
+          "type": "string",
+          "description": "One sentence for the listener: what this rule plays."
+        },
+        "replaces": {
+          "type": "string",
+          "description": "The id of an earlier draft this one replaces."
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "sort",
+        "note"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

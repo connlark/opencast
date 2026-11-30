@@ -39,6 +39,40 @@ final class AnalysisTransportFactory {
         return AnalysisResumingTransport(inner: inner, store: runs, runID: runID, onReused: onReused)
     }
 
+    func makeConversationTransport(
+        route: PlaylistBuilderRoute,
+        observer: any ConversationSendObserver,
+        stillAllowed: @escaping @Sendable () async -> Bool
+    ) throws(AnalysisProviderConfigurationError) -> any ConversationTransport {
+        let snapshot = policy.snapshot
+        guard let endpoint = snapshot.bundle.providers[route.provider] else { throw .unpinnedEndpoint }
+        let keyCheck = AnalysisKeyPresenceGuardTransport.dispatchCheck(
+            provider: route.provider,
+            keyDigest: route.key.digest,
+            keys: keys,
+            onRemoval: { _ in }
+        )
+        let httpClient: any AnalysisHTTPClient = if let fixture {
+            fixture.conversationClient ?? AnalysisUITestConversationClient([])
+        } else {
+            client
+        }
+        return try AnalysisConversationTransport(
+            provider: route.provider,
+            endpoint: endpoint,
+            key: route.key,
+            preDispatch: {
+                if let refusal = await keyCheck() { return refusal }
+                // Read last, so a refusal that lands during the Keychain read still stops this send.
+                return await stillAllowed() ? nil : AnalysisKeyPresenceGuardTransport.refusal
+            },
+            client: httpClient,
+            pacer: sharedPacer(provider: route.provider, key: route.key, snapshot: snapshot),
+            observer: observer,
+            logger: RedactingLogger(category: "AnalysisRun")
+        )
+    }
+
     func keyRemoval(runID: String) -> AnalysisKeyRequiredReason? {
         removals.reason(runID: runID)
     }
@@ -82,11 +116,7 @@ final class AnalysisTransportFactory {
             let snapshot = policy.snapshot
             guard let key = resolution.key else { throw .keyRequired(.noKey) }
             guard let endpoint = snapshot.bundle.providers[provider] else { throw .configuration(.unpinnedEndpoint) }
-            let pacer = policy.pacing.pacer(
-                provider: provider,
-                key: key,
-                maxInFlight: snapshot.bundle.features.adDetection.window.maxInFlight
-            )
+            let pacer = sharedPacer(provider: provider, key: key, snapshot: snapshot)
             let removals = removals
             let onRemoval: @Sendable (AnalysisKeyRequiredReason) -> Void = { reason in removals.record(reason, runID: runID) }
             let dispatchCheck = AnalysisKeyPresenceGuardTransport.dispatchCheck(
@@ -121,6 +151,11 @@ final class AnalysisTransportFactory {
                 onRemoval: onRemoval
             )
         }
+    }
+
+    /// A key's pacer keeps the in-flight limit it was created with, so every path passes this one.
+    private func sharedPacer(provider: AnalysisProvider, key: AnalysisProviderKey, snapshot: AnalysisPolicySnapshot) -> AnalysisKeyPacer {
+        policy.pacing.pacer(provider: provider, key: key, maxInFlight: snapshot.bundle.features.adDetection.window.maxInFlight)
     }
 }
 

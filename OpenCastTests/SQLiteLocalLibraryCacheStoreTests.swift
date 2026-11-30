@@ -321,6 +321,46 @@ struct SQLiteLocalLibraryCacheStoreTests {
         #expect(unknownSummaries.isEmpty)
     }
 
+    @Test("Episode texts prefer the summary, fall back to show notes, and cut to length across feeds in one call")
+    func episodeTextsReadAskedEpisodesAcrossFeeds() async throws {
+        let store = SQLiteLocalLibraryCacheStore.inMemory()
+        try await store.upsertCache(
+            from: makeFeedSnapshot(episodes: [
+                makeSummaryEpisode(id: "ep-summary", summary: "Plain summary text", showNotesHTML: "<p>Notes</p>"),
+                makeSummaryEpisode(id: "ep-empty-summary", summary: "", showNotesHTML: "<p>Fallback notes</p>"),
+                makeSummaryEpisode(id: "ep-neither", summary: nil, showNotesHTML: nil),
+                makeSummaryEpisode(id: "ep-long", summary: "A summary that runs well past the cut.", showNotesHTML: nil),
+                makeSummaryEpisode(id: "ep-unasked", summary: "Not asked for", showNotesHTML: nil)
+            ]),
+            refreshedAt: Date(timeIntervalSince1970: 1_700_000_300)
+        )
+        try await store.upsertCache(
+            from: makeFeedSnapshot(
+                feedURL: Self.otherFeedURL,
+                title: "Other Show",
+                episodes: [
+                    makeSummaryEpisode(id: "ep-other", feedURL: Self.otherFeedURL, summary: nil, showNotesHTML: "<p>Other notes</p>")
+                ]
+            ),
+            refreshedAt: Date(timeIntervalSince1970: 1_700_000_300)
+        )
+        let erasedStore: any LocalLibraryCacheStore = store
+
+        let texts = try await erasedStore.episodeTexts(
+            episodeIDs: ["ep-summary", "ep-empty-summary", "ep-neither", "ep-long", "ep-other", "ep-missing"],
+            maximumCharacters: 24
+        )
+
+        #expect(
+            texts == [
+                "ep-summary": "Plain summary text",
+                "ep-empty-summary": "<p>Fallback notes</p>",
+                "ep-long": "A summary that runs well",
+                "ep-other": "<p>Other notes</p>"
+            ]
+        )
+    }
+
     @Test("Library load filters episodes to active feeds but lists every cached podcast")
     func loadLibraryFiltersEpisodesByActiveFeeds() async throws {
         let store = SQLiteLocalLibraryCacheStore.inMemory()
@@ -1091,6 +1131,58 @@ struct SQLiteLocalLibraryCacheStoreTests {
                 activePodcastIDs: [Self.feedURL]
             )
         ).isEmpty)
+    }
+
+    @Test("A full-text search that leaves transcripts out finds show notes and not a transcript-only match")
+    func fullTextSearchWithoutTranscriptsKeepsShowNotes() async throws {
+        let store = SQLiteLocalLibraryCacheStore.inMemory()
+        try await store.upsertCache(
+            from: makeFeedSnapshot(episodes: [
+                makeEpisode(
+                    id: "notes",
+                    title: "How a Night Bird Finds North",
+                    publishedAt: Date(timeIntervalSince1970: 1_700_000_300),
+                    showNotesHTML: "<p>Cryptochrome guides the migration.</p>"
+                ),
+                makeEpisode(
+                    id: "spoken",
+                    title: "Counting Exercise",
+                    publishedAt: Date(timeIntervalSince1970: 1_700_000_200)
+                ),
+            ]),
+            refreshedAt: Date(timeIntervalSince1970: 1_700_000_400)
+        )
+        try await store.prepareEpisodeSearchIndex()
+        try await store.replaceEpisodeTranscriptSearchDocument(
+            EpisodeSearchTranscriptDocument(
+                episodeID: "spoken",
+                podcastID: Self.feedURL,
+                version: "v1",
+                segments: [
+                    EpisodeSearchTranscriptSegment(
+                        segmentID: "spoken-1",
+                        startSeconds: 8,
+                        endSeconds: 18,
+                        text: "Cryptochrome radical pairs respond to Earth's magnetic field."
+                    )
+                ]
+            )
+        )
+        let withTranscripts = try await store.searchEpisodes(
+            EpisodeSearchIndexRequest(query: "cryptochrome", mode: .fullText, activePodcastIDs: [Self.feedURL])
+        )
+        try #require(Set(withTranscripts.map(\.episodeID)) == ["notes", "spoken"])
+
+        let withoutTranscripts = try await store.searchEpisodes(
+            EpisodeSearchIndexRequest(
+                query: "cryptochrome",
+                mode: .fullText,
+                activePodcastIDs: [Self.feedURL],
+                includesTranscripts: false
+            )
+        )
+
+        #expect(withoutTranscripts.map(\.episodeID) == ["notes"])
     }
 
     @Test("Transcript hits render a passage snippet and body evidence still wins")

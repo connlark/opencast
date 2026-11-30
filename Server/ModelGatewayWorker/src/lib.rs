@@ -4,6 +4,8 @@ pub mod manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod manifest_signature;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod playlist_builder_policy;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod policy_schema;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod policy_swift;

@@ -42,19 +42,50 @@ usage: OpenCastAnalysisReplay <command> [options]
            [--spend-hook EXECUTABLE]
            The provider's cheapest authenticated call.
 
+  playlists --library CUT.sqlite --request TEXT [--follow-ups FILE.json]
+           --provider google|openai --model ID [--thinking LEVEL] --policy DIR
+           --key-file PATH --out DIR [--spend-hook EXECUTABLE] [--max-sends N]
+           [--reference-date YYYY-MM-DD] [--categories on|off] [--probe NAME]
+           [--verify-key-files PATH[,PATH]]
+           One real playlist-builder session against a fixture library cut.
+           DIR for --policy holds instruction.md, tools.json and limits.json.
+           FILE.json is an array of follow-up requests, sent in order while
+           the session keeps answering. Writes request.json, exchanges/ (each
+           turn as a projection: text, tool names, arguments and results;
+           reasoning state the provider signs or encrypts only as a marker
+           with its length), transcript.json, drafts.json (every entry by row
+           number and evaluation key), transport.log and outcome.json. A
+           string that matches a fragment of the key is replaced by a marker
+           where it stands, and outcome.json counts them; --verify-key-files
+           checks against other keys too, so one audit can cover runs made
+           with different keys. The spend hook and
+           the send cap work as for live; the cap defaults to the policy's
+           turn limit for each request. --probe strip-signature sends the
+           second turn without its thought signatures; --probe
+           count-reasoning counts each later turn's input tokens with and
+           without its reasoning items and writes probe.json.
+
   reproject --provider google|openai --key-file PATH --exchanges DIR --out DIR
            Rewrites exchanges recorded in the earlier form (raw bodies) as
            today's structured records, through the live recorder's own
            functions. Prints counts only.
 
+  reverify --key-files PATH[,PATH] --root DIR
+           Checks the recordings of every playlists run under DIR against
+           those keys and replaces each string that matches one, where it
+           stands, with the recorder's marker; the run's outcome.json count
+           goes up by as many. For a key the run itself did not hold.
+           Prints counts only.
+
   audit    --key-files PATH[,PATH] --root DIR
            Counts only: how the recorder sink treats every JSON and log file
            under DIR with those keys registered (strings and names its
            fragment check flags, files it would suppress, log lines it would
-           redact). Prints no key, fragment or artifact text.
+           redact). The spend hook's summary.json and budget-ledger.json
+           are skipped by name. Prints no key, fragment or artifact text.
 
   --policy reference selects the built-in policy (the default and only one).
-  --thinking none omits the thinking level (ads).
+  --thinking none omits the thinking level (ads, playlists).
 """
 
 struct Arguments {
@@ -125,8 +156,10 @@ func execute(_ arguments: Arguments) async throws -> JSONValue {
     if arguments.command == "char-classes" { return AnalysisReplay.characterClasses() }
     if arguments.command == "key-test" { return try await LiveRun(arguments: arguments).keyTest() }
     if arguments.command == "live" { return try await LiveRun(arguments: arguments).live() }
+    if arguments.command == "playlists" { return try await PlaylistsRun(arguments: arguments).run() }
     if arguments.command == "audit" { return try Audit(arguments: arguments).run() }
     if arguments.command == "reproject" { return try Reproject(arguments: arguments).run() }
+    if arguments.command == "reverify" { return try Reverify(arguments: arguments).run() }
     try arguments.checkPolicyName()
     let feature = try arguments.required("feature")
     guard feature == "ads" || feature == "chapters" else {

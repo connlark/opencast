@@ -374,6 +374,61 @@ struct PlaylistStoreTests {
         #expect(fixture.store.lastErrorMessage?.contains("Unable to add the episode to the playlist") == true)
     }
 
+    @Test("A create with episodes stores them in order, once each, in one save")
+    func createWithEpisodesSavesOnceInOrder() throws {
+        let fixture = try makeFixture()
+
+        let created = try #require(
+            fixture.store.create(
+                name: "  Commute  ",
+                episodes: [episode("c"), episode("a"), episode("c"), episode("b")],
+                origin: .ai,
+                modelContext: fixture.context
+            )
+        )
+
+        let storedContext = ModelContext(fixture.container)
+        #expect(fixture.probe.saveCount == 1)
+        #expect(created.name == "Commute")
+        #expect(created.kind == .manual)
+        #expect(created.origin == .ai)
+        #expect(created.itemCount == 3)
+        #expect(fixture.store.itemsByPlaylistID[created.playlistID]?.map(\.episodeID) == ["c", "a", "b"])
+        #expect(try storedPlaylists(in: storedContext).map(\.playlistID) == [created.playlistID])
+        let records = try storedItems(in: storedContext)
+        #expect(records.map(\.episodeID) == ["c", "a", "b"])
+        #expect(records.allSatisfy { $0.playlistID == created.playlistID })
+    }
+
+    @Test("A failed create with episodes leaves no playlist, item or tombstone and memory unchanged")
+    func createWithEpisodesRollsBack() throws {
+        let fixture = try makeFixture()
+        let existing = try #require(
+            fixture.store.create(name: "Existing", kind: .manual, modelContext: fixture.context)
+        )
+        let playlistsBefore = fixture.store.playlists
+        let itemsBefore = fixture.store.itemsByPlaylistID
+        fixture.probe.failsSaves = true
+
+        let created = fixture.store.create(
+            name: "New",
+            episodes: [episode("a"), episode("b")],
+            origin: .ai,
+            modelContext: fixture.context
+        )
+
+        let storedContext = ModelContext(fixture.container)
+        #expect(created == nil)
+        #expect(fixture.store.playlists == playlistsBefore)
+        #expect(fixture.store.itemsByPlaylistID == itemsBefore)
+        #expect(try storedPlaylists(in: storedContext).map(\.playlistID) == [existing.playlistID])
+        #expect(try storedItems(in: storedContext).isEmpty)
+        #expect(try storedTombstones(in: storedContext).isEmpty)
+        #expect(try fixture.context.fetch(FetchDescriptor<PlaylistRecord>()).count == 1)
+        #expect(try fixture.context.fetch(FetchDescriptor<PlaylistItemRecord>()).isEmpty)
+        #expect(fixture.store.lastErrorMessage?.contains("Unable to create the playlist") == true)
+    }
+
     @Test("A failed remove leaves memory and storage unchanged")
     func removeRollsBack() throws {
         let fixture = try makeFixture()

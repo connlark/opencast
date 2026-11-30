@@ -5,10 +5,24 @@ public struct AnalysisPolicyBundle: Sendable, Equatable, Decodable {
     public struct Features: Sendable, Equatable, Decodable {
         public var adDetection: AdDetectionPolicy
         public var chaptersSummary: ChaptersSummaryPolicy
+        /// `nil` when the bundle has none, or when its shape did not decode and
+        /// `playlistBuilderRefusal` is set; the rest of the bundle stands either way.
+        public var playlistBuilder: PlaylistBuilderPolicyBlock?
+        public var playlistBuilderRefusal: PlaylistBuilderPolicyRefusal?
 
         enum CodingKeys: String, CodingKey {
             case adDetection = "ad_detection"
             case chaptersSummary = "chapters_summary"
+            case playlistBuilder = "playlist_builder"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            adDetection = try container.decode(AdDetectionPolicy.self, forKey: .adDetection)
+            chaptersSummary = try container.decode(ChaptersSummaryPolicy.self, forKey: .chaptersSummary)
+            let present = container.contains(.playlistBuilder)
+            playlistBuilder = present ? try? container.decode(PlaylistBuilderPolicyBlock.self, forKey: .playlistBuilder) : nil
+            playlistBuilderRefusal = present && playlistBuilder == nil ? .malformed : nil
         }
     }
 

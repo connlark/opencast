@@ -18,6 +18,8 @@ nonisolated protocol LocalLibraryCacheStore: Sendable {
     /// The summary is preferred over the show notes, each cut to `maximumCharacters`; rows with
     /// neither are omitted.
     func episodeSummaries(forPodcastID podcastID: String, maximumCharacters: Int) async throws -> [String: String]
+    /// The summary, else the show notes, cut to `maximumCharacters`; ids with neither are left out.
+    func episodeTexts(episodeIDs: [String], maximumCharacters: Int) async throws -> [String: String]
     func prepareEpisodeSearchIndex() async throws
     /// The handler runs after the index is cleared and rebuilt. A rebuild restores only
     /// `episode_cache` metadata, so the transcript owner must re-reconcile its documents.
@@ -78,6 +80,10 @@ extension LocalLibraryCacheStore {
                 let summary = String(showNotes.prefix(max(maximumCharacters, 0)))
                 return summary.isEmpty ? nil : summary
             }
+    }
+
+    func episodeTexts(episodeIDs: [String], maximumCharacters: Int) async throws -> [String: String] {
+        [:]
     }
 
     func publisherChapters(episodeID: String) async throws -> PublisherChaptersCacheEntry? {

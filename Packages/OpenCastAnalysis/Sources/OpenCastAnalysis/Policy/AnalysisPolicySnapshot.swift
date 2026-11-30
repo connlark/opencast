@@ -62,8 +62,14 @@ public struct AnalysisPolicySnapshot: Sendable, Equatable {
         let entries = switch feature {
         case .adDetection: bundle.features.adDetection.qualifiedModels + bundle.features.adDetection.additionalModels
         case .chaptersSummary: bundle.features.chaptersSummary.allowedModels + bundle.features.chaptersSummary.additionalModels
+        case .playlistBuilder: playlistBuilder.map { $0.models + $0.additionalModels } ?? []
         }
         return entries.filter { $0.provider == provider }
+    }
+
+    /// Its text as the bundle holds it, unchecked until ``PlaylistBuilderPolicyBlock/builtPolicy()``.
+    public var playlistBuilder: PlaylistBuilderPolicyBlock? {
+        bundle.features.playlistBuilder
     }
 
     /// Never `nil` for an accepted bundle: validation requires the entry.

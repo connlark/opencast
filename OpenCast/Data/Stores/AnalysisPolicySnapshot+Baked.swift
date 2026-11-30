@@ -11,6 +11,8 @@ nonisolated extension AnalysisPolicySnapshot {
             adDetection(provider: provider)?.model
         case .chaptersSummary:
             chaptersSummary(provider: provider)?.model
+        case .playlistBuilder:
+            playlistBuilder?.models.first { $0.provider == provider }
         }
     }
 }

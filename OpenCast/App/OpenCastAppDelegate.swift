@@ -16,6 +16,11 @@ final class OpenCastAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        #if DEBUG
+        guard !PlaylistBuilderEvaluationRunner.isRequested else {
+            return true
+        }
+        #endif
         registerNotificationCategories()
         UNUserNotificationCenter.current().delegate = self
 
@@ -23,7 +28,12 @@ final class OpenCastAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
     }
 
     func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
-        intent is INPlayMediaIntent ? siriPlayMediaHandler : nil
+        #if DEBUG
+        guard !PlaylistBuilderEvaluationRunner.isRequested else {
+            return nil
+        }
+        #endif
+        return intent is INPlayMediaIntent ? siriPlayMediaHandler : nil
     }
 
     func application(
@@ -31,6 +41,13 @@ final class OpenCastAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
+        #if DEBUG
+        // A check launch opens no session; the events wait for the listener's own launch.
+        guard !PlaylistBuilderEvaluationRunner.isRequested else {
+            completionHandler()
+            return
+        }
+        #endif
         RemoteTranscriptionUploadBackgroundEvents.shared.store(completionHandler, for: identifier)
     }
 
@@ -38,6 +55,11 @@ final class OpenCastAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         _ application: UIApplication,
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
+        #if DEBUG
+        guard !PlaylistBuilderEvaluationRunner.isRequested else {
+            return
+        }
+        #endif
         guard !RemoteNotificationRegistrationBridge.shared.didRegister(deviceToken: deviceToken) else {
             return
         }
@@ -55,6 +77,11 @@ final class OpenCastAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         _ application: UIApplication,
         didFailToRegisterForRemoteNotificationsWithError error: Error
     ) {
+        #if DEBUG
+        guard !PlaylistBuilderEvaluationRunner.isRequested else {
+            return
+        }
+        #endif
         RemoteNotificationRegistrationBridge.shared.didFailToRegister(error: error)
     }
 

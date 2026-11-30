@@ -8,26 +8,38 @@ struct OpenCastApp: App {
 
     var body: some Scene {
         WindowGroup {
-            OpenCastRootView()
-                .environment(runtime.appModel)
-                .environment(
-                    \.isAppStoreScreenshotCapture,
-                    runtime.launchConfiguration.seedsAppStoreScreenshotData
-                )
-                .environment(
-                    \.pinsAppStoreAutoSkipPill,
-                    runtime.launchConfiguration.pinsAppStoreAutoSkipPill
-                )
-                .environment(
-                    \.appStoreSoundLabRevealProgress,
-                    runtime.launchConfiguration.appStoreSoundLabRevealProgress
-                )
-                .modelContainer(runtime.modelContainer)
-                .preferredColorScheme(preferredColorScheme)
+            #if DEBUG
+            if PlaylistBuilderEvaluationRunner.isRequested {
+                PlaylistBuilderEvaluationRootView()
+            } else {
+                rootView
+            }
+            #else
+            rootView
+            #endif
         }
         .commands {
             OpenCastCommands()
         }
+    }
+
+    private var rootView: some View {
+        OpenCastRootView()
+            .environment(runtime.appModel)
+            .environment(
+                \.isAppStoreScreenshotCapture,
+                runtime.launchConfiguration.seedsAppStoreScreenshotData
+            )
+            .environment(
+                \.pinsAppStoreAutoSkipPill,
+                runtime.launchConfiguration.pinsAppStoreAutoSkipPill
+            )
+            .environment(
+                \.appStoreSoundLabRevealProgress,
+                runtime.launchConfiguration.appStoreSoundLabRevealProgress
+            )
+            .modelContainer(runtime.modelContainer)
+            .preferredColorScheme(preferredColorScheme)
     }
 
     private var preferredColorScheme: ColorScheme? {

@@ -99,7 +99,7 @@ struct AnalysisPolicyClampTests {
 
     @Test("Every bound in the table has a case")
     func everyBoundIsCovered() {
-        #expect(Set(ClampCase.all.map(\.field)) == Set(AnalysisPolicyClamp.bounds.keys))
+        #expect(Set(ClampCase.all.map(\.field) + BuilderBound.all.map(\.field)) == Set(AnalysisPolicyClamp.bounds.keys))
     }
 
     @Test("Each bound accepts its limits and rejects one step past either side", arguments: ClampCase.all)
@@ -348,7 +348,7 @@ struct AnalysisPolicyClampTests {
         #expect(rejection { $0.bundleVersion = 0 } == .outOfBounds(field: "bundle_version"))
     }
 
-    /// Follows a bundle JSON path through `properties`, `items` and `$ref`.
+    /// Follows a bundle JSON path through `properties`, `items`, `contentSchema` and `$ref`.
     private static func schemaNode(root: [String: Any], path: String) -> [String: Any]? {
         func resolve(_ node: [String: Any]) -> [String: Any]? {
             guard let reference = node["$ref"] as? String else { return node }
@@ -363,6 +363,9 @@ struct AnalysisPolicyClampTests {
             guard var current = node.flatMap(resolve) else { return nil }
             if current["properties"] == nil, let items = current["items"] as? [String: Any] {
                 current = resolve(items) ?? [:]
+            }
+            if current["properties"] == nil, let content = current["contentSchema"] as? [String: Any] {
+                current = resolve(content) ?? [:]
             }
             node = (current["properties"] as? [String: Any])?[String(component)] as? [String: Any]
         }

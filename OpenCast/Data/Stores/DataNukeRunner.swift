@@ -89,6 +89,7 @@ final class DataNukeRunner {
             try await cacheController.clearCachesNow()
             try transcriptRecaps.removeAll()
             try customSkipSoundFiles.removeAll()
+            try PlaylistBuilderRunSummaryStore.deleteAll()
             completionID += 1
         } catch {
             appAttestSuspension.resume()

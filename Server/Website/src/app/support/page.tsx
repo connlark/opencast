@@ -4,6 +4,7 @@ import {
   Cloud,
   LifeBuoy,
   ListMusic,
+  ListPlus,
   Mail,
   Rss,
   WandSparkles,
@@ -137,10 +138,12 @@ export default function SupportPage() {
                 You review the drafts first: rename, reorder, or remove
                 playlists and episodes, then save the ones you want as ordinary
                 playlists. To find it, open a show&apos;s page and open the
-                Podcast Actions menu, or the Playlists screen&apos;s Add menu,
-                and choose Make a Playlist… under Apple Intelligence · Beta;
-                from the Playlists screen you then pick the show. It appears
-                on devices that support Apple Intelligence.
+                Podcast Actions menu, where it sits under Apple Intelligence ·
+                Beta, or open the Playlists screen&apos;s Add menu, where it
+                sits under With AI · Beta, or under Apple Intelligence · Beta
+                in earlier versions; from the Playlists screen you then pick
+                the show. It appears on devices that support Apple
+                Intelligence.
               </p>
               <p>
                 The show&apos;s name, its episode titles, dates, lengths and
@@ -154,6 +157,42 @@ export default function SupportPage() {
                 experimental, so results may vary. The{" "}
                 <Link
                   href="/privacy#ai-playlists"
+                  className="font-semibold text-foreground"
+                >
+                  privacy policy
+                </Link>{" "}
+                has the full data path.
+              </p>
+            </PolicySection>
+            <PolicySection
+              icon={<ListPlus aria-hidden="true" />}
+              title="Build a Playlist"
+              wide
+            >
+              <p>
+                Build a Playlist makes a playlist across all the shows you
+                follow from a request you type, such as &quot;my news
+                shows&quot; or &quot;catch me up on this week in under two
+                hours&quot;. It needs your own Google or OpenAI key, saved in
+                Settings › AI Services, and is in opencast from version
+                2026.12.1. Open the Playlists screen&apos;s Add menu and choose
+                Build a Playlist… under With AI · Beta. You watch each step,
+                review the draft, ask for changes, and save it as a playlist
+                or a smart playlist.
+              </p>
+              <p>
+                Your request, today&apos;s date and details of your shows,
+                episodes and playlists go straight from your device to that
+                provider with your key, after the app asks you, once for each
+                provider: titles, authors, languages, descriptions, dates,
+                lengths, episode counts, which episodes you have played or
+                started, and your playlists&apos; names and rules. Audio,
+                transcripts, and the feed addresses and links in your library
+                are never sent, and no opencast server is involved. Your
+                provider bills you for each request, usually a few cents. The
+                feature is labelled Beta. The{" "}
+                <Link
+                  href="/privacy#build-a-playlist"
                   className="font-semibold text-foreground"
                 >
                   privacy policy

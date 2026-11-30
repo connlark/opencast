@@ -239,6 +239,8 @@ struct AnalysisRouteResolverTests {
         case .chaptersSummary:
             let entry = try #require(stack.snapshot.chaptersSummary(provider: .google))
             #expect(policy == .chaptersSummary(entry))
+        case .playlistBuilder:
+            Issue.record("the playlist builder has no trial route")
         }
         #expect(stack.statusFetches.count == 1)
     }
@@ -281,6 +283,32 @@ struct AnalysisRouteResolverTests {
         #expect(stack.connection.exchangeCalls == 1)
         #expect(stack.statusFetches.count == 0)
         #expect(Stack().resolver.isTrialRouteConfigured)
+    }
+
+    // MARK: The playlist builder
+
+    @Test("Without a key the playlist builder's route asks for one and never asks the trial")
+    func builderWithoutAKey() {
+        let stack = Stack(status: Self.open)
+
+        guard case .keyRequired(.noKey) = stack.resolver.resolvePlaylistBuilder() else {
+            Issue.record("the route did not ask for a key")
+            return
+        }
+        #expect(stack.connection.exchangeCalls == 0)
+        #expect(stack.statusFetches.count == 0)
+    }
+
+    @Test("A Keychain read that fails is keychainUnreadable for the playlist builder, never no key")
+    func builderUnreadableKeychain() {
+        let failure = ReadFailure()
+        failure.isFailing = true
+        let stack = Stack(keys: [.google: Self.googleKey], readFailure: failure)
+
+        guard case .keyRequired(.keychainUnreadable) = stack.resolver.resolvePlaylistBuilder() else {
+            Issue.record("an unreadable Keychain did not read as keychainUnreadable")
+            return
+        }
     }
 
     // MARK: The handover window

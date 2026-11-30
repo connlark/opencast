@@ -42,6 +42,7 @@ struct AnalysisRunRecordStoreTests {
         let policy: AnalysisRoutePolicy = switch feature {
         case .adDetection: trialPolicy
         case .chaptersSummary: .chaptersSummary(AnalysisPolicySnapshot.baked.chaptersSummary(provider: .google)!)
+        case .playlistBuilder: preconditionFailure("A playlist builder run has no run record")
         }
         return AnalysisRunRecord(
             id: id,
@@ -138,6 +139,47 @@ struct AnalysisRunRecordStoreTests {
 
         relaunched.observer(runID: "missing-run").record(Self.send(.adWindow(index: 0), usage: usage))
         #expect(relaunched.record(id: "missing-run") == nil)
+    }
+
+    @Test("The playlist builder recorder counts a failed send's billed tokens once")
+    func builderRecorderCountsFailedSendOnce() {
+        func send(status: Int?, failure: AnalysisProviderFailure?, usage: AnalysisBilledUsage?) -> ConversationSendRecord {
+            ConversationSendRecord(
+                provider: .google,
+                modelID: "gemini-4-hydrogen",
+                turnIndex: 0,
+                sendIndex: 0,
+                status: status,
+                finishReason: nil,
+                failure: failure,
+                usage: usage,
+                pacedSeconds: 0,
+                exchangeSeconds: 1
+            )
+        }
+        let recorder = PlaylistBuilderRunRecorder(
+            runID: UUID(),
+            provider: .google,
+            modelID: "gemini-4-hydrogen",
+            policyRevision: "playlist_builder_v1",
+            bundleVersion: 5,
+            startedAt: Self.start
+        )
+
+        recorder.record(send(
+            status: 200,
+            failure: nil,
+            usage: AnalysisBilledUsage(input: 1_000, cached: 600, write: 0, output: 200, reasoning: 150)
+        ))
+        recorder.record(send(
+            status: 503,
+            failure: .overloaded,
+            usage: AnalysisBilledUsage(input: 1_400, cached: 0, write: 100, output: 40, reasoning: 40)
+        ))
+        recorder.record(send(status: nil, failure: .keyRequired, usage: nil))
+
+        #expect(recorder.billedTokens.input == 2_400)
+        #expect(recorder.billedTokens.output == 240)
     }
 
     @Test("A finished run marks every window accepted and drops its replies")

@@ -8,6 +8,10 @@ use opencast_model_gateway_worker::{
         GenerationInputs, Notice, PINNED_PUBLIC_KEY_HEX, SIGNATURE_KEY_ID,
     },
     manifest_signature::{public_key_hex_from_signing_key_hex, ManifestSignature},
+    playlist_builder_policy::{
+        limit_values, PlaylistBuilder, PlaylistBuilderLimits, INSTRUCTION_FILE, LIMITS_FILE,
+        LIMIT_MAXIMA, TOOLS_FILE,
+    },
     policy_schema,
     policy_swift::{
         baked_source, fixtures_source, test_fixtures, test_signing_seed_hex, TEST_KEY_ID,
@@ -20,7 +24,7 @@ use opencast_transcript_analysis_worker::{
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
-const CURRENT_VERSION: u32 = 4;
+const CURRENT_VERSION: u32 = 6;
 
 fn worker_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -63,6 +67,7 @@ fn regenerate(bytes: &[u8]) -> Vec<u8> {
             bundle_version: bundle.bundle_version,
             generated_at: bundle.generated_at,
             min_app_build: bundle.min_app_build,
+            playlist_builder: true,
         })
         .expect("generates"),
     )
@@ -266,6 +271,7 @@ fn generated_values_come_from_the_worker_constants() {
         bundle_version: bundle.bundle_version + 1,
         generated_at: "2027-03-01T00:00:00Z".to_string(),
         min_app_build: bundle.min_app_build,
+        playlist_builder: true,
     })
     .expect("a later bundle generates");
     assert_eq!(later.notice, bundle.notice);
@@ -339,6 +345,66 @@ fn generated_values_come_from_the_worker_constants() {
         chapters.chapter_cap.seconds_per_chapter,
         chapters_validation::CHAPTER_SECONDS_PER_CHAPTER
     );
+}
+
+#[test]
+fn playlist_builder_block_is_the_checked_in_files_at_the_qualified_limits() {
+    let bundle = current_bundle();
+    let block = bundle
+        .features
+        .playlist_builder
+        .as_ref()
+        .expect("a playlist builder block");
+    assert_eq!(block.prompt, INSTRUCTION_FILE.trim());
+    assert_eq!(block.tools, TOOLS_FILE.trim());
+    assert_eq!(block.limits, LIMITS_FILE.trim());
+    let limits: PlaylistBuilderLimits = serde_json::from_str(&block.limits).unwrap();
+    assert_eq!(limits, LIMIT_MAXIMA);
+    assert!(block.additional_models.is_empty());
+    assert_eq!(
+        block
+            .models
+            .iter()
+            .map(|entry| (
+                entry.provider.as_str(),
+                entry.model_id.as_str(),
+                entry.label.as_str(),
+                entry.thinking.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("google", "gemini-4-hydrogen", "Gemini 4 Hydrogen", "medium"),
+            ("openai", "gpt-6.1-sol", "GPT-6.1 Sol", "medium")
+        ]
+    );
+    for entry in &block.models {
+        assert_eq!(entry.max_output_tokens, 8_192);
+        assert_eq!(entry.per_call_timeout_seconds, 120);
+        assert_eq!(entry.run_budget_seconds, 960);
+    }
+}
+
+#[test]
+fn a_bundle_without_the_playlist_builder_differs_only_by_its_block() {
+    let inputs = |playlist_builder| GenerationInputs {
+        bundle_version: 6,
+        generated_at: "2026-11-29T00:00:00Z".to_string(),
+        min_app_build: 301,
+        playlist_builder,
+    };
+    let serialized = |playlist_builder| -> Value {
+        let bundle = generate(&inputs(playlist_builder)).expect("generates");
+        serde_json::from_slice(&bundle_json_bytes(&bundle).expect("serializes")).expect("JSON")
+    };
+    let without = serialized(false);
+    let mut with = serialized(true);
+    assert!(without["features"].get("playlist_builder").is_none());
+    assert!(with["features"]
+        .as_object_mut()
+        .expect("features object")
+        .remove("playlist_builder")
+        .is_some());
+    assert_eq!(without, with);
 }
 
 #[test]
@@ -484,6 +550,44 @@ fn schema_maxima_equal_the_qualified_worker_limits() {
         chapters_validation::CHAPTER_SECONDS_PER_CHAPTER,
         "a looser chapter cap would widen the qualified one"
     );
+
+    let builder_limits = &defs["playlist_builder_limits"];
+    let maxima = limit_values(&LIMIT_MAXIMA).unwrap();
+    let mut required: Vec<&str> = builder_limits["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    required.sort_unstable();
+    assert_eq!(
+        required,
+        maxima
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+    );
+    for (name, maximum) in &maxima {
+        let property = &builder_limits["properties"][name];
+        assert_eq!(property["minimum"].as_f64(), Some(1.0), "{name} minimum");
+        eq(property, *maximum as f64, name);
+    }
+    let entry = &defs["playlist_builder_model_entry"]["properties"];
+    eq(
+        &entry["max_output_tokens"],
+        f64::from(LIMIT_MAXIMA.max_output_tokens),
+        "builder output",
+    );
+    eq(
+        &entry["per_call_timeout_seconds"],
+        f64::from(LIMIT_MAXIMA.per_call_timeout_seconds),
+        "builder call timeout",
+    );
+    eq(
+        &entry["run_budget_seconds"],
+        f64::from(LIMIT_MAXIMA.max_turns * LIMIT_MAXIMA.per_call_timeout_seconds),
+        "builder run budget",
+    );
 }
 
 #[test]
@@ -540,6 +644,41 @@ fn schema_rejects_a_widened_limit_and_unknown_fields() {
             .as_object_mut()
             .unwrap()
             .remove("key_url");
+    }));
+    let builder_limits = |v: &mut Value, from: &str, to: &str| {
+        let text = v["features"]["playlist_builder"]["limits"]
+            .as_str()
+            .unwrap()
+            .replace(from, to);
+        assert_ne!(text, v["features"]["playlist_builder"]["limits"]);
+        v["features"]["playlist_builder"]["limits"] = json!(text);
+    };
+    assert!(rejected(&|v| builder_limits(
+        v,
+        "\"max_turns\": 8",
+        "\"max_turns\": 9"
+    )));
+    assert!(rejected(&|v| builder_limits(
+        v,
+        "\"max_drafts\": 4",
+        "\"max_drafts\": 4, \"max_minutes\": 9"
+    )));
+    assert!(!rejected(&|v| builder_limits(
+        v,
+        "\"max_turns\": 8",
+        "\"max_turns\": 5"
+    )));
+    assert!(rejected(
+        &|v| v["features"]["playlist_builder"]["tools"] = json!("[{\"name\": ")
+    ));
+    assert!(rejected(
+        &|v| v["features"]["playlist_builder"]["models"][0]["max_output_tokens"] = json!(8193)
+    ));
+    assert!(!rejected(&|v| {
+        v["features"]
+            .as_object_mut()
+            .unwrap()
+            .remove("playlist_builder");
     }));
 }
 
@@ -645,6 +784,51 @@ fn relational_rules_reject_what_the_schema_cannot_express() {
     assert!(rejected(&|b| b.model_cards[0].price = "x".repeat(121)));
     assert!(!rejected(&|b| b.model_cards[0].price = "\u{a2}".repeat(120)));
     assert!(!rejected(&|b| b.model_cards.clear()));
+}
+
+#[test]
+fn relational_rules_refuse_a_playlist_builder_block_the_app_would_hide() {
+    let base = current_bundle();
+    let rejected = |mutate: &dyn Fn(&mut PlaylistBuilder)| {
+        let mut bundle = base.clone();
+        mutate(bundle.features.playlist_builder.as_mut().unwrap());
+        check_bundle(&bundle).is_err()
+    };
+    assert!(rejected(&|b| b.models[0].max_output_tokens = 4_096));
+    assert!(rejected(&|b| b.models[1].per_call_timeout_seconds = 60));
+    assert!(rejected(
+        &|b| b.limits = b.limits.replace("\"max_turns\": 8", "\"max_turns\": 9")
+    ));
+    assert!(rejected(
+        &|b| b.limits = b.limits.replace("\"max_drafts\"", "\"max_draft\"")
+    ));
+    assert!(rejected(
+        &|b| b.tools = b.tools.replace("\"list_playlists\"", "\"list_feeds\"")
+    ));
+    assert!(rejected(&|b| b.models[1].provider = "google".to_string()));
+    assert!(rejected(&|b| b.prompt.clear()));
+    assert!(!rejected(
+        &|b| b.limits = b.limits.replace("\"max_turns\": 8", "\"max_turns\": 5")
+    ));
+    let mut absent = base.clone();
+    absent.features.playlist_builder = None;
+    check_bundle(&absent).unwrap();
+
+    // A model only the builder lists needs no card, and a card for it would
+    // make builds that check cards reject the whole bundle.
+    let mut builder_only = base.clone();
+    builder_only
+        .features
+        .playlist_builder
+        .as_mut()
+        .unwrap()
+        .models[0]
+        .model_id = "gemini-4-neon".to_string();
+    check_bundle(&builder_only).unwrap();
+    let mut card = builder_only.model_cards[0].clone();
+    card.model_id = "gemini-4-neon".to_string();
+    builder_only.model_cards.push(card);
+    assert!(check_bundle(&builder_only).is_err());
 }
 
 /// The generator and the app check a key page on its raw text with the same
@@ -776,7 +960,7 @@ fn a_policy_signature_names_and_verifies_only_its_own_bundle() {
         Err("signature does not name its bundle".to_string())
     );
     let mut wrong_version = good_signature;
-    wrong_version.bundle_version = Some(7);
+    wrong_version.bundle_version = Some(8);
     assert!(verify_policy_bytes(&good.bundle, &wrong_version, &public, TEST_KEY_ID).is_err());
 
     // The checked-in production envelope names its version and digest.
@@ -855,6 +1039,7 @@ fn every_bundle_timestamp_is_checked() {
         bundle_version: 9,
         generated_at: "xxxxxxxxxxxxxxxxxxxx".to_string(),
         min_app_build: 301,
+        playlist_builder: true,
     })
     .is_err());
 }

@@ -29,7 +29,7 @@ struct AnalysisRunsDiagnosticsSection: View {
         } header: {
             Text("Analysis Runs")
         } footer: {
-            Text("Stored on this device only, the last \(AnalysisRunsExport.maximumRuns) runs. Exports contain run outcomes, models and token counts, without episode titles, transcripts, keys, or addresses.")
+            Text(AIServicesCopy.analysisRunsFooter(maximumRuns: AnalysisRunsExport.maximumRuns))
         }
         .task {
             runCount = await Self.count(of: appModel.analysisRuns)
@@ -80,15 +80,19 @@ struct AnalysisRunsDiagnosticsSection: View {
     @concurrent
     private static func count(of runs: AnalysisRunRecordStore) async -> Int {
         runs.records(limit: AnalysisRunsExport.maximumRuns).count
+            + min(PlaylistBuilderRunSummaryStore.count(), AnalysisRunsExport.maximumRuns)
     }
 
     @concurrent
     private static func write(from runs: AnalysisRunRecordStore, to directory: URL) async throws -> URL {
         let entries = runs.records(limit: AnalysisRunsExport.maximumRuns).map(AnalysisRunsExportEntry.init)
+        let playlistBuilderRuns = PlaylistBuilderRunSummaryStore.summaries(limit: AnalysisRunsExport.maximumRuns)
+            .map(PlaylistBuilderRunsExportEntry.init)
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return try AnalysisRunsExport.write(
             entries: entries,
+            playlistBuilderRuns: playlistBuilderRuns,
             generatedAt: .now,
             to: directory.appending(path: AnalysisRunsExport.fileName)
         )

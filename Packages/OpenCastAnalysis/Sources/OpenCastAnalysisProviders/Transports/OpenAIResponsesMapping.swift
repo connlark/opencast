@@ -7,6 +7,7 @@ public enum OpenAIResponsesMapping {
         switch feature {
         case .adDetection: "podcast_ad_breaks"
         case .chaptersSummary: "podcast_chapters_summary"
+        case .playlistBuilder: ""
         }
     }
 

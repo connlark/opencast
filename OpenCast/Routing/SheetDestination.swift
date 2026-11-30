@@ -9,6 +9,7 @@ enum SheetDestination: Identifiable {
     case importOPMLFile(URL)
     case nukeConfirmation
     case onboarding
+    case playlistBuilder(onOpenPlaylist: (String) -> Void, onOpenSettings: () -> Void)
     case playlistOrganizer(podcastID: String)
     case podcastPreview(PodcastPreviewRequest, PodcastPreviewPresenter)
     case podcastPlaybackSettings(feedURL: String)
@@ -38,6 +39,8 @@ enum SheetDestination: Identifiable {
             "nukeConfirmation"
         case .onboarding:
             "onboarding"
+        case .playlistBuilder:
+            "playlistBuilder"
         case .playlistOrganizer(let podcastID):
             "playlistOrganizer-\(podcastID)"
         case .podcastPreview(let request, _):

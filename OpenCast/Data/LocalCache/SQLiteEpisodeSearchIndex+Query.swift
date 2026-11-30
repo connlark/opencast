@@ -89,7 +89,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
             )
         }
 
-        if request.mode == .fullText,
+        if request.searchesTranscripts,
            let transcriptCompiled = EpisodeSearchQueryCompiler.compileTranscript(
             request.query
            ) {
@@ -178,7 +178,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
         hits.reserveCapacity(orderedCandidates.count)
         for (index, candidate) in orderedCandidates.enumerated() {
             try Task.checkCancellation()
-            let materialized = index < 10
+            let materialized = index < request.snippetHitLimit
                 ? try materializeBodyEvidence(
                     for: candidate,
                     mode: request.mode,
@@ -254,7 +254,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
         if try metadataTermExists(term, request: request, db: db) {
             return true
         }
-        return try request.mode == .fullText
+        return try request.searchesTranscripts
             && transcriptTermExists(term, request: request, db: db)
     }
 
@@ -281,7 +281,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
                   IN (SELECT value FROM json_each(?))
             """
             : ""
-        let transcriptUnionSQL = request.mode == .fullText
+        let transcriptUnionSQL = request.searchesTranscripts
             ? """
 
             UNION ALL
@@ -378,7 +378,7 @@ nonisolated extension SQLiteEpisodeSearchIndex {
                     )
                     nextIndex += 1
                 }
-                if request.mode == .fullText {
+                if request.searchesTranscripts {
                     try bind(
                         jsonArray(request.activePodcastIDs),
                         at: nextIndex,

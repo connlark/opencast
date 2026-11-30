@@ -14,7 +14,7 @@ extension EpisodeDiagnosticsModel {
         episodeID: String
     ) -> EpisodeDiagnosticsSection {
         var rows: [(label: String, value: String)] = []
-        for feature in AnalysisFeature.allCases {
+        for feature in AnalysisFeature.allCases where feature != .playlistBuilder {
             guard let record = records
                 .filter({ $0.episodeID == episodeID && $0.feature == feature })
                 .max(by: { $0.startedAt < $1.startedAt })
@@ -61,6 +61,8 @@ extension EpisodeDiagnosticsModel {
             "Ad Detection"
         case .chaptersSummary:
             "Chapters & Summary"
+        case .playlistBuilder:
+            "Build a Playlist"
         }
     }
 

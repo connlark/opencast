@@ -13,6 +13,8 @@ struct PlaylistsView: View {
     @State private var selectionFeedbackTrigger = 0
     @State private var sheetDestination: SheetDestination?
     @State private var pendingOrganizerPodcastID: String?
+    @State private var pendingBuilderPlaylistID: String?
+    @State private var pendingAIServicesSettingsRequest = false
 
     var onOpenPlaylist: (String) -> Void = { _ in }
 
@@ -45,7 +47,7 @@ struct PlaylistsView: View {
                 }
             }
             .playlistNamePrompt($namePromptRequest, onCommit: commitName)
-            .sheet(item: $sheetDestination, onDismiss: presentPendingOrganizer) { destination in
+            .sheet(item: $sheetDestination, onDismiss: sheetDidDismiss) { destination in
                 SheetDestinationView(
                     destination: destination,
                     onDismiss: dismissSheet,
@@ -59,6 +61,9 @@ struct PlaylistsView: View {
                 openPendingPlaylistAfterPrompt()
             }
             .onAppear(perform: appModel.library.advanceNewEpisodeReferenceDate)
+            .task(id: appModel.isPlaylistBuilderEligible) {
+                loadPlaylistBuilderChoice()
+            }
     }
 
     @ViewBuilder
@@ -136,19 +141,32 @@ struct PlaylistsView: View {
     }
 
     private var addMenu: some View {
-        Menu {
+        // An open menu rebuilds when a value its content observed changes, so
+        // the content reads only these.
+        let offersOrganizer = canMakePlaylist
+        let offersBuilder = appModel.isPlaylistBuilderEligible
+        let builderProvider = appModel.playlistBuilderEntryProvider
+        return Menu {
             Button("New Playlist…", systemImage: "text.badge.plus", action: promptNewPlaylist)
                 .accessibilityIdentifier("New Playlist")
             Button("New Smart Playlist…", systemImage: "sparkles", action: promptNewSmartPlaylist)
                 .accessibilityIdentifier("New Smart Playlist")
-            if canMakePlaylist {
-                Section(PlaylistOrganizerCopy.menuSectionTitle) {
-                    Button(
-                        PlaylistOrganizerCopy.menuItemTitle,
-                        systemImage: "apple.intelligence",
-                        action: showOrganizerShowPicker
-                    )
-                    .accessibilityIdentifier("Make a Playlist")
+            if offersOrganizer || offersBuilder {
+                Section(PlaylistBuilderCopy.menuSectionTitle) {
+                    if offersOrganizer {
+                        Button(action: showOrganizerShowPicker) {
+                            Label(PlaylistOrganizerCopy.menuItemTitle, systemImage: "apple.intelligence")
+                            Text(PlaylistBuilderCopy.organizerMenuItemSubtitle)
+                        }
+                        .accessibilityIdentifier("Make a Playlist")
+                    }
+                    if offersBuilder, let builderProvider {
+                        Button(action: showPlaylistBuilder) {
+                            Label(PlaylistBuilderCopy.menuItemTitle, systemImage: "wand.and.sparkles")
+                            Text(PlaylistBuilderCopy.menuItemSubtitle(builderProvider))
+                        }
+                        .accessibilityIdentifier("Build a Playlist")
+                    }
                 }
             }
         } label: {
@@ -254,9 +272,44 @@ struct PlaylistsView: View {
         sheetDestination = nil
     }
 
-    /// Presenting from the picker's own action would race its dismissal, so the
-    /// organizer opens from the sheet's `onDismiss`, which also runs for the
-    /// organizer itself and then finds nothing pending.
+    private func loadPlaylistBuilderChoice() {
+        guard appModel.isPlaylistBuilderEligible else {
+            return
+        }
+        appModel.analysisProviderSelection.loadChoice(for: .playlistBuilder, modelContext: modelContext)
+    }
+
+    private func showPlaylistBuilder() {
+        sheetDestination = .playlistBuilder(
+            onOpenPlaylist: openBuilderPlaylist,
+            onOpenSettings: openAIServicesSettingsFromBuilder
+        )
+    }
+
+    private func openBuilderPlaylist(_ playlistID: String) {
+        pendingBuilderPlaylistID = playlistID
+        sheetDestination = nil
+    }
+
+    private func openAIServicesSettingsFromBuilder() {
+        pendingAIServicesSettingsRequest = true
+        sheetDestination = nil
+    }
+
+    /// Acting from a sheet's own action would race its dismissal, so what the
+    /// sheet asked for happens here, once the dismissal completes.
+    private func sheetDidDismiss() {
+        if let playlistID = pendingBuilderPlaylistID {
+            pendingBuilderPlaylistID = nil
+            onOpenPlaylist(playlistID)
+        }
+        if pendingAIServicesSettingsRequest {
+            pendingAIServicesSettingsRequest = false
+            appModel.requestAIServicesSettingsPresentation()
+        }
+        presentPendingOrganizer()
+    }
+
     private func presentPendingOrganizer() {
         guard let podcastID = pendingOrganizerPodcastID else {
             return

@@ -359,7 +359,7 @@ nonisolated enum PlaylistOrganizerInputBuilder {
     // MARK: Formatting
 
     private static func snippet(fromHTML html: String) -> String? {
-        let text = collapsingWhitespace(HTMLPlainText.collapsedText(from: droppingSeveredMarkup(html)))
+        let text = collapsingWhitespace(TruncatedHTMLText.collapsedText(from: html))
         guard !text.isEmpty else {
             return nil
         }
@@ -375,22 +375,6 @@ nonisolated enum PlaylistOrganizerInputBuilder {
             cut.removeLast()
         }
         return cut + "…"
-    }
-
-    /// The cache cuts markup at a fixed length; a tag, style or script block severed there never
-    /// closes, and cleaning would keep its source as text.
-    private static func droppingSeveredMarkup(_ html: String) -> String {
-        var html = html[...]
-        for (open, close) in [("<style", "</style"), ("<script", "</script")] {
-            if let block = html.range(of: open, options: [.caseInsensitive, .backwards]),
-               html[block.upperBound...].range(of: close, options: .caseInsensitive) == nil {
-                html = html[..<block.lowerBound]
-            }
-        }
-        if let tag = html.lastIndex(of: "<"), !html[tag...].contains(">") {
-            html = html[..<tag]
-        }
-        return String(html)
     }
 
     private static func collapsingWhitespace(_ text: String) -> String {

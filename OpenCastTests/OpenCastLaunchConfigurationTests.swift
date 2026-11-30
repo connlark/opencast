@@ -36,6 +36,19 @@ struct OpenCastLaunchConfigurationTests {
         #expect(configuration.adFreePassPresentationOverride == nil)
     }
 
+    #if DEBUG
+    @Test("Asking for the playlist builder evaluation puts the stores in memory without UI testing", arguments: [
+        (["OpenCast", "--opencast-run-playlist-builder-evaluation"], [String: String]()),
+        (["OpenCast"], ["OPENCAST_RUN_PLAYLIST_BUILDER_EVALUATION": "1"]),
+    ])
+    func evaluationRequestUsesInMemoryStore(arguments: [String], environment: [String: String]) {
+        let configuration = OpenCastLaunchConfiguration.resolving(arguments: arguments, environment: environment)
+
+        #expect(configuration.usesInMemoryStore)
+        #expect(configuration.seedsUITestData == false)
+    }
+    #endif
+
     @Test("UI-test launch flags enable in-memory seeded runs")
     func uiTestLaunchFlagsEnableInMemorySeededRuns() {
         let configuration = OpenCastLaunchConfiguration.resolving(

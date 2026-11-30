@@ -47,13 +47,48 @@ struct AnalysisRunsExportTests {
             record.finishedAt = Self.startedAt.addingTimeInterval(15)
         }
         let dispatched = Self.record(id: "6F1C2A3B-0000-4000-8000-000000000002", feature: .adDetection, route: .trial) { _ in }
+        let builderRunID = try #require(UUID(uuidString: "6F1C2A3B-0000-4000-8000-000000000007"))
+        let recorder = PlaylistBuilderRunRecorder(
+            runID: builderRunID,
+            provider: .openai,
+            modelID: "gpt-6.1-sol",
+            policyRevision: "playlist_builder_v1",
+            bundleVersion: 5,
+            startedAt: Self.startedAt
+        )
+        recorder.record(ConversationSendRecord(
+            provider: .openai,
+            modelID: "gpt-6.1-sol",
+            turnIndex: 0,
+            sendIndex: 0,
+            status: 200,
+            finishReason: nil,
+            failure: nil,
+            usage: AnalysisBilledUsage(input: 4_200, cached: 1_000, write: 0, output: 310, reasoning: 120),
+            pacedSeconds: 0,
+            exchangeSeconds: 2
+        ))
+        let built = recorder.summary(
+            requests: [
+                PlaylistBuilderRequestOutcome(
+                    outcome: .proposed,
+                    limit: nil,
+                    sends: 1,
+                    toolCalls: [.listShows: 1, .searchEpisodes: 2, .proposeSmartPlaylist: 1],
+                    draftsStanding: 1
+                ),
+            ],
+            saved: .smart,
+            endedAt: Self.startedAt.addingTimeInterval(30)
+        )
         let data = try AnalysisRunsExport.data(
             entries: [finished, dispatched].map(AnalysisRunsExportEntry.init),
+            playlistBuilderRuns: [PlaylistBuilderRunsExportEntry(built)],
             generatedAt: Self.startedAt.addingTimeInterval(60)
         )
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(Set(json.keys) == ["format_version", "generated_at", "analysis_runs"])
-        #expect(json["format_version"] as? Int == 1)
+        #expect(Set(json.keys) == ["format_version", "generated_at", "analysis_runs", "playlist_builder_runs"])
+        #expect(json["format_version"] as? Int == 2)
         #expect(json["generated_at"] as? String == "2026-10-26T07:34:20Z")
         let runs = try #require(json["analysis_runs"] as? [[String: Any]])
         #expect(runs.count == 2)
@@ -81,6 +116,65 @@ struct AnalysisRunsExportTests {
         #expect(runs[1]["outcome_code"] is NSNull)
         #expect(runs[1]["finished_at"] is NSNull)
         #expect(runs[1]["background"] is NSNull)
+
+        let builderRun = try #require((json["playlist_builder_runs"] as? [[String: Any]])?.first)
+        #expect(Set(builderRun.keys) == [
+            "run_id", "provider", "model_id", "policy_revision", "bundle_version", "started_at", "ended_at",
+            "requests", "sends", "tool_calls", "tool_calls_by_tool", "outcome", "failure", "limit",
+            "input_tokens", "output_tokens", "free_tier", "drafts_standing", "saved",
+        ])
+        #expect(builderRun["run_id"] as? String == "6F1C2A3B-0000-4000-8000-000000000007")
+        #expect(builderRun["provider"] as? String == "openai")
+        #expect(builderRun["model_id"] as? String == "gpt-6.1-sol")
+        #expect(builderRun["ended_at"] as? String == "2026-10-26T07:33:50Z")
+        #expect(builderRun["requests"] as? Int == 1)
+        #expect(builderRun["sends"] as? Int == 1)
+        #expect(builderRun["tool_calls"] as? Int == 4)
+        #expect((builderRun["tool_calls_by_tool"] as? [String: Int]) == [
+            "list_shows": 1, "list_episodes": 0, "search_episodes": 2, "get_episodes": 0,
+            "list_playlists": 0, "propose_playlist": 0, "propose_smart_playlist": 1,
+        ])
+        #expect(builderRun["outcome"] as? String == "proposed")
+        #expect(builderRun["failure"] is NSNull)
+        #expect(builderRun["limit"] is NSNull)
+        #expect(builderRun["input_tokens"] as? Int == 4_200)
+        #expect(builderRun["output_tokens"] as? Int == 310)
+        #expect(builderRun["free_tier"] as? Bool == false)
+        #expect(builderRun["drafts_standing"] as? Int == 1)
+        #expect(builderRun["saved"] as? String == "smart")
+    }
+
+    @Test("A playlist builder run's free-form fields that fail their grammar export as invalid")
+    func builderGrammarsFailClosed() throws {
+        let recorder = PlaylistBuilderRunRecorder(
+            runID: UUID(),
+            provider: .google,
+            modelID: "gemini 4 hydrogen https://example.com",
+            policyRevision: "see https://example.com/policy for details",
+            bundleVersion: 5,
+            startedAt: Self.startedAt
+        )
+        var summary = recorder.summary(requests: [], saved: nil, endedAt: Self.startedAt)
+        summary.outcome = "Provider said: overloaded"
+        summary.failure = "the key AIza… was refused"
+        summary.limit = "turns, see https://example.com"
+        summary.toolCalls = ["https://example.com/feed.xml": 3]
+
+        let entry = PlaylistBuilderRunsExportEntry(summary)
+        #expect(entry.modelID == "invalid")
+        #expect(entry.policyRevision == "invalid")
+        #expect(entry.outcome == "invalid")
+        #expect(entry.failure == "invalid")
+        #expect(entry.limit == "invalid")
+        #expect(entry.toolCalls == 0)
+
+        let text = String(
+            decoding: try AnalysisRunsExport.data(entries: [], playlistBuilderRuns: [entry], generatedAt: Self.startedAt),
+            as: UTF8.self
+        )
+        for absent in ["https://", "AIza", "Provider said"] {
+            #expect(!text.contains(absent), "\(absent) reached the export")
+        }
     }
 
     @Test("Free-form fields that fail their grammar export as invalid; ids, titles and addresses never export")
@@ -190,6 +284,8 @@ struct AnalysisRunsExportTests {
             .adDetection(Self.relabeled(snapshot.adDetection(provider: .google)!, modelID: modelID, revision: revision))
         case .chaptersSummary:
             .chaptersSummary(Self.relabeled(snapshot.chaptersSummary(provider: .google)!, modelID: modelID, revision: revision))
+        case .playlistBuilder:
+            preconditionFailure("A playlist builder run has no run record")
         }
         var record = AnalysisRunRecord(
             id: id,

@@ -50,6 +50,10 @@ struct SheetDestinationView: View {
                 knownPodcasts: appModel.knownPodcasts,
                 onCompleted: onDismiss
             )
+        case .playlistBuilder(let onOpenPlaylist, let onOpenSettings):
+            PlaylistBuilderSheet(onOpenPlaylist: onOpenPlaylist, onOpenSettings: onOpenSettings)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
         case .playlistOrganizer(let podcastID):
             PlaylistOrganizerSheet(podcastID: podcastID)
                 .presentationDetents([.large])

@@ -6,6 +6,10 @@ import OpenCastAnalysisProviders
 struct Audit {
     let arguments: Arguments
 
+    /// The spend hook's own files: it is never given a key, and its random reservation ids can match
+    /// a key fragment by chance.
+    static let hookFiles: Set<String> = ["summary.json", "budget-ledger.json"]
+
     func run() throws -> JSONValue {
         let secrets = try (arguments.options["key-files"] ?? "").split(separator: ",").map { path in
             let text = try String(contentsOfFile: String(path), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -19,6 +23,10 @@ struct Audit {
         func add(_ name: String, _ value: Int = 1) { counts[name, default: 0] += value }
         let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
         for file in files.sorted(by: { $0.path < $1.path }) {
+            if Self.hookFiles.contains(file.lastPathComponent) {
+                add("hook_files_skipped")
+                continue
+            }
             guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
             switch file.pathExtension {
             case "json":

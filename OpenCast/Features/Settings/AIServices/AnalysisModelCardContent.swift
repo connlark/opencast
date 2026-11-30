@@ -11,7 +11,8 @@ nonisolated struct AnalysisModelCardContent: Identifiable, Equatable {
 
     static func cards(in snapshot: AnalysisPolicySnapshot) -> [AnalysisModelCardContent] {
         snapshot.bundle.modelCards.compactMap { card in
-            let entry = AnalysisFeature.allCases
+            // A playlist builder model has a card only when one of these features lists it.
+            let entry = [AnalysisFeature.adDetection, .chaptersSummary]
                 .flatMap { snapshot.modelEntries(for: $0, provider: card.provider) }
                 .first { $0.modelID == card.modelID }
             return entry.map {

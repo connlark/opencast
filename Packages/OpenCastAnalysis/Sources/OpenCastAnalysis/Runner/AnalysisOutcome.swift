@@ -75,6 +75,8 @@ public struct AnalysisFailure: Error, Sendable, Hashable {
             return body.jsonValue
         case .chaptersSummary:
             return TranscriptAnalysisErrorResponse(status: status, error: code.rawValue, detail: detail).jsonValue
+        case .playlistBuilder:
+            return .null
         }
     }
 }

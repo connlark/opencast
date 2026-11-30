@@ -150,6 +150,77 @@ final class PlaylistStore {
         }
     }
 
+    /// A manual playlist and its items in one save, so a failure leaves neither behind. A repeated
+    /// episode keeps its first place.
+    @discardableResult
+    func create(
+        name: String,
+        episodes: [EpisodeListItemSnapshot],
+        origin: PlaylistOrigin,
+        modelContext: ModelContext
+    ) -> PlaylistSummary? {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            lastErrorMessage = "Unable to create the playlist: enter a name."
+            return nil
+        }
+        var seenEpisodeIDs = Set<String>()
+        let uniqueEpisodes = episodes.filter { seenEpisodeIDs.insert($0.episodeID).inserted }
+        guard !uniqueEpisodes.isEmpty else {
+            lastErrorMessage = "Unable to create the playlist: add an episode."
+            return nil
+        }
+
+        let timestamp = now()
+        let record = PlaylistRecord(
+            name: trimmedName,
+            kind: .manual,
+            origin: origin,
+            createdAt: timestamp,
+            updatedAt: timestamp
+        )
+        let keys = Self.keys(count: uniqueEpisodes.count, between: nil, and: nil)
+        let itemRecords = zip(uniqueEpisodes, keys).map { episode, sortKey in
+            PlaylistItemRecord(
+                playlistID: record.playlistID,
+                episodeID: episode.episodeID,
+                podcastID: episode.podcastID,
+                sortKey: sortKey,
+                addedAt: timestamp,
+                updatedAt: timestamp,
+                episodeTitle: episode.title,
+                podcastTitle: episode.podcastTitle,
+                artworkURL: episode.artworkURL,
+                audioURL: episode.audioURL,
+                duration: episode.duration,
+                publishedAt: episode.publishedAt
+            )
+        }
+        Self.renumberIfTooLong(itemRecords, timestamp: timestamp)
+        let items = itemRecords.map { Self.item(from: $0) }
+        let summary = Self.summary(from: record, items: items)
+        let previousPlaylists = playlists
+        let previousItems = itemsByPlaylistID
+        playlists = Self.sorted(playlists + [summary], by: sortOrder)
+        itemsByPlaylistID[record.playlistID] = items
+
+        do {
+            modelContext.insert(record)
+            for itemRecord in itemRecords {
+                modelContext.insert(itemRecord)
+            }
+            try saveSyncedStore(modelContext)
+            didMutate()
+            return summary
+        } catch {
+            modelContext.rollback()
+            playlists = previousPlaylists
+            itemsByPlaylistID = previousItems
+            lastErrorMessage = "Unable to create the playlist: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     @discardableResult
     func rename(_ playlistID: String, to name: String, modelContext: ModelContext) -> Bool {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)

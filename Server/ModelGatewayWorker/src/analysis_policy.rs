@@ -1,12 +1,6 @@
-//! The analysis policy bundle: the signed document the app reads its analysis
-//! prompts, response schemas, model entries, timeouts and limits from.
-//!
-//! Host-only. Every number, prompt and schema is imported from the analysis
-//! workers' own source (the code the qualified results came from), so a
-//! bundle cannot drift from what was qualified by retyping. The few facts the
-//! workers do not hold (the OpenAI golden model, the additional models, the
-//! model cards, provider wire facts, the trial and notice blocks, the key
-//! pages) are the named constants below.
+//! The signed analysis policy bundle, host-only. Ad detection's and Chapters'
+//! numbers and texts are imported from the analysis workers' source, the playlist
+//! builder's from checked-in files, never retyped; other facts are constants here.
 
 use std::collections::BTreeMap;
 
@@ -22,6 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::manifest_signature::{sign_manifest_bytes, verify_manifest_bytes, ManifestSignature};
+use crate::playlist_builder_policy::{self, PlaylistBuilder};
 
 /// Document format the app reads. A change that older apps cannot ignore
 /// bumps this; adding optional fields or a provider does not.
@@ -151,6 +146,8 @@ pub const PROVIDER_RULES: &[ProviderRules] = &[
 
 /// Longest prompt and largest compact response schema, in UTF-8 bytes.
 pub const MAX_TEXT_FIELD_BYTES: usize = 65_536;
+/// Shipped builds refuse a larger bundle before they verify it.
+pub const MAX_BUNDLE_BYTES: usize = 1_048_576;
 /// Entries per feature across both lists, counted on the wire.
 pub const MAX_FEATURE_ENTRIES: usize = 8;
 /// Card text bounds, in Unicode scalars.
@@ -189,6 +186,10 @@ pub struct AnalysisPolicyBundle {
 pub struct Features {
     pub ad_detection: AdDetection,
     pub chapters_summary: ChaptersSummary,
+    /// Optional: builds before the playlist builder skip it, and a build that
+    /// refuses it hides only the builder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_builder: Option<PlaylistBuilder>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -319,6 +320,8 @@ pub struct GenerationInputs {
     pub bundle_version: u32,
     pub generated_at: String,
     pub min_app_build: u32,
+    /// Off only for a rollback that hides the builder.
+    pub playlist_builder: bool,
 }
 
 /// Builds the bundle from the analysis workers' constants.
@@ -430,6 +433,10 @@ pub fn generate(inputs: &GenerationInputs) -> Result<AnalysisPolicyBundle, Strin
                 allowed_models: vec![chapters_gemini, chapters_sol],
                 additional_models: chapters_additional,
             },
+            playlist_builder: inputs
+                .playlist_builder
+                .then(playlist_builder_policy::generate)
+                .transpose()?,
         },
         providers: providers()?,
         trial: Trial {
@@ -466,7 +473,9 @@ pub fn generate(inputs: &GenerationInputs) -> Result<AnalysisPolicyBundle, Strin
     Ok(bundle)
 }
 
-/// Every `(provider, model_id)` either feature lists, defaults first, once each.
+/// Every `(provider, model_id)` ad detection or Chapters lists, defaults first,
+/// once each. Not the playlist builder's: builds that check cards reject a
+/// bundle whose card names a model only the builder lists.
 fn listed_models(features: &Features) -> Vec<(&str, &str)> {
     let mut listed = Vec::new();
     for entry in features
@@ -485,13 +494,22 @@ fn listed_models(features: &Features) -> Vec<(&str, &str)> {
     listed
 }
 
-/// Pretty JSON, the exact bytes that are signed, served and baked.
-///
-/// # Errors
-///
-/// Returns an error only if serialization fails.
+/// Pretty JSON, the exact bytes that are signed, served and baked; refused
+/// past [`MAX_BUNDLE_BYTES`].
 pub fn bundle_json_bytes(bundle: &AnalysisPolicyBundle) -> Result<Vec<u8>, String> {
-    serde_json::to_vec_pretty(bundle).map_err(|error| error.to_string())
+    let bytes = serde_json::to_vec_pretty(bundle).map_err(|error| error.to_string())?;
+    check_bundle_size(&bytes)?;
+    Ok(bytes)
+}
+
+pub fn check_bundle_size(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_BUNDLE_BYTES {
+        return Err(format!(
+            "the bundle is {} bytes; shipped builds accept at most {MAX_BUNDLE_BYTES}",
+            bytes.len()
+        ));
+    }
+    Ok(())
 }
 
 /// Reads a bundle, refusing unknown fields.
@@ -601,6 +619,9 @@ pub fn check_bundle(bundle: &AnalysisPolicyBundle) -> Result<(), String> {
         &chapters.allowed_models,
         &chapters.additional_models,
     )?;
+    if let Some(block) = &bundle.features.playlist_builder {
+        playlist_builder_policy::check(block)?;
+    }
     for rules in PROVIDER_RULES {
         let provider = rules.provider;
         let Some(endpoint) = bundle.providers.get(provider) else {
@@ -787,7 +808,7 @@ fn safe_version_header(name: &str, value: &str) -> bool {
         && value.bytes().all(|byte| (0x20..0x7f).contains(&byte))
 }
 
-fn check_feature_entries(
+pub(crate) fn check_feature_entries(
     feature: &str,
     defaults_name: &str,
     defaults: &[ModelEntry],
@@ -907,7 +928,7 @@ pub fn valid_model_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-fn google_label(model_id: &str) -> Result<&'static str, String> {
+pub(crate) fn google_label(model_id: &str) -> Result<&'static str, String> {
     GOOGLE_LABELS
         .iter()
         .find(|(id, _)| *id == model_id)

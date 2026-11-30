@@ -6910,7 +6910,10 @@ final class OpenCastUITests: XCTestCase {
     @MainActor
     func testSeededMakePlaylistFromCollectionPicksShowAndSaves() throws {
         let app = makeSeededApp(seedsUpNextQueue: true, extraFeedCount: 1)
-        app.launchArguments += [Self.transcriptIntelligenceEnableArgument, Self.playlistOrganizerEnableArgument]
+        app.launchArguments += [
+            Self.transcriptIntelligenceEnableArgument,
+            Self.playlistOrganizerEnableArgument
+        ]
         app.launchEnvironment[Self.transcriptIntelligenceAvailabilityEnvironmentKey] = "available"
         app.launchEnvironment[Self.playlistOrganizerResponseEnvironmentKey] = "proposals"
         app.launch()
@@ -6924,11 +6927,15 @@ final class OpenCastUITests: XCTestCase {
 
         openPlaylistsAddMenu(in: app)
         assertExists(
-            app.staticTexts[Self.appleIntelligenceBetaSectionTitle],
-            named: "Apple Intelligence Beta section header"
+            app.staticTexts[Self.withAIBetaSectionTitle],
+            named: "With AI Beta section header"
         )
         let entry = playlistsAddMenuItem("Make a Playlist", in: app)
         assertHittable(entry, named: "Playlists Add menu Make a Playlist item")
+        assertDoesNotExist(
+            playlistsAddMenuItem("Build a Playlist", in: app),
+            named: "Playlists Add menu Build a Playlist item without a key"
+        )
         attachSmokeScreenshot(named: "Make a Playlist collection add menu")
         entry.tap()
 
@@ -6988,6 +6995,88 @@ final class OpenCastUITests: XCTestCase {
             playlistCollectionItem(named: "Second Seeded Playlist", in: app),
             named: "second saved playlist"
         )
+    }
+
+    // MARK: - Build a Playlist
+
+    @MainActor
+    func testSeededBuildPlaylistFromCollectionSavesAndOpensThePlaylist() throws {
+        let app = makeSeededApp(seedsUpNextQueue: true)
+        app.launchArguments += [
+            "--opencast-seed-analysis-key-google",
+            "--opencast-ui-test-analysis-conversation",
+            "--opencast-ui-test-analysis-tier=not-free-tier"
+        ]
+        app.launch()
+
+        openPlaylistsCollection(in: app)
+        choosePlaylistsAddMenuItem("Build a Playlist", in: app)
+        assertScreen("Build a Playlist", named: "Build a Playlist sheet", in: app, timeout: 10)
+
+        let allow = app.buttons["Playlist Builder Consent Allow"]
+        assertHittable(allow, named: "consent step Allow button")
+        attachSmokeScreenshot(named: "Build a Playlist consent step")
+        XCTAssertTrue(waitForStableFrame(of: allow), "Allow should settle before it is tapped")
+        allow.tap()
+
+        // A field of many lines can surface as a text view.
+        let field = app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "identifier == %@ AND (elementType == %lu OR elementType == %lu)",
+                "Playlist Builder Request Field",
+                XCUIElement.ElementType.textView.rawValue,
+                XCUIElement.ElementType.textField.rawValue
+            )
+        ).firstMatch
+        assertHittable(field, named: "request field")
+        _ = waitUntil { app.keyboards.firstMatch.exists }
+        if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+            field.tap()
+        }
+        field.typeText("Something new from my shows")
+        let build = app.buttons["Playlist Builder Build"]
+        XCTAssertTrue(waitUntil { build.isEnabled }, "Build should enable once the request has text")
+        assertHittable(build, named: "Build button")
+        XCTAssertTrue(waitForStableFrame(of: build), "Build should settle before it is tapped")
+        build.tap()
+
+        waitForOrganizerElement(
+            app.descendants(matching: .any).matching(
+                NSPredicate(
+                    format: "identifier == %@ AND label == %@",
+                    "Playlist Builder Steps Summary",
+                    "Built in 3 steps"
+                )
+            ).firstMatch,
+            named: "steps summary reading Built in 3 steps",
+            timeout: 15,
+            in: app
+        )
+        waitForOrganizerElement(
+            app.descendants(matching: .any).matching(
+                NSPredicate(
+                    format: "identifier == %@ AND (label == %@ OR value == %@)",
+                    "Playlist Builder Draft Name",
+                    "Fresh Picks",
+                    "Fresh Picks"
+                )
+            ).firstMatch,
+            named: "draft named Fresh Picks",
+            timeout: 5,
+            in: app
+        )
+        attachSmokeScreenshot(named: "Build a Playlist draft")
+
+        // A toolbar button may not carry its identifier, so its label counts too.
+        let save = app.buttons.matching(
+            NSPredicate(format: "identifier == %@ OR label == %@", "Playlist Builder Save", "Save Playlist")
+        ).firstMatch
+        assertHittable(save, named: "Save button")
+        XCTAssertTrue(waitUntil { save.isEnabled }, "Save should be enabled once the run has ended")
+        save.tap()
+
+        assertScreen("Fresh Picks", named: "Fresh Picks playlist page", in: app, timeout: 10)
+        assertExists(app.descendants(matching: .any)["Playlist Hero Header"], named: "Fresh Picks hero header")
     }
 
     @MainActor
@@ -7903,6 +7992,7 @@ final class OpenCastUITests: XCTestCase {
     private static let playlistOrganizerResponseEnvironmentKey = "OPENCAST_UI_TEST_PLAYLIST_ORGANIZER_RESPONSE"
     private static let makePlaylistTitle = "Make a Playlist\u{2026}"
     private static let appleIntelligenceBetaSectionTitle = "Apple Intelligence \u{00B7} Beta"
+    private static let withAIBetaSectionTitle = "With AI \u{00B7} Beta"
     private static let makePlaylistSheetTitle = "Make a Playlist"
     private static let showPickerTitle = "Choose a Show"
     /// The seeded show under `seedsUpNextQueue`, newest first; every episode
@@ -10289,14 +10379,14 @@ final class OpenCastUITests: XCTestCase {
         menu.tap()
     }
 
-    /// An item of the open Playlists Add menu, by identifier or by its
-    /// ellipsis title. The empty state's buttons share those titles, so
-    /// their identifiers are excluded.
+    /// An item of the open Playlists Add menu, by identifier or by the start of its label:
+    /// in a section a row carries no identifier, and its label goes on with its second line.
+    /// The empty state's buttons share the titles, so their identifiers are excluded.
     @MainActor
     private func playlistsAddMenuItem(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(
             NSPredicate(
-                format: "(identifier == %@ OR label == %@) AND NOT (identifier BEGINSWITH %@)",
+                format: "(identifier == %@ OR label BEGINSWITH %@) AND NOT (identifier BEGINSWITH %@)",
                 identifier,
                 "\(identifier)\u{2026}",
                 "Playlists Empty "

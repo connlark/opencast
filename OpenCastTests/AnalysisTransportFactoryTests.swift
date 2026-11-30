@@ -233,6 +233,61 @@ struct AnalysisTransportFactoryTests {
         #expect(request.header("x-goog-api-key") == nil)
     }
 
+    @Test("A replaced key, or consent withdrawn while the key is read, refuses the playlist builder's next send unsent", arguments: ["key", "consent"])
+    func conversationRefusesTheNextSend(change: String) async throws {
+        let allowed = Mutex(true)
+        let withdrawsOnRead = Mutex(false)
+        let keys = InMemoryAnalysisProviderKeyStorage(
+            seeded: [.google: (Self.googleKey, syncs: false)],
+            fault: { operation, _ in
+                if operation == .read, withdrawsOnRead.withLock({ $0 }) {
+                    allowed.withLock { $0 = false }
+                }
+                return nil
+            }
+        )
+        let stack = Stack(keys: keys)
+        let active = try #require(AnalysisPolicySnapshotStore.fixed(Self.snapshot).playlistBuilder())
+        let model = try #require(Self.snapshot.modelEntry(for: .playlistBuilder, provider: .google))
+        let route = PlaylistBuilderRoute(
+            provider: .google,
+            key: Self.googleKey,
+            model: model,
+            block: active.block,
+            policy: active.policy,
+            bundleVersion: active.bundleVersion
+        )
+        let transport = try stack.factory.makeConversationTransport(
+            route: route,
+            observer: ConversationSendLog(),
+            stillAllowed: { allowed.withLock { $0 } }
+        )
+        let request = ConversationTurnRequest(
+            modelID: model.modelID,
+            thinking: model.thinking,
+            maxOutputTokens: 1_024,
+            timeoutSeconds: 60,
+            instruction: "Build playlists.",
+            tools: [],
+            items: [.userText("short episodes")],
+            turnIndex: 0,
+            sendIndex: 0
+        )
+        _ = try? await transport.send(request)
+        #expect(stack.client.sent.count == 1)
+
+        if change == "key" {
+            try stack.keys.save(AnalysisKeyFixtures.key(AnalysisKeyFixtures.replacementText), provider: .google, syncs: false)
+        } else {
+            withdrawsOnRead.withLock { $0 = true }
+        }
+
+        await #expect(throws: ConversationTurnError(.keyRequired)) {
+            _ = try await transport.send(request)
+        }
+        #expect(stack.client.sent.count == 1)
+    }
+
     @Test("The trial route sends through the resolution's exchange under the run id, wrapped for resume")
     func trialUsesTheExchange() async throws {
         let stack = Stack()

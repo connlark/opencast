@@ -42,6 +42,19 @@ enum AnalysisUITestFixtures {
         return AnalysisPolicySnapshot(bundle: bundle, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
     }
 
+    static func conversationScript(for provider: AnalysisProvider) -> [Result<AnalysisHTTPResponse, AnalysisHTTPFailure>] {
+        typealias Script = AnalysisUITestConversationScript
+        return [
+            Script.reply(provider: provider, text: "I'll look at your shows first.", calls: [("list_shows", "{}")]),
+            Script.reply(provider: provider, calls: [("list_episodes", #"{"shows":["s1"]}"#)]),
+            Script.reply(provider: provider, calls: [(
+                "propose_playlist",
+                #"{"name":"Fresh Picks","note":"The newest episodes of your first show.","episodes":["e1","e2"]}"#
+            )]),
+            Script.reply(provider: provider, text: "Here is a playlist of the newest episodes of your first show."),
+        ].map { .success($0) }
+    }
+
     private static func secondGoogleModel(of defaults: [AnalysisModelEntry]) -> [AnalysisModelEntry] {
         defaults.filter { $0.provider == .google }.map { entry in
             var second = entry

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "opencast analysis policy bundle, schema version 1",
-  "description": "Prompts, response schemas, model entries, timeouts and limits for on-device ad detection and Chapters & Summary. Numeric bounds are the app's hard bounds: each maximum is the limit the workers' validators were qualified with, so a bundle may only tighten. Relational rules (overlap under half the window, run budget at least one call, one default entry per provider, additional entries only for a provider with a default entry and each provider and model pair once per feature, at most 8 entries per feature across both lists, the trial model being google's default entry in each feature, each model card naming a listed model once with no control characters, pinned provider hosts, auth styles and thinking levels, prompts and response schemas at most 65,536 UTF-8 bytes) are checked by verify_policy and by the app.",
+  "description": "Prompts, response schemas, model entries, timeouts and limits for on-device ad detection and Chapters & Summary, and the playlist builder's instruction, tool declarations, limits and model entries. Numeric bounds are the app's hard bounds: each maximum is the limit that was qualified, so a bundle may only tighten. The playlist builder's tools and limits are JSON carried as text; contentSchema states what that text must hold. Relational rules (overlap under half the window, run budget at least one call, one default entry per provider, additional entries only for a provider with a default entry and each provider and model pair once per feature, at most 8 entries per feature across both lists, the trial model being google's default entry in each feature, each model card naming a model ad detection or Chapters & Summary lists, once, with no control characters, pinned provider hosts, auth styles and thinking levels, prompts, response schemas and the playlist builder's texts at most 65,536 UTF-8 bytes, the playlist builder's tools each named once and its entries carrying its limits' output cap and call timeout, the whole bundle at most 1,048,576 bytes) are checked by verify_policy and by the app. The app refuses a playlist builder block that breaks a rule and keeps the rest of the bundle.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "bundle_version", "generated_at", "min_app_build", "features", "providers", "trial"],
@@ -16,7 +16,8 @@
       "required": ["ad_detection", "chapters_summary"],
       "properties": {
         "ad_detection": { "$ref": "#/$defs/ad_detection" },
-        "chapters_summary": { "$ref": "#/$defs/chapters_summary" }
+        "chapters_summary": { "$ref": "#/$defs/chapters_summary" },
+        "playlist_builder": { "$ref": "#/$defs/playlist_builder" }
       }
     },
     "providers": {
@@ -170,6 +171,89 @@
         },
         "allowed_models": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/chapters_model_entry" } },
         "additional_models": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/chapters_model_entry" } }
+      }
+    },
+    "playlist_builder_model_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model_id", "label", "thinking", "max_output_tokens", "per_call_timeout_seconds", "run_budget_seconds"],
+      "properties": {
+        "provider": { "$ref": "#/$defs/provider" },
+        "model_id": { "$ref": "#/$defs/model_id" },
+        "label": { "$ref": "#/$defs/label" },
+        "thinking": { "$ref": "#/$defs/thinking" },
+        "max_output_tokens": { "type": "integer", "minimum": 1, "maximum": 8192 },
+        "per_call_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 120 },
+        "run_budget_seconds": { "type": "integer", "minimum": 1, "maximum": 960 }
+      }
+    },
+    "playlist_builder_tools": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 7,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "description", "parameters"],
+        "properties": {
+          "name": { "enum": ["list_shows", "list_episodes", "search_episodes", "get_episodes", "list_playlists", "propose_playlist", "propose_smart_playlist"] },
+          "description": { "type": "string", "minLength": 1 },
+          "parameters": { "type": "object" }
+        }
+      }
+    },
+    "playlist_builder_limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_turns", "max_tool_calls", "max_request_chars", "max_drafts", "list_shows_about_chars", "list_episodes_default_rows", "list_episodes_max_rows", "search_episodes_default_rows", "search_episodes_max_rows", "snippet_chars", "get_episodes_max_ids", "get_episodes_about_chars", "propose_playlist_max_episodes", "smart_preview_rows", "max_result_chars", "max_output_tokens", "per_call_timeout_seconds", "max_session_input_tokens", "list_shows_page_rows", "list_shows_max_result_chars", "list_playlists_page_rows"],
+      "properties": {
+        "max_turns": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "max_tool_calls": { "type": "integer", "minimum": 1, "maximum": 9 },
+        "max_request_chars": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "max_drafts": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "list_shows_about_chars": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "list_episodes_default_rows": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "list_episodes_max_rows": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "search_episodes_default_rows": { "type": "integer", "minimum": 1, "maximum": 25 },
+        "search_episodes_max_rows": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "snippet_chars": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "get_episodes_max_ids": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "get_episodes_about_chars": { "type": "integer", "minimum": 1, "maximum": 700 },
+        "propose_playlist_max_episodes": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "smart_preview_rows": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "max_result_chars": { "type": "integer", "minimum": 1, "maximum": 24000 },
+        "max_output_tokens": { "type": "integer", "minimum": 1, "maximum": 8192 },
+        "per_call_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 120 },
+        "max_session_input_tokens": { "type": "integer", "minimum": 1, "maximum": 520000 },
+        "list_shows_page_rows": { "type": "integer", "minimum": 1, "maximum": 250 },
+        "list_shows_max_result_chars": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "list_playlists_page_rows": { "type": "integer", "minimum": 1, "maximum": 50 }
+      }
+    },
+    "playlist_builder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy", "revision", "prompt", "tools", "limits", "models"],
+      "properties": {
+        "policy": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "revision": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "prompt": { "$ref": "#/$defs/prompt" },
+        "tools": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "contentMediaType": "application/json",
+          "contentSchema": { "$ref": "#/$defs/playlist_builder_tools" }
+        },
+        "limits": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "contentMediaType": "application/json",
+          "contentSchema": { "$ref": "#/$defs/playlist_builder_limits" }
+        },
+        "models": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/playlist_builder_model_entry" } },
+        "additional_models": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/playlist_builder_model_entry" } }
       }
     },
     "provider_endpoint": {

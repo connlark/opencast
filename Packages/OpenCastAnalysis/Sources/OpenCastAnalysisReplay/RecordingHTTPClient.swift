@@ -17,6 +17,11 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
     private let hook: SpendHook?
     private let maxGenerateSends: Int
     private let context: [String: String]
+    /// The bodies are conversation turns: recorded as projections that leave out what the provider
+    /// signs or encrypts.
+    private let recordsConversation: Bool
+    /// Other keys in use beside this run's, so one audit of a folder of runs can register them all.
+    private let additionalVerifiers: [SecretVerifier]
     private let state = Mutex<(sequence: Int, generateSends: Int, refusal: String?)>((0, 0, nil))
 
     /// Lets `settle`, `release` or `ambiguous` run for a call that answered at its deadline.
@@ -30,7 +35,9 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
         key: AnalysisProviderKey,
         hook: SpendHook?,
         maxGenerateSends: Int,
-        context: [String: String]
+        context: [String: String],
+        recordsConversation: Bool = false,
+        additionalVerifiers: [SecretVerifier] = []
     ) throws {
         self.inner = inner
         self.directory = directory.appending(path: "exchanges")
@@ -40,6 +47,8 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
         self.hook = hook
         self.maxGenerateSends = maxGenerateSends
         self.context = context
+        self.recordsConversation = recordsConversation
+        self.additionalVerifiers = additionalVerifiers
         try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
     }
 
@@ -66,7 +75,10 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
         }
         let number = String(sequence)
         let name = String(repeating: "0", count: max(0, 3 - number.count)) + number + "-" + kind.rawValue
-        let requestRecorded = write(name + ".request.json", AnalysisExchangeRecord.request(request, key: key))
+        // A count request carries the same turns as a generate request.
+        let requestRecorded = write(name + ".request.json", recordsConversation && kind != .keyTest
+            ? ConversationExchangeRecord.request(request, provider: provider, key: key)
+            : AnalysisExchangeRecord.request(request, key: key))
         if let refused {
             write(name + ".meta.json", .object(["refused": .string(refused)]))
             throw .network
@@ -141,8 +153,10 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
             let usage = kind == .generate && (200..<300).contains(response.status)
                 ? AnalysisBilledUsage.billed(provider: provider, body: raw)
                 : nil
-            let record = AnalysisExchangeRecord.response(response, provider: provider, kind: kind, key: key)
-            let recording = key.verifiedRecording(record)
+            let record = recordsConversation && kind == .generate
+                ? ConversationExchangeRecord.response(response, provider: provider, key: key)
+                : AnalysisExchangeRecord.response(response, provider: provider, kind: kind, key: key)
+            let recording = self.recording(record)
             try? Data((recording.text + "\n").utf8).write(to: directory.appending(path: name + ".response.json"))
             meta.append(JSONMember("response_recorded", .bool(recording.recorded)))
             if let reason = recording.reason { meta.append(JSONMember("response_suppressed", .string(reason))) }
@@ -195,9 +209,32 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
     /// Returns false when a placeholder replaced the artifact.
     @discardableResult
     private func write(_ name: String, _ value: JSONValue) -> Bool {
-        let recording = key.verifiedRecording(value)
+        let recording = recording(value)
         try? Data((recording.text + "\n").utf8).write(to: directory.appending(path: name))
         return recording.recorded
+    }
+
+    /// A conversation run's files hold ids and text that can match a key fragment by chance, so
+    /// each string is checked alone first; any other run's file is verified whole, as it stands.
+    private func recording(_ value: JSONValue) -> AnalysisSafeRecording {
+        Self.recording(value, key: key, leafVerifiers: recordsConversation ? [key.verifier] + additionalVerifiers : [], additionalVerifiers: additionalVerifiers)
+    }
+
+    static func recording(
+        _ value: JSONValue,
+        key: AnalysisProviderKey,
+        leafVerifiers: [SecretVerifier],
+        additionalVerifiers: [SecretVerifier]
+    ) -> AnalysisSafeRecording {
+        var value = value
+        for verifier in leafVerifiers { value = ConversationExchangeRecord.verified(value, verifier: verifier) }
+        let recording = key.verifiedRecording(value)
+        guard recording.recorded else { return recording }
+        for verifier in additionalVerifiers {
+            let other = RedactingLogger.verifiedRecording(value, verifier: verifier)
+            if !other.recorded { return other }
+        }
+        return recording
     }
 
     static func usageJSON(_ usage: AnalysisBilledUsage) -> String {

@@ -1,9 +1,10 @@
 import Foundation
 
-/// Each maximum is a limit the workers were qualified with, so a signed bundle may only tighten.
+/// Each maximum is a limit that was qualified, so a signed bundle may only tighten.
 /// `analysis-policy.schema.json` states the same numbers.
 public enum AnalysisPolicyClamp {
-    /// Model-entry paths have no index: they bound every entry in the list.
+    /// Model-entry paths have no index: they bound every entry in the list. The playlist builder's
+    /// rows are checked by `PlaylistBuilderPolicyBlock.builtPolicy()`, which refuses only that block.
     public static let bounds: [String: ClosedRange<Double>] = [
         "features.ad_detection.window.segments": 200...800,
         "features.ad_detection.window.overlap": 60...120,
@@ -28,6 +29,30 @@ public enum AnalysisPolicyClamp {
         "features.chapters_summary.allowed_models.max_output_tokens": 1_024...32_768,
         "features.chapters_summary.allowed_models.per_call_timeout_seconds": 10...300,
         "features.chapters_summary.allowed_models.run_budget_seconds": 10...600,
+        "features.playlist_builder.limits.max_turns": 1...8,
+        "features.playlist_builder.limits.max_tool_calls": 1...9,
+        "features.playlist_builder.limits.max_request_chars": 1...500,
+        "features.playlist_builder.limits.max_drafts": 1...4,
+        "features.playlist_builder.limits.list_shows_about_chars": 1...200,
+        "features.playlist_builder.limits.list_episodes_default_rows": 1...50,
+        "features.playlist_builder.limits.list_episodes_max_rows": 1...100,
+        "features.playlist_builder.limits.search_episodes_default_rows": 1...25,
+        "features.playlist_builder.limits.search_episodes_max_rows": 1...50,
+        "features.playlist_builder.limits.snippet_chars": 1...200,
+        "features.playlist_builder.limits.get_episodes_max_ids": 1...10,
+        "features.playlist_builder.limits.get_episodes_about_chars": 1...700,
+        "features.playlist_builder.limits.propose_playlist_max_episodes": 1...200,
+        "features.playlist_builder.limits.smart_preview_rows": 1...10,
+        "features.playlist_builder.limits.max_result_chars": 1...24_000,
+        "features.playlist_builder.limits.max_output_tokens": 1...8_192,
+        "features.playlist_builder.limits.per_call_timeout_seconds": 1...120,
+        "features.playlist_builder.limits.max_session_input_tokens": 1...520_000,
+        "features.playlist_builder.limits.list_shows_page_rows": 1...250,
+        "features.playlist_builder.limits.list_shows_max_result_chars": 1...100_000,
+        "features.playlist_builder.limits.list_playlists_page_rows": 1...50,
+        "features.playlist_builder.models.max_output_tokens": 1...8_192,
+        "features.playlist_builder.models.per_call_timeout_seconds": 1...120,
+        "features.playlist_builder.models.run_budget_seconds": 1...960,
         "trial.lifetime_units": 0...5,
     ]
 
@@ -105,7 +130,7 @@ public enum AnalysisPolicyClamp {
         )
     }
 
-    private static func validateModels(
+    static func validateModels(
         defaults: [AnalysisModelEntry],
         additional: [AnalysisModelEntry],
         skipped: Int,

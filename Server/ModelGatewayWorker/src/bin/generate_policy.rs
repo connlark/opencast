@@ -22,6 +22,7 @@ fn run(args: &[String]) -> Result<(), String> {
         bundle_version: parse(&required(args, "--bundle-version")?, "--bundle-version")?,
         generated_at: required(args, "--generated-at")?,
         min_app_build: parse(&required(args, "--min-app-build")?, "--min-app-build")?,
+        playlist_builder: !args.iter().any(|arg| arg == "--without-playlist-builder"),
     };
     let output = PathBuf::from(required(args, "--output")?);
     let bundle = generate(&inputs)?;
