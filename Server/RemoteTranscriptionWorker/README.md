@@ -112,14 +112,14 @@ repair matrix and the disabled-mode check.
 classes, and the chunk drivers apply that class's rule:
 
 - **Retryable** (rate limits, capacity, timeouts, `3040`): the chunk backs
-  off 5–8 s and retries. `MAX_CHUNK_ATTEMPTS` failed attempts end the job
+  off 5–7 s and retries. `MAX_CHUNK_ATTEMPTS` failed attempts end the job
   with `transcription_failed`.
-- **DecodeRejected** (`3030`, "Failed to decode audio file"): Workers AI can
-  return this for valid audio; the same bytes succeed on a later call and the
-  rejected call bills nothing. It gets the same backoff, its own cap
-  `MAX_DECODE_REJECT_ATTEMPTS` (default 20), and never spends retry-audio
-  budget. Input that really cannot be decoded still fails once the cap is
-  spent.
+- **DecodeRejected** (`3030`, "Failed to decode audio file", and `3043`, a
+  fault on the Workers AI GPU node): Workers AI can return either for valid
+  audio; the same bytes succeed on a later call and the failed call bills
+  nothing. It gets the same backoff, its own cap `MAX_DECODE_REJECT_ATTEMPTS`
+  (default 20), and never spends retry-audio budget. Input that really cannot
+  be decoded, or a node that stays bad, still fails once the cap is spent.
 - **Fatal** (everything else, fail-closed): ends the job at once.
 
 Each chunk keeps a separate attempt count per class, so a mix of errors
@@ -128,6 +128,14 @@ canonical duration, at least two extra chunks, plus overlap) is a service
 spend cap. It counts successful and retryable attempts at their requested
 duration, which leaves room for only two or three retries on a long episode;
 that is why decode rejections are exempt from it.
+
+Each wave is charged to the daily spend cap when it is admitted, and a failed
+call gives nothing back. When a chunk's failed attempt names `AiError: 3030`
+or `AiError: 3043` as its own code, the chunk carries that charge for the
+rest of the UTC day, so its next attempt that day is not charged again. An
+attempt that ends any other way leaves the next one charged, and a message
+that only contains the digits retries under the class but pays the cap each
+time.
 
 Every classified error is logged with its job, chunk, attempt number and
 class, and bumps `ai_errors_retryable`, `ai_errors_decode_rejected` or
