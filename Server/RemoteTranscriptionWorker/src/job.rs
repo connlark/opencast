@@ -293,6 +293,10 @@ pub struct ChunkWork {
     /// without blocking its siblings.
     #[serde(default)]
     pub retry_not_before: Option<i64>,
+    /// The UTC day, as the limiter counts it, of a failed attempt that billed
+    /// nothing; the chunk's next attempt that day rides that day's charge.
+    #[serde(default)]
+    pub spend_carried_day: Option<i64>,
 }
 
 impl ChunkWork {
@@ -306,6 +310,14 @@ impl ChunkWork {
         };
         *attempts = attempts.saturating_add(1);
         *attempts
+    }
+
+    pub fn carry_spend(&mut self, unbilled: bool, attempt_started_at: i64) {
+        self.spend_carried_day = unbilled.then(|| attempt_started_at.div_euclid(86_400));
+    }
+
+    pub fn spend_carried_on(&self, now: i64) -> bool {
+        self.spend_carried_day == Some(now.div_euclid(86_400))
     }
 }
 
@@ -353,6 +365,7 @@ pub fn init_chunk_work(chunk_count: u32, completed_below: u32) -> Vec<ChunkWork>
             ai_started_at: None,
             ai_ended_at: None,
             retry_not_before: None,
+            spend_carried_day: None,
         })
         .collect()
 }
@@ -1174,7 +1187,16 @@ mod tests {
             ai_started_at: None,
             ai_ended_at: None,
             retry_not_before,
+            spend_carried_day: None,
         }
+    }
+
+    #[test]
+    fn a_carried_charge_is_honoured_on_its_utc_day_only() {
+        let mut chunk = work(0, false, None);
+        chunk.carry_spend(true, 1_795_609_349); // 2026-11-25T12:22:29Z
+        assert!(chunk.spend_carried_on(1_795_651_199)); // 2026-11-25T23:59:59Z
+        assert!(!chunk.spend_carried_on(1_795_651_200)); // 2026-11-26T00:00:00Z
     }
 
     #[test]

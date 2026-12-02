@@ -2168,6 +2168,7 @@ impl TranscriptionJob {
                 let retry_at = now_seconds() + backoff as i64;
                 let mut class_attempts = 0;
                 let spends_retry_budget = class.counts_toward_retry_ceiling();
+                let unbilled = ai::names_unbilled_code(&sanitized);
                 let job_id = self
                     .update_record(|record| {
                         if spends_retry_budget {
@@ -2176,6 +2177,7 @@ impl TranscriptionJob {
                         record.error_message = Some(sanitized);
                         upsert_chunk_work(record, outcome.index, |work| {
                             class_attempts = work.record_ai_failure(class);
+                            work.carry_spend(unbilled, outcome.ai_started_at);
                             work.ai_started_at.get_or_insert(outcome.ai_started_at);
                             work.retry_not_before = Some(retry_at);
                         });
@@ -2278,8 +2280,15 @@ impl TranscriptionJob {
             job::WaveSelection::Issue(indexes) => indexes,
         };
 
+        let now = now_seconds();
         let wave_seconds = indexes
             .iter()
+            .filter(|&&index| {
+                !record
+                    .chunk_work
+                    .get(index as usize)
+                    .is_some_and(|work| work.spend_carried_on(now))
+            })
             .filter_map(|&index| record.chunks.get(index as usize))
             .map(|chunk| chunk.actual_duration_seconds)
             .sum();
@@ -2302,6 +2311,27 @@ impl TranscriptionJob {
                 worker::console_error!("limiter admit transport error: {error:?}");
                 return self.schedule(Duration::from_secs(60)).await;
             }
+        }
+
+        // The carry is cleared before any call starts:
+        //   attempt 1 admitted and charged; fails 3043   -> carry set, today
+        //   attempt 2 admitted without charge            -> carry cleared, then the call
+        //   attempt 2 fails 3043                         -> carry set again
+        //   attempt 2 ends any other way                 -> no carry; attempt 3 is charged
+        if indexes.iter().any(|&index| {
+            record
+                .chunk_work
+                .get(index as usize)
+                .is_some_and(|work| work.spend_carried_day.is_some())
+        }) {
+            self.update_record(|record| {
+                for work in &mut record.chunk_work {
+                    if indexes.contains(&work.index) {
+                        work.spend_carried_day = None;
+                    }
+                }
+            })
+            .await?;
         }
 
         let mut in_flight: futures_util::stream::FuturesUnordered<_> = indexes
@@ -2355,6 +2385,7 @@ impl TranscriptionJob {
                     let retry_at = now_seconds() + backoff as i64;
                     let mut class_attempts = 0;
                     let spends_retry_budget = class.counts_toward_retry_ceiling();
+                    let unbilled = ai::names_unbilled_code(&sanitized);
                     self.update_record(|record| {
                         if spends_retry_budget {
                             record.requested_audio_seconds += outcome.attempt_seconds;
@@ -2366,6 +2397,7 @@ impl TranscriptionJob {
                             .find(|work| work.index == outcome.index)
                         {
                             class_attempts = work.record_ai_failure(class);
+                            work.carry_spend(unbilled, outcome.ai_started_at);
                             work.ai_started_at.get_or_insert(outcome.ai_started_at);
                             work.retry_not_before = Some(retry_at);
                         }
@@ -4793,12 +4825,8 @@ impl TranscriptionJob {
         record: &JobRecord,
         config: &AppConfig,
     ) -> Result<bool> {
-        if !self.fake_ai_enabled(config)
-            || !ai::parse_fake_hooks(record.language_code.as_deref()).repair_write_fail
-        {
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(self.fake_ai_enabled(config)
+            && ai::parse_fake_hooks(record.language_code.as_deref()).repair_write_fail)
     }
 
     async fn limiter_admit(

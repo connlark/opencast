@@ -11,7 +11,7 @@ public struct AnalysisProviderRequest: Sendable {
     public var model: AnalysisModelEntry
     /// The provider-neutral payload in Gemini `generateContent` shape.
     public var payload: JSONValue
-    /// `payload` serialized; Gemini transports send these exact bytes.
+    /// `payload` as `JSONWriter` writes it.
     public var payloadText: String
     /// Equals the payload's `thinkingLevel` whenever the payload carries one.
     public var thinking: String?

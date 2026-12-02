@@ -3,8 +3,8 @@ public enum AdCanonicalPayload {
     public static func input(_ request: AdAnalysisRequest, policy: AdDetectionPolicy) -> String {
         let value = JSONValue.object([
             "policy": .string(policy.policy),
-            "episode": .string(request.episodeTitle ?? request.episodeID),
-            "podcast": .string(request.podcastTitle ?? request.podcastID),
+            "episode": .string(request.episodeTitle ?? ""),
+            "podcast": .string(request.podcastTitle ?? ""),
             "language": .string(request.transcript.languageCode),
             "segments": .array(request.segments.map { segment in
                 .object(["id": .number(.integer(segment.id)), "text": .string(segment.text)])

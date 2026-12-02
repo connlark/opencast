@@ -57,9 +57,9 @@ CREDIT_BACKEND = "dev"
 # Bounded chunk fan-out within one job.
 CHUNK_AI_CONCURRENCY = "4"
 MAX_CHUNK_ATTEMPTS = "3"
-# Workers AI decode rejections (error 3030) retry under this separate cap:
-# they bill nothing, return in about a second, and never spend retry-audio
-# budget.
+# Workers AI errors 3030 and 3043 bill nothing: they retry under this cap and
+# never spend retry-audio budget. After an error naming either as its own code,
+# a retry the same UTC day is not charged to the daily spend cap again.
 MAX_DECODE_REJECT_ATTEMPTS = "20"
 DAILY_SPEND_CAP_USD_MICRO = "1000000"
 DEV_CREDIT_GRANT_SECONDS = "36000"

@@ -52,12 +52,8 @@ const MAX_JWS_BYTES = 32 * 1024;
 const MAX_NOTIFICATION_BODY_BYTES = 256 * 1024;
 const MAX_RECONCILE_PAGES_PER_RUN = 10;
 /**
- * Transactions one cron invocation may walk across all due accounts. Each
- * transaction costs up to five subrequests (token/identity lookups, the claim,
- * the credit, a refund), so with the ≤250-account liability page that shares
- * the tick this keeps the invocation inside the 1000-subrequest limit. The
- * budget is checked at page boundaries (a page is ≤20 transactions), so a run
- * may overshoot by at most one page. Accounts cut short stay due.
+ * Transactions one cron tick may walk. The budget is checked between history
+ * pages of up to 20 transactions, so a run may overshoot by one page.
  */
 export const MAX_RECONCILE_TRANSACTIONS_PER_RUN = 100;
 const MAX_QUANTITY = 10;
@@ -838,7 +834,7 @@ export function newReconcileBudget(env: Env): ReconcileBudget {
 }
 
 export async function reconcileDueAccounts(env: Env, config: LaneConfig): Promise<ReconcileRun> {
-  const limit = Math.max(1, Number(env.RECONCILE_BATCH_ACCOUNTS) || 20);
+  const limit = Math.max(1, Number(env.RECONCILE_BATCH_ACCOUNTS) || 200);
   const due = await d1.reconciliationDue(env.PURCHASE_DB, nowSeconds(), limit);
   const budget = newReconcileBudget(env);
   const accounts: ReconcileResult[] = [];

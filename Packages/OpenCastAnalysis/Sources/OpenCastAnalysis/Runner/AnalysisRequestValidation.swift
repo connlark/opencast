@@ -11,6 +11,11 @@ public enum AnalysisRequestValidation {
     static let maxTitleCharacters = 512
     static let maxLanguageCodeCharacters = 40
 
+    /// Cuts in Unicode scalars, the unit the title limit counts, so the result always passes.
+    public static func fittingTitle(_ title: String) -> String {
+        String(title.unicodeScalars.prefix(maxTitleCharacters))
+    }
+
     /// Success carries the estimated input tokens.
     public static func validate(_ request: AdAnalysisRequest) -> Result<UInt64, AnalysisCodeError> {
         if let code = commonCode(

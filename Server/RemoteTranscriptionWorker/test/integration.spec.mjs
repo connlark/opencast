@@ -2616,6 +2616,36 @@ describe("remote transcription dev lane", () => {
     expect(after.available_seconds).toBe(before.available_seconds - 352);
   }, 90_000);
 
+  async function limiterSpentMicroUsd() {
+    const limiter = env.TRANSCRIPTION_USAGE_LIMITER;
+    return runInDurableObject(limiter.get(limiter.idFromName("global")), async (_, state) => {
+      const sql = state.storage.sql;
+      const [table] = sql
+        .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'limiter_state'")
+        .toArray();
+      const [row] = table
+        ? sql.exec("SELECT payload FROM limiter_state WHERE id = 1").toArray()
+        : [];
+      return row ? JSON.parse(row.payload).spent_micro_usd : 0;
+    });
+  }
+
+  it("charges the daily cap once for a chunk retried after unbilled 3043 failures", async () => {
+    const spentBefore = await limiterSpentMicroUsd();
+    const job = await createJob({
+      clientRequestId: "e2e-gpu-fault-1",
+      episodeId: "ep-gpu-fault-1",
+      durationSeconds: 10,
+      languageCode:
+        "fake:fail=0:3:UnknownJsError { original: JsValue(AiError: 3043: Transcription failed: Library libcublas.so.12 is not found or cannot be loaded",
+    });
+    await reportSource(job.job_id, await deviceIdentity(10));
+    const ready = await waitForState(job.job_id, ["result_ready"], RETRY_WAIT_MS);
+    expect(ready.job.phase_timestamps.chunks[0].failed_attempts).toBe(3);
+    expect(await limiterSpentMicroUsd()).toBe(spentBefore + 2_500);
+    await post(`/v1/remote-transcription/jobs/${job.job_id}/ack`, { schema_version: 1 });
+  }, 90_000);
+
   it("fails closed once decode rejections exhaust their own cap", async () => {
     const before = (await bootstrapBalance()).balance;
     const repairsBefore = await strandRepairs();

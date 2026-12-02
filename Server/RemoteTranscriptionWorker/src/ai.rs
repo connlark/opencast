@@ -122,11 +122,9 @@ impl WhisperResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiFailureClass {
     Retryable,
-    /// Workers AI rejected the request before decoding the audio (code 3030,
-    /// "Failed to decode audio file"). From 2026-09-30 the platform returned
-    /// it at random for valid input — the same bytes succeed on the next
-    /// call and the rejected call bills zero neurons — so it retries under
-    /// its own attempt cap and never spends retry-audio budget.
+    /// A Workers AI failure that bills nothing: 3030 (decode rejected) or 3043
+    /// (GPU node fault). After an error that names either code as its own, a
+    /// retry on the same UTC day is not charged to the daily cap again.
     DecodeRejected,
     Fatal,
 }
@@ -142,9 +140,8 @@ impl AiFailureClass {
     }
 
     /// Whether a failed attempt of this class spends retry-audio budget. A
-    /// decode rejection never reaches inference (measured: zero neurons),
-    /// and charging it a chunk's worth of audio would end a long episode at
-    /// the ceiling after two or three rejections.
+    /// `DecodeRejected` attempt bills nothing, and charging it a chunk's worth
+    /// of audio would end a long episode at the ceiling after two or three.
     pub fn counts_toward_retry_ceiling(self) -> bool {
         !matches!(self, Self::DecodeRejected)
     }
@@ -154,7 +151,7 @@ impl AiFailureClass {
 /// fatal so an unknown failure mode can never burn the retry budget blindly.
 pub fn classify_ai_error(sanitized: &str) -> AiFailureClass {
     let lowered = sanitized.to_ascii_lowercase();
-    const DECODE_REJECTED_MARKERS: [&str; 2] = ["3030", "failed to decode audio"];
+    const DECODE_REJECTED_MARKERS: [&str; 3] = ["3030", "3043", "failed to decode audio"];
     if DECODE_REJECTED_MARKERS
         .iter()
         .any(|marker| lowered.contains(marker))
@@ -183,6 +180,14 @@ pub fn classify_ai_error(sanitized: &str) -> AiFailureClass {
     } else {
         AiFailureClass::Fatal
     }
+}
+
+/// The error's own code follows its first `AiError: `; a longer code, or one
+/// quoted later in the text, can belong to a call that billed.
+pub fn names_unbilled_code(sanitized: &str) -> bool {
+    sanitized
+        .split_once("AiError: ")
+        .is_some_and(|(_, rest)| rest.starts_with("3030:") || rest.starts_with("3043:"))
 }
 
 /// Keep error diagnostics content-free and bounded: no base64 payloads, no
@@ -509,14 +514,36 @@ mod tests {
 
     #[test]
     fn classification_retries_decode_rejections_under_their_own_class() {
-        // Observed 2026-09-30: returned at random for valid audio, the same
-        // bytes succeeding on the next call, zero neurons billed.
-        assert_eq!(
-            classify_ai_error(
-                "AiError: 3030: Failed to decode audio file. Ensure it is a valid audio format."
+        for (message, unbilled) in [
+            (
+                "AiError: 3030: Failed to decode audio file. Ensure it is a valid audio format.",
+                true,
             ),
-            AiFailureClass::DecodeRejected
-        );
+            (
+                "UnknownJsError { original: JsValue(AiError: 3043: Transcription failed: Library libcublas.so.12 is not found or cannot be loaded",
+                true,
+            ),
+            (
+                "UnknownJsError { original: JsValue(AiError: 3043: Transcription failed: CUDA failed with error out of memory",
+                true,
+            ),
+            ("Network connection lost. Ray ID: 8e3030f1b2c4d5a6", false),
+            (
+                "AiError: 30430: Transcription failed: CUDA failed with error out of memory",
+                false,
+            ),
+            (
+                "AiError: 5006: Error: required properties at '/' are 'audio' (previous AiError: 3043: Transcription failed)",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                classify_ai_error(message),
+                AiFailureClass::DecodeRejected,
+                "{message}"
+            );
+            assert_eq!(names_unbilled_code(message), unbilled, "{message}");
+        }
         assert!(!AiFailureClass::DecodeRejected.counts_toward_retry_ceiling());
         assert!(AiFailureClass::Retryable.counts_toward_retry_ceiling());
         assert!(AiFailureClass::Fatal.counts_toward_retry_ceiling());

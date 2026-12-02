@@ -144,6 +144,41 @@ struct AnalysisRunnerTests {
         #expect(AnalysisRequestValidation.validate(Self.carousel).failureCode == nil)
     }
 
+    @Test("A request without titles sends them empty and never an id", arguments: [nil, ""] as [String?])
+    func untitledRequestsSendNoID(title: String?) async throws {
+        let episodeID = "episode-5d0c2b"
+        let feedAddress = "https://feeds.example.com/private/listener-token-81f4/feed.xml"
+        var ads = Self.carousel
+        ads.episodeID = episodeID
+        ads.podcastID = feedAddress
+        ads.episodeTitle = title
+        ads.podcastTitle = title
+        var chapters = Self.chapters
+        chapters.episodeID = episodeID
+        chapters.podcastID = feedAddress
+        chapters.episodeTitle = title
+        chapters.podcastTitle = title
+        let adTransport = TestSupport.ScriptedTransport([
+            .adWindow(index: 0): [.success(.geminiBody(TestSupport.geminiBody(Self.validAds)))],
+        ])
+        let chaptersTransport = TestSupport.ScriptedTransport([
+            .chapters(attempt: 0): [.success(.geminiBody(TestSupport.geminiBody(Self.validChapters)))],
+        ])
+
+        _ = await AnalysisRunner(transport: adTransport, clock: TestSupport.SteppingClock())
+            .detectAds(ads, policy: .service)
+        _ = await AnalysisRunner(transport: chaptersTransport, clock: TestSupport.SteppingClock())
+            .generateChapters(chapters, policy: .service)
+
+        let adPayload = try #require(await adTransport.sent.first?.payloadText)
+        let chaptersPayload = try #require(await chaptersTransport.sent.first?.payloadText)
+        #expect(adPayload.contains(#"\"episode\":\"\""#))
+        #expect(adPayload.contains(#"\"podcast\":\"\""#))
+        #expect(chaptersPayload.contains(#"Episode: \nPodcast: \n"#))
+        #expect(!adPayload.contains(episodeID) && !adPayload.contains("listener-token-81f4"))
+        #expect(!chaptersPayload.contains(episodeID) && !chaptersPayload.contains("listener-token-81f4"))
+    }
+
     @Test("Chapters retries escalate after a timed-out ladder")
     func chaptersTimeoutLadder() async {
         let transport = TestSupport.ScriptedTransport([

@@ -959,8 +959,8 @@ final class EpisodeTranscriptAnalysisStore {
             requestID: requestID,
             episodeID: document.episodeID,
             podcastID: document.podcastID,
-            episodeTitle: episodeTitle,
-            podcastTitle: podcastTitle,
+            episodeTitle: AnalysisRequestValidation.fittingTitle(episodeTitle),
+            podcastTitle: AnalysisRequestValidation.fittingTitle(podcastTitle),
             transcript: TranscriptAnalysisTranscript(
                 languageCode: document.languageCode,
                 audioDuration: document.audioDuration,

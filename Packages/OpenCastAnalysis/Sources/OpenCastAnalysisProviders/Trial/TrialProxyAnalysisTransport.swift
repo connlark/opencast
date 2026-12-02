@@ -100,8 +100,7 @@ public struct TrialProxyAnalysisTransport: AnalysisProviderTransport {
         }
     }
 
-    /// `request` goes through the writer that wrote `payloadText`, so its bytes are the Gemini body
-    /// the direct route sends.
+    /// `request` goes through the writer that wrote `payloadText`, so its bytes are `payloadText`.
     static func wrapper(_ request: AnalysisProviderRequest, runID: String, timeoutSeconds: Double) -> String {
         let seconds = timeoutSeconds.isNaN
             ? 1

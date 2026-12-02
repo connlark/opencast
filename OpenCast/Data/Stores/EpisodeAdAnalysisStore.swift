@@ -31,6 +31,7 @@ final class EpisodeAdAnalysisStore {
     @ObservationIgnored private var activeAttemptID: String?
     @ObservationIgnored private let failures = AnalysisFailureSurface()
     @ObservationIgnored var onEpisodeStateChanged: ((String) -> Void)?
+    @ObservationIgnored var resolveEpisode: (String) -> EpisodeListItemSnapshot? = { _ in nil }
 
     init(
         fileStore: EpisodeAdAnalysisFileStore = EpisodeAdAnalysisFileStore(),
@@ -612,8 +613,10 @@ final class EpisodeAdAnalysisStore {
         var run: DeviceRun?
         do {
             if !retryFailed, let blocked = try await automaticReplayError(for: document) { throw blocked }
-            let declaredDuration = Self.declaredDuration(for: document.episodeID, modelContext: modelContext)
-            let preparation = try await prepareAnalysis(transcript: document, declaredDuration: declaredDuration)
+            let preparation = try await prepareAnalysis(
+                transcript: document,
+                episode: resolveEpisode(document.episodeID)
+            )
             relativePath = preparation.relativePath
             try ensureOwnsActiveRun(episodeID: document.episodeID, runID: runID)
 
@@ -1348,18 +1351,10 @@ final class EpisodeAdAnalysisStore {
         }
     }
 
-    private static func declaredDuration(for episodeID: String, modelContext: ModelContext) -> TimeInterval? {
-        let descriptor = FetchDescriptor<EpisodeCacheRecord>(predicate: #Predicate { $0.episodeID == episodeID })
-        guard let duration = try? modelContext.fetch(descriptor).first?.duration,
-              duration.isFinite, duration > 0
-        else { return nil }
-        return duration
-    }
-
     @concurrent
     private func prepareAnalysis(
         transcript document: EpisodeTranscriptDocument,
-        declaredDuration: TimeInterval? = nil
+        episode: EpisodeListItemSnapshot?
     ) async throws -> EpisodeAdAnalysisPreparation {
         try await preparationGate()
         try Task.checkCancellation()
@@ -1382,10 +1377,10 @@ final class EpisodeAdAnalysisStore {
         )
         let input = try Self.pipelineInput(Self.makeRequest(
             transcript: document,
+            episode: episode,
             segments: segments,
             fingerprint: fingerprint,
-            requestID: UUID().uuidString,
-            declaredDuration: declaredDuration
+            requestID: UUID().uuidString
         ))
         SoundLabResponsivenessDiagnostics.mark(
             "analysis-normalize-fingerprint-end",
@@ -1407,8 +1402,15 @@ final class EpisodeAdAnalysisStore {
     ) throws -> (request: AdAnalysisRequest, digest: String) {
         let data = try EpisodeAdAnalysisJSONCoding.encoder().encode(request)
         let json = try JSONParser.parse(String(decoding: data, as: UTF8.self))
-        let identity = json.objectMembers
-            .map { JSONValue.object($0.filter { $0.key != "request_id" && $0.key != "retry_failed" }) } ?? json
+        let excluded: Set = ["request_id", "retry_failed", "episode_title", "podcast_title"]
+        // The declared runtime stays out so a run open across a change of it resumes: a kept reply
+        // answers only its exact payload, and validation reads the budget from the current request.
+        let identity = json.objectMembers.map { members in
+            JSONValue.object(members.filter { !excluded.contains($0.key) }.map { member in
+                guard member.key == "transcript", let transcript = member.value.objectMembers else { return member }
+                return JSONMember(member.key, .object(transcript.filter { $0.key != "declared_duration" }))
+            })
+        } ?? json
         let digest = SHA256.hash(data: Data(JSONWriter.string(identity.sortedKeys()).utf8))
             .map { String(format: "%02x", $0) }
             .joined()
@@ -1605,22 +1607,22 @@ final class EpisodeAdAnalysisStore {
 
     private nonisolated static func makeRequest(
         transcript document: EpisodeTranscriptDocument,
+        episode: EpisodeListItemSnapshot?,
         segments: [OpenCastTranscriptSegment],
         fingerprint: String,
-        requestID: String,
-        declaredDuration: TimeInterval?
+        requestID: String
     ) -> EpisodeAdAnalysisAPIRequest {
         EpisodeAdAnalysisAPIRequest(
             schemaVersion: EpisodeAdAnalysisContract.schemaVersion,
             requestID: requestID,
             episodeID: document.episodeID,
             podcastID: document.podcastID,
-            episodeTitle: nil,
-            podcastTitle: nil,
+            episodeTitle: episode.map { AnalysisRequestValidation.fittingTitle($0.title) },
+            podcastTitle: episode.map { AnalysisRequestValidation.fittingTitle($0.podcastTitle) },
             transcript: EpisodeAdAnalysisAPITranscriptMetadata(
                 languageCode: document.languageCode,
                 audioDuration: document.audioDuration,
-                declaredDuration: declaredDuration,
+                declaredDuration: episode?.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
                 modelIdentifier: document.modelIdentifier,
                 modelVersion: document.modelVersion,
                 modelTreeSHA256: document.modelTreeSHA256,

@@ -8,7 +8,7 @@ import Testing
 struct GeminiAnalysisTransportTests {
     let model = ProviderTestSupport.googleEntry()
 
-    @Test("The generate request is the canonical text, byte for byte, with only the key and content-type headers")
+    @Test("The generate request is the canonical text plus a top-level store: false, with only the key and content-type headers")
     func exactRequest() async throws {
         let client = ScriptedHTTPClient(status: 200, body: TestSupport.geminiBody("{\"spans\":[]}"))
         let transport = try ProviderTestSupport.googleTransport(client)
@@ -22,7 +22,7 @@ struct GeminiAnalysisTransportTests {
         #expect(sent.headers.map(\.name) == ["content-type", "x-goog-api-key"])
         #expect(sent.header("content-type") == "application/json")
         #expect(sent.header("x-goog-api-key") == ProviderTestKeys.googleText)
-        #expect(sent.body == Data(request.payloadText.utf8))
+        #expect(sent.body == Data((request.payloadText.dropLast() + #","store":false}"#).utf8))
         #expect(client.timeouts == [75])
     }
 

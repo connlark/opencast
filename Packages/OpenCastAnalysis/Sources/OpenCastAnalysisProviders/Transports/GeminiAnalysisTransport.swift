@@ -1,7 +1,7 @@
 import Foundation
 import OpenCastAnalysis
 
-/// The canonical payload is already Gemini's wire shape: the body is `payloadText` byte for byte.
+/// The canonical payload is already Gemini's wire shape.
 public struct GeminiAnalysisTransport: AnalysisKeyedTransport {
     public var provider: AnalysisProvider { .google }
 
@@ -52,10 +52,14 @@ public struct GeminiAnalysisTransport: AnalysisKeyedTransport {
         )
     }
 
-    /// A key-injecting proxy forwards these bytes unchanged.
     public func generateRequest(_ request: AnalysisProviderRequest) -> AnalysisHTTPRequest? {
-        guard let url = urls.url(path: urls.endpoint.generatePath, modelID: request.model.modelID) else { return nil }
-        return AnalysisHTTPRequest(method: "POST", url: url, headers: headers, body: Data(request.payloadText.utf8))
+        guard let url = urls.url(path: urls.endpoint.generatePath, modelID: request.model.modelID),
+              case .object(let members) = request.payload
+        else {
+            return nil
+        }
+        let body = JSONValue.object(members + [JSONMember("store", .bool(false))])
+        return AnalysisHTTPRequest(method: "POST", url: url, headers: headers, body: Data(JSONWriter.string(body).utf8))
     }
 
     public func countTokens(

@@ -13,9 +13,9 @@ import type { Env } from './types';
 
 const DEFAULT_PAGE_ACCOUNTS = 200;
 /**
- * Hard ceiling on accounts read per invocation. Together with the
- * reconciliation transaction budget this keeps one cron tick under the
- * 1000-subrequest invocation limit (see `MAX_RECONCILE_TRANSACTIONS_PER_RUN`).
+ * Hard ceiling on accounts read per invocation, one Durable Object read each,
+ * so a cron tick stays under the 10,000-subrequest invocation limit it shares
+ * with reconciliation.
  */
 export const MAX_LIABILITY_PAGE_ACCOUNTS = 250;
 const MAX_CONCURRENT_DO_READS = 20;

@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import OpenCastAnalysis
 
-/// A reply is reused only for the exact payload bytes the provider answered.
+/// A reply is reused only for the exact canonical payload it answered.
 nonisolated struct AnalysisRunReplyKey: Codable, Sendable, Hashable {
     var purpose: String
     var payloadSHA256: String

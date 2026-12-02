@@ -46,7 +46,7 @@ struct RecordedExchangeTests {
         #expect(response.model == model.modelID)
     }
 
-    @Test("Gemini: the recorded request is the canonical text, and the recorded answer replays to the same spans")
+    @Test("Gemini: the request is the recorded canonical text plus a top-level store: false, and the recorded answer replays to the same spans")
     func gemini() async throws {
         let recorded = try Self.recorded("gemini-carousel-success.json")
         let model = ProviderTestSupport.googleEntry()
@@ -55,7 +55,8 @@ struct RecordedExchangeTests {
         let request = try #require(transport.generateRequest(try ProviderTestSupport.adWindowRequest(model: model)))
         #expect(request.url.absoluteString == recorded.url)
         #expect(request.headers.map(\.name) == recorded.headerNames)
-        #expect(String(decoding: try #require(request.body), as: UTF8.self) == recorded.body.stringValue)
+        let canonical = try #require(recorded.body.stringValue)
+        #expect(String(decoding: try #require(request.body), as: UTF8.self) == canonical.dropLast() + #","store":false}"#)
         try await replay(recorded, transport: transport, model: model)
         #expect(client.requests.first?.body == request.body)
     }

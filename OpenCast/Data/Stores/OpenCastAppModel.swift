@@ -599,6 +599,7 @@ final class OpenCastAppModel {
         transcriptAnalysisQueue.resolveEpisode = { [weak self] episodeID in
             self?.episodeSnapshot(for: episodeID)
         }
+        adAnalyses.resolveEpisode = { [weak self] episodeID in self?.episodeSnapshot(for: episodeID) }
         adFreePass.uiTestQueueOverride = adFreePassQueueOverride
         chapters.uiTestOverride = uiTestSeededChapters
         adFreePass.uiTestEpisodeSnapshotResolver = { [weak self] episodeID in

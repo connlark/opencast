@@ -1,15 +1,10 @@
 public enum ChaptersCanonicalPayload {
-    static func titleOrID(_ title: String?, _ id: String) -> String {
-        if let title, !title.isEmpty { return title }
-        return id
-    }
-
     public static func prompt(_ request: TranscriptAnalysisRequest, policy: ChaptersSummaryPolicy) -> String {
         var text = policy.prompt
         text += "\n\n"
         text += "Policy: \(policy.policy)\n"
-        text += "Episode: \(titleOrID(request.episodeTitle, request.episodeID))\n"
-        text += "Podcast: \(titleOrID(request.podcastTitle, request.podcastID))\n"
+        text += "Episode: \(request.episodeTitle ?? "")\n"
+        text += "Podcast: \(request.podcastTitle ?? "")\n"
         text += "Language: \(request.transcript.languageCode)\n"
         text += "Audio duration: \(RustFloatFormat.fixed(request.transcript.audioDuration, places: 3))s\n\n"
         text += "Segments:\n"

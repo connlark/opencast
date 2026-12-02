@@ -48,8 +48,8 @@ nonisolated struct AnalysisRunRecord: Codable, Sendable, Hashable, Identifiable 
     /// Never the podcast id itself: it is a feed URL and may carry credentials.
     let podcastDigest: String
     let transcriptFingerprint: String
-    /// SHA-256 of everything the result depends on besides the provider's replies; a resume must
-    /// match it.
+    /// A run resumes only on a request that digests to this: a SHA-256 of the request without the
+    /// members allowed to change while it is open.
     let inputDigest: String?
     let route: Route
     let provider: AnalysisProvider

@@ -17,7 +17,26 @@ struct EpisodeAdAnalysisStoreTests {
         let environment = ScriptedAdAnalysisRunEnvironment()
         let client = UnpolledAdAnalysisClient()
         let store = makeStore(fileStore: fileStore, environment: environment, client: client)
-        let transcript = makeTranscriptDocument(episodeID: "ad-create")
+        let transcript = makeTranscriptDocument(
+            episodeID: "ad-create",
+            podcastID: "https://feeds.example.com/private/token-81f4/feed.xml"
+        )
+        store.resolveEpisode = { episodeID in
+            EpisodeListItemSnapshot(
+                episodeID: episodeID,
+                podcastID: transcript.podcastID,
+                podcastTitle: "Workbench Weekly",
+                title: "Episode 12: Rigging",
+                summary: nil,
+                publishedAt: nil,
+                duration: nil,
+                audioURL: nil,
+                artworkURL: nil,
+                artworkPreview: nil,
+                guid: nil,
+                cachedAt: .now
+            )
+        }
 
         store.startAnalysis(transcript: transcript, modelContext: context)
 
@@ -46,6 +65,10 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(!payload.contains(transcript.sourceAudioURL))
         #expect(!payload.contains(transcript.sourceFileSHA256))
         #expect(!payload.contains(String(transcript.sourceFileByteCount)))
+        #expect(payload.contains(#"\"episode\":\"Episode 12: Rigging\""#))
+        #expect(payload.contains(#"\"podcast\":\"Workbench Weekly\""#))
+        #expect(!payload.contains(transcript.podcastID))
+        #expect(!payload.contains(transcript.episodeID))
 
         let run = try #require(environment.latestRun)
         #expect(run.state == .finished)
@@ -67,6 +90,47 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(environment.resolvedRunIDs == [nil])
         #expect(client.pollCount == 0)
         #expect(store.analysisProgress(for: transcript.episodeID) == nil)
+    }
+
+    @Test("A run installs inserted breaks beyond the plain ad budget when the episode's declared runtime allows them")
+    func declaredRuntimeSizesAdBudget() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let environment = ScriptedAdAnalysisRunEnvironment()
+        let store = makeStore(
+            fileStore: EpisodeAdAnalysisFileStore(baseDirectory: try makeTemporaryDirectory()),
+            environment: environment
+        )
+        // One 500 s sponsor read per window: 1,000 s of breaks in 1,898 s of audio, over the plain
+        // budget (759 s) and within the one a 1,000 s declared runtime gives (1,498 s).
+        var transcript = makeTranscriptDocument(episodeID: "ad-declared-budget")
+        transcript.segments = (0..<900).map { index in
+            let isSponsorRead = index == 0 || index == 899
+            let start = index == 0 ? 0 : Double(499 + index)
+            return OpenCastTranscriptSegment(
+                id: index,
+                start: start,
+                end: start + (isSponsorRead ? 500 : 1),
+                text: isSponsorRead ? "This episode is brought to you by Example Sponsor." : "Part \(index) of the conversation continues here.",
+                avgLogProbability: -0.1,
+                noSpeechProbability: 0.01
+            )
+        }
+        transcript.audioDuration = 1_898
+        store.resolveEpisode = { episodeID in
+            EpisodeListItemSnapshot(
+                episodeID: episodeID, podcastID: "https://example.com/feed.xml", podcastTitle: "Workbench Weekly",
+                title: "Episode 12: Rigging", summary: nil, publishedAt: nil, duration: 1_000, audioURL: nil,
+                artworkURL: nil, artworkPreview: nil, guid: nil, cachedAt: .now
+            )
+        }
+
+        store.startAnalysis(transcript: transcript, modelContext: context)
+
+        #expect(await waitUntil { !store.hasActiveJob })
+        let record = try #require(store.record(for: transcript.episodeID))
+        #expect(record.state == .completed)
+        #expect(record.spanCount == 2)
     }
 
     @Test("A trial run completes on the trial's model without counting the listener's usage")
@@ -426,7 +490,7 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(environment.sends.count == 1)
     }
 
-    @Test("A run whose card expired resumes at the next launch under its id, sending only the windows it had not answered")
+    @Test("A run whose card expired resumes at the next launch under its id even after its declared runtime changed, sending only the windows it had not answered")
     func expiredRunResumesAtLaunchFromKeptReplies() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
@@ -444,6 +508,15 @@ struct EpisodeAdAnalysisStoreTests {
         )
         let transcript = makeLongTranscriptDocument(episodeID: "ad-expired-resume", segmentCount: 900)
         _ = try writeTranscript(transcript, fileStore: transcriptFileStore, modelContext: context)
+        var declaredRuntime: TimeInterval?
+        let resolveEpisode: (String) -> EpisodeListItemSnapshot? = { episodeID in
+            EpisodeListItemSnapshot(
+                episodeID: episodeID, podcastID: transcript.podcastID, podcastTitle: "Workbench Weekly", title: "Episode 12: Rigging",
+                summary: nil, publishedAt: nil, duration: declaredRuntime, audioURL: nil, artworkURL: nil, artworkPreview: nil,
+                guid: nil, cachedAt: .now
+            )
+        }
+        store.resolveEpisode = resolveEpisode
 
         store.startAnalysis(transcript: transcript, modelContext: context)
         #expect(await waitUntil {
@@ -461,11 +534,13 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(store.record(for: transcript.episodeID)?.state == .running)
 
         environment.answerForRequest = nil
+        declaredRuntime = 1_700
         let relaunched = makeStore(
             fileStore: EpisodeAdAnalysisFileStore(baseDirectory: directory),
             environment: environment,
             client: client
         )
+        relaunched.resolveEpisode = resolveEpisode
         relaunched.load(modelContext: context)
 
         #expect(await waitUntil {
@@ -484,7 +559,7 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(client.pollCount == 0)
     }
 
-    @Test("A new start resumes the episode's expired run instead of dispatching another")
+    @Test("A new start resumes the episode's expired run under its renamed title instead of dispatching another")
     func newStartResumesExpiredRun() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
@@ -496,6 +571,14 @@ struct EpisodeAdAnalysisStoreTests {
             environment: environment
         )
         let transcript = makeTranscriptDocument(episodeID: "ad-restart-expired")
+        var title = "Episode 12: Rigging"
+        store.resolveEpisode = { episodeID in
+            EpisodeListItemSnapshot(
+                episodeID: episodeID, podcastID: transcript.podcastID, podcastTitle: "Workbench Weekly", title: title,
+                summary: nil, publishedAt: nil, duration: nil, audioURL: nil, artworkURL: nil, artworkPreview: nil,
+                guid: nil, cachedAt: .now
+            )
+        }
 
         store.startAnalysis(transcript: transcript, modelContext: context)
         #expect(await waitUntil { environment.sends.count == 1 })
@@ -505,6 +588,7 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(expired.state == .expired)
 
         environment.answer = .sponsorRead
+        title = "Episode 12: Rigging, Revisited"
         store.startAnalysis(transcript: transcript, modelContext: context)
 
         #expect(await waitUntil {
@@ -514,6 +598,7 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(environment.transportRunIDs == [expired.id, expired.id])
         #expect(environment.runs.records(limit: 10).map(\.id) == [expired.id])
         #expect(environment.runs.record(id: expired.id)?.state == .finished)
+        #expect(environment.sends.all.last?.payloadText.contains("Rigging, Revisited") == true)
     }
 
     @Test("At most one device run resumes at launch; the other running records fail as interrupted")
@@ -552,19 +637,21 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(environment.runs.record(id: resumedRunID)?.state == .finished)
     }
 
-    @Test("A declared runtime that changed after the kill keeps the next launch from reusing the kept replies")
-    func changedDeclaredRuntimeBlocksResumeAtLaunch() async throws {
+    @Test("A transcript whose audio duration changed after the kill keeps the next launch from reusing the kept replies")
+    func changedAudioDurationBlocksResumeAtLaunch() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
         let directory = try makeTemporaryDirectory()
         let environment = ScriptedAdAnalysisRunEnvironment()
-        let transcript = makeLongTranscriptDocument(episodeID: "ad-declared-runtime-launch", segmentCount: 900)
-        _ = try writeTranscript(transcript, fileStore: EpisodeTranscriptFileStore(baseDirectory: directory), modelContext: context)
+        var transcript = makeLongTranscriptDocument(episodeID: "ad-changed-input-launch", segmentCount: 900)
+        let transcriptFileStore = EpisodeTranscriptFileStore(baseDirectory: directory)
+        let transcriptPath = try writeTranscript(transcript, fileStore: transcriptFileStore, modelContext: context)
         let store = makeStore(fileStore: EpisodeAdAnalysisFileStore(baseDirectory: directory), environment: environment)
         let expired = try await expireAfterFirstWindow(of: transcript, store: store, environment: environment, context: context)
         #expect(environment.runs.replies(runID: expired).count == 1)
 
-        try insertDeclaredRuntime(1_700, for: transcript, context: context)
+        transcript.audioDuration = 1_700
+        try transcriptFileStore.write(transcript, relativePath: transcriptPath)
         let relaunched = makeStore(fileStore: EpisodeAdAnalysisFileStore(baseDirectory: directory), environment: environment)
         relaunched.load(modelContext: context)
 
@@ -580,34 +667,6 @@ struct EpisodeAdAnalysisStoreTests {
         // The closed run's spent tokens still count, once, before it closes.
         #expect(environment.usage == [.init(provider: .google, inputTokens: 420, outputTokens: 36, runID: expired)])
         #expect(environment.usageRunStates == [.expired])
-    }
-
-    @Test("A declared runtime that changed after the card expired makes the next start dispatch a new run")
-    func changedDeclaredRuntimeStartsNewRun() async throws {
-        let container = try OpenCastModelContainerFactory.make(inMemory: true)
-        let context = ModelContext(container)
-        let environment = ScriptedAdAnalysisRunEnvironment()
-        let transcript = makeLongTranscriptDocument(episodeID: "ad-declared-runtime-start", segmentCount: 900)
-        let store = makeStore(
-            fileStore: EpisodeAdAnalysisFileStore(baseDirectory: try makeTemporaryDirectory()),
-            environment: environment
-        )
-        let expired = try await expireAfterFirstWindow(of: transcript, store: store, environment: environment, context: context)
-
-        try insertDeclaredRuntime(1_700, for: transcript, context: context)
-        store.startAnalysis(transcript: transcript, modelContext: context)
-
-        #expect(await waitUntil {
-            !store.hasActiveJob && store.record(for: transcript.episodeID)?.state == .completed
-        })
-        #expect(environment.resolvedRunIDs == [nil, nil])
-        #expect(environment.transportRunIDs.count == 2)
-        let fresh = try #require(environment.transportRunIDs.last)
-        #expect(fresh != expired)
-        #expect(environment.runs.record(id: expired)?.state == .cancelled)
-        #expect(environment.runs.record(id: fresh)?.state == .finished)
-        #expect(environment.runs.record(id: fresh)?.inputDigest != environment.runs.record(id: expired)?.inputDigest)
-        #expect(environment.sends.count(of: .adWindow(index: 0)) == 2)
     }
 
     @Test("A run killed after its document was installed finishes at the next launch, its usage counted once")
@@ -2109,15 +2168,6 @@ struct EpisodeAdAnalysisStoreTests {
         #expect(AppAttestRequestBinding.hexString(hash) == "c079e99784a3722a3b90e2523920fcca7c99a429ec3ad37e192acc8a87458d0a")
     }
 
-    @Test("Ad-analysis request carries the feed's declared runtime only when known")
-    func adAnalysisRequestCarriesDeclaredDurationOnlyWhenKnown() throws {
-        var request = makeAPIRequest(requestID: "client-declared")
-        #expect(try EpisodeAdAnalysisJSONCoding.canonicalPayloadString(request).contains("declared_duration") == false)
-        request.transcript.declaredDuration = 2471
-        let payload = try EpisodeAdAnalysisJSONCoding.canonicalPayloadString(request)
-        #expect(payload.contains(#""audio_duration":30,"declared_duration":2471,"fingerprint":"fingerprint""#))
-    }
-
     private func makeAPIRequest(requestID: String) -> EpisodeAdAnalysisAPIRequest {
         EpisodeAdAnalysisAPIRequest(
             schemaVersion: 1,
@@ -2308,21 +2358,6 @@ struct EpisodeAdAnalysisStoreTests {
         let run = try #require(environment.latestRun)
         #expect(run.state == .expired)
         return run.id
-    }
-
-    private func insertDeclaredRuntime(
-        _ seconds: Double,
-        for transcript: EpisodeTranscriptDocument,
-        context: ModelContext
-    ) throws {
-        context.insert(EpisodeCacheRecord(
-            episodeID: transcript.episodeID,
-            podcastID: transcript.podcastID,
-            podcastTitle: "Example Podcast",
-            title: "Example Episode",
-            duration: seconds
-        ))
-        try context.save()
     }
 
     private func makeLongTranscriptDocument(episodeID: String, segmentCount: Int) -> EpisodeTranscriptDocument {
