@@ -155,6 +155,7 @@ final class OpenCastAppRuntime {
                 adFreePassQueueOverride: launchConfiguration.adFreePassQueueOverride,
                 uiTestSeededChapters: launchConfiguration.seedsChapters ? OpenCastUITestSeedData.seededChapters : nil,
                 siriMediaDiscovery: Self.siriMediaDiscovery(),
+                resumeWidgetPublisher: launchConfiguration.usesInMemoryStore ? nil : .shared,
                 legacyLocalPlaylists: stores.legacyLocalPlaylists
             )
             // Runs before the first scene is built: the launch's settings load waits

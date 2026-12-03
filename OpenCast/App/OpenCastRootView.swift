@@ -70,7 +70,6 @@ struct OpenCastRootView: View {
         )
         .modifier(OpenCastSystemIntegrationModifier())
         .modifier(PerformanceDiagnosticsModifier())
-        .modifier(ResumeWidgetPublicationModifier())
         .modifier(
             OpenCastRootRoutingModifier(
                 sheetDestination: $sheetDestination,
@@ -741,20 +740,6 @@ struct OpenCastRootView: View {
     }
 
     private func openExternalURL(_ url: URL) {
-        if let action = ResumeWidgetRoute.action(for: url) {
-            Task {
-                do {
-                    try await appModel.systemActions.perform(action, modelContext: modelContext)
-                } catch is CancellationError {
-                    return
-                } catch let error as OpenCastSystemActionError {
-                    appModel.lastPlaybackError = String(localized: error.localizedStringResource)
-                } catch {
-                    appModel.lastPlaybackError = error.localizedDescription
-                }
-            }
-            return
-        }
         guard url.isFileURL else {
             return
         }

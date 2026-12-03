@@ -2,8 +2,10 @@ import Foundation
 import WidgetKit
 
 struct ResumeWidgetProvider: TimelineProvider {
+    private static let maximumEntries = 60
+
     func placeholder(in context: Context) -> ResumeWidgetEntry {
-        ResumeWidgetEntry(date: .now, snapshot: ResumeWidgetSnapshot(episodeID: "preview", title: "Your next listen", showTitle: "OpenCast", updatedAt: .now, progressBucket: 0, artwork: nil))
+        ResumeWidgetEntry(date: .now, snapshot: ResumeWidgetSnapshot(episodeID: "preview", title: "Your next listen", showTitle: "OpenCast", updatedAt: .now, progressBucket: 0, artwork: nil, playback: nil))
     }
 
     func getSnapshot(in context: Context, completion: @escaping (ResumeWidgetEntry) -> Void) {
@@ -12,11 +14,11 @@ struct ResumeWidgetProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ResumeWidgetEntry>) -> Void) {
         let entry = readEntry()
-        var entries = [entry]
-        if let snapshot = entry.snapshot, !snapshot.isStale(at: entry.date) {
-            entries.append(ResumeWidgetEntry(date: snapshot.updatedAt.addingTimeInterval(ResumeWidgetSnapshot.staleInterval + 1), snapshot: snapshot))
+        let dates = entry.snapshot?.tileChangeDates(after: entry.date, limit: Self.maximumEntries) ?? []
+        let entries = [entry] + dates.prefix(Self.maximumEntries - 1).map {
+            ResumeWidgetEntry(date: $0, snapshot: entry.snapshot)
         }
-        completion(Timeline(entries: entries, policy: .never))
+        completion(Timeline(entries: entries, policy: dates.count < Self.maximumEntries ? .never : .atEnd))
     }
 
     private func readEntry() -> ResumeWidgetEntry {

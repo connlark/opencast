@@ -201,6 +201,7 @@ final class OpenCastAppModel {
     @ObservationIgnored private let appAttestSuspension: AppAttestSuspension
     @ObservationIgnored private let dataNuke: DataNukeRunner
     @ObservationIgnored private let siriMediaDiscovery: SiriMediaDiscovery
+    @ObservationIgnored let resumeWidgetPublisher: ResumeWidgetPublisher?
     @ObservationIgnored private var siriMediaUserContextObservationTask: Task<Void, Never>?
     @ObservationIgnored private var hasRunVoiceBoostDeviceProbe = false
     @ObservationIgnored private var importedSubscriptionsNotificationID = 0
@@ -274,6 +275,7 @@ final class OpenCastAppModel {
         uiTestSeededChapters: PlaybackChapterList? = nil,
         adFreePassNotificationCenter: (any AdFreePassNotificationCenter)? = nil,
         siriMediaDiscovery: SiriMediaDiscovery = SiriMediaDiscovery(),
+        resumeWidgetPublisher: ResumeWidgetPublisher? = nil,
         unsubscribeSidecarCleanupOverride: ((String, [String], ModelContext) throws -> Void)? = nil,
         legacyLocalPlaylists: LegacyLocalPlaylistSnapshot? = nil,
         playlistMigrationDefaults: UserDefaults = .standard,
@@ -545,6 +547,7 @@ final class OpenCastAppModel {
         self.adFreePassPresentationOverride = adFreePassPresentationOverride
         self.adFreePassNotificationCenter = adFreePassNotificationCenter ?? UNUserNotificationCenter.current()
         self.siriMediaDiscovery = siriMediaDiscovery
+        self.resumeWidgetPublisher = resumeWidgetPublisher
         dataNuke = DataNukeRunner(
             syncStatus: syncStatus,
             library: resolvedLibrary,
@@ -938,6 +941,7 @@ final class OpenCastAppModel {
         hasRestoredPlaybackSurface = true
         playbackSurfaceRestorationCount += 1
         startPlaybackProgressPersistence(modelContext: modelContext)
+        startResumeWidgetPublication()
         restorePreviousPlaybackIfAvailable(modelContext: modelContext)
         restoreAdFreePassQueue(modelContext: modelContext)
     }

@@ -30,15 +30,42 @@ struct ResumeWidgetSnapshotTests {
         #expect(throws: (any Error).self) { try ResumeWidgetSnapshot.read(from: directory) }
     }
 
-    @Test func appOpeningRoutePreservesExactEpisodeAndRejectsBadURLs() throws {
-        let value = snapshot()
-        #expect(ResumeWidgetRoute.action(for: try #require(value.resumeURL)) == .playEpisode(value.episodeID))
-        #expect(ResumeWidgetRoute.action(for: URL(string: "opencast://resume?episode=one&episode=two")!) == nil)
-        #expect(ResumeWidgetRoute.action(for: URL(string: "https://resume?episode=one")!) == nil)
-        #expect(ResumeWidgetRoute.action(for: URL(string: "opencast://resume")!) == nil)
+    @Test("A snapshot written by build 337 decodes, with no playback")
+    func build337SnapshotDecodes() throws {
+        let directory = URL.temporaryDirectory.appending(path: "widget-tests-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let written = #"{"version":1,"episodeID":"stable-episode-id","title":"An Episode","showTitle":"A Show","updatedAt":786000000,"progressBucket":4}"#
+        try Data(written.utf8).write(to: directory.appending(path: ResumeWidgetSnapshot.filename))
+        let value = try #require(try ResumeWidgetSnapshot.read(from: directory))
+        #expect(value.playback == nil)
     }
 
-    private func snapshot() -> ResumeWidgetSnapshot {
-        ResumeWidgetSnapshot(episodeID: "stable-episode-id", title: "An Episode", showTitle: "A Show", updatedAt: .now, progressBucket: 4, artwork: nil)
+    @Test(
+        "The time left counts down only while playing, and a stale or run-out tile offers Play",
+        arguments: [
+            (ResumeWidgetSnapshot.Playback(isPlaying: false, position: 600, duration: 3_600, advanceRate: 0), 120.0, ResumeWidgetSnapshot.Tile(isPlaying: false, timeLeft: 3_000)),
+            (.init(isPlaying: true, position: 600, duration: 3_600, advanceRate: 1.5), 120, .init(isPlaying: true, timeLeft: 2_820)),
+            (.init(isPlaying: true, position: 3_500, duration: 3_600, advanceRate: 1), 120, .init(isPlaying: false, timeLeft: nil)),
+            (.init(isPlaying: false, position: 600, duration: 3_600, advanceRate: 0), 86_401, .init(isPlaying: false, timeLeft: nil)),
+        ]
+    )
+    func tileAtDate(playback: ResumeWidgetSnapshot.Playback, secondsLater: TimeInterval, expected: ResumeWidgetSnapshot.Tile) {
+        let value = snapshot(playback: playback)
+        #expect(value.tile(at: value.updatedAt.addingTimeInterval(secondsLater)) == expected)
+    }
+
+    @Test(
+        "A playing tile changes after each minute of time left, after zero, and when it goes stale",
+        arguments: zip([1.0, 2.0], [[31.0, 91, 151, 86_401], [16.0, 46, 76, 86_401]])
+    )
+    func tileChangeDates(advanceRate: Double, expected: [TimeInterval]) {
+        let value = snapshot(playback: .init(isPlaying: true, position: 0, duration: 150, advanceRate: advanceRate))
+        let dates = value.tileChangeDates(after: value.updatedAt, limit: 60)
+        #expect(dates.map { $0.timeIntervalSince(value.updatedAt) } == expected)
+    }
+
+    private func snapshot(playback: ResumeWidgetSnapshot.Playback? = nil) -> ResumeWidgetSnapshot {
+        ResumeWidgetSnapshot(episodeID: "stable-episode-id", title: "An Episode", showTitle: "A Show", updatedAt: Date(timeIntervalSinceReferenceDate: 786_000_000), progressBucket: 4, artwork: nil, playback: playback)
     }
 }

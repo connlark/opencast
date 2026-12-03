@@ -28,26 +28,6 @@ extension TimeInterval {
         let minuteStyle = IntegerFormatStyle<Int>(locale: locale).grouping(.never)
         return "\(minutes.formatted(minuteStyle)):\(seconds.formatted(padded))"
     }
-
-    var formattedEpisodeRemaining: String {
-        guard isFinite else {
-            return "0m left"
-        }
-
-        let totalMinutes = max(Int(ceil(max(self, 0) / 60)), 1)
-        let hours = totalMinutes / 60
-        let minutes = totalMinutes % 60
-
-        if hours > 0, minutes > 0 {
-            return "\(hours)h \(minutes)m left"
-        }
-
-        if hours > 0 {
-            return "\(hours)h left"
-        }
-
-        return "\(totalMinutes)m left"
-    }
 }
 
 extension Float {

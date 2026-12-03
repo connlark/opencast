@@ -13,7 +13,11 @@ struct ResumeWidgetPublisherTests {
             return nil
         }, reload: {})
         await publisher.publish(nil)
-        let candidate = ResumeWidgetCandidate(episodeID: "episode", title: "Episode", showTitle: "Show", artworkURL: URL(string: "https://example.com/art.jpg"), artworkRevision: nil, progressBucket: 0, isPlaying: false)
+        let candidate = ResumeWidgetCandidate(
+            episodeID: "episode", title: "Episode", showTitle: "Show", artworkURL: URL(string: "https://example.com/art.jpg"),
+            artworkRevision: nil, progressBucket: 0, progressBoundaryID: 0, itemGeneration: 0, isPlaying: false, duration: nil,
+            clock: .init(position: 0, readAt: .now, advanceRate: 0)
+        )
         let pending = Task { await publisher.publish(candidate) }
         await gate.waitUntilStarted()
         await publisher.publish(nil)
