@@ -75,7 +75,7 @@ nonisolated enum EpisodeAdBoundaryRefiner {
             coveredEnd = max(coveredEnd, span.endTime)
             return total + uncovered
         }
-        if coveredDuration > max(600, transcript.audioDuration * 0.25) {
+        if coveredDuration > max(600, transcript.audioDuration * 0.40) {
             output.spans = output.spans.map { span in
                 guard var refinement = span.boundaryRefinement else { return span }
                 var fallback = span

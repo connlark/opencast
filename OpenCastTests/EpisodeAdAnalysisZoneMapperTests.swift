@@ -466,7 +466,8 @@ struct EpisodeAdAnalysisZoneMapperTests {
             appleSpeechAssets: appModel.appleSpeechAssets,
             transcriptions: appModel.transcriptions,
             adAnalyses: appModel.adAnalyses,
-            currentZoneCount: 0
+            currentZoneCount: 0,
+            podcastLanguageCode: nil
         )
     }
 

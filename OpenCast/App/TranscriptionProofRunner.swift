@@ -41,14 +41,18 @@ nonisolated struct TranscriptionProofRunner: Sendable {
     var appleSpeechRequiresInstalledAssets: Bool
     var appleSpeechAllowsAssetInstallation: Bool
 
+    static var isRequested: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.contains(Self.requestArgument)
+            || arguments.contains(Self.appleSpeechRequestArgument)
+            || ProcessInfo.processInfo.environment[Self.requestEnvironmentKey] == "1"
+    }
+
     @concurrent
     static func runIfRequested() async {
         let processInfo = ProcessInfo.processInfo
         let arguments = Set(processInfo.arguments)
         let environment = processInfo.environment
-        let isRequested = arguments.contains(Self.requestArgument)
-            || arguments.contains(Self.appleSpeechRequestArgument)
-            || environment[Self.requestEnvironmentKey] == "1"
         guard isRequested else {
             return
         }

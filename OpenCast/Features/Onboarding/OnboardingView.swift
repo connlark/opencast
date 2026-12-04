@@ -149,8 +149,7 @@ struct OnboardingView: View {
             )
         case .transcriptionModelSetup:
             OnboardingTranscriptionModelSetupPage(
-                selectedChoice: appModel.transcriptionModels.selectedChoice,
-                modelState: appModel.transcriptionModels.state,
+                modelState: appModel.transcriptionModels.state(for: .whisperTiny),
                 onInstall: installTinyWhisperModel
             )
         case .notificationSetup:
@@ -285,13 +284,7 @@ struct OnboardingView: View {
     }
 
     private func installTinyWhisperModel() {
-        if appModel.transcriptionModels.selectedChoice != .fastTinyEnglish {
-            guard appModel.setTranscriptionModelChoice(.fastTinyEnglish, modelContext: modelContext) else {
-                return
-            }
-        }
-
-        guard appModel.installTranscriptionModel() else {
+        guard appModel.installTranscriptionModel(.whisperTiny) else {
             return
         }
 

@@ -10,7 +10,10 @@ nonisolated struct PerformanceState: Codable, Equatable, Sendable {
             case .playback: ["absent", "paused", "buffering", "playing"]
             case .nowPlaying: ["hidden", "presenting", "visible", "dismissing"]
             case .transcription: ["idle", "on-device", "remote"]
-            case .compute: ["idle", "system-speech", "background-safe", "cpu", "neural-engine", "gpu"]
+            case .compute: [
+                "idle", "system-speech", "background-safe", "cpu", "neural-engine", "gpu", "parakeet-default",
+                "parakeet-cpu",
+            ]
             case .feed: ["idle", "loading", "refreshing"]
             }
         }

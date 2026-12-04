@@ -3,13 +3,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../" && pwd)"
 WORKER_DIR="$ROOT/Server/ModelGatewayWorker"
-MODEL_ID="${MODEL_ID:-openai_whisper-large-v3-v20240930_626MB}"
-VERSION="${VERSION:-20240930_626MB-v1}"
-TOKENIZER_ID="${TOKENIZER_ID:-openai_whisper-large-v3}"
+MODEL_ID="${MODEL_ID:?Set MODEL_ID to the manifest's model_id.}"
+VERSION="${VERSION:?Set VERSION to the manifest's version.}"
+MODEL_DIR="${MODEL_DIR:?Set MODEL_DIR to the local model/ folder the manifest was generated from.}"
+TOKENIZER_DIR="${TOKENIZER_DIR:?Set TOKENIZER_DIR to the local tokenizer/ folder the manifest was generated from.}"
 PREFIX="${PREFIX:-opencast/models}"
 BUCKET="${BUCKET:-public}"
-MODEL_DIR="${MODEL_DIR:-"$ROOT/Packages/OpenCastTranscription/Sources/OpenCastTranscription/Resources/Models/$MODEL_ID"}"
-TOKENIZER_DIR="${TOKENIZER_DIR:-"$ROOT/Packages/OpenCastTranscription/Sources/OpenCastTranscription/Resources/Tokenizers/$TOKENIZER_ID"}"
 MANIFEST="$WORKER_DIR/manifests/$MODEL_ID@$VERSION.json"
 CURRENT_MANIFEST="$WORKER_DIR/manifests/current.json"
 MANIFEST_SIGNATURE="$MANIFEST.sig"
@@ -97,4 +96,7 @@ put_tree "$TOKENIZER_DIR" "tokenizer"
 put_object "$MANIFEST" "$PREFIX/manifests/$MODEL_ID@$VERSION.json"
 put_object "$MANIFEST_SIGNATURE" "$PREFIX/manifests/$MODEL_ID@$VERSION.json.sig"
 put_object "$CURRENT_MANIFEST" "$PREFIX/manifests/current.json"
-put_object "$CURRENT_MANIFEST_SIGNATURE" "$PREFIX/manifests/current.json.sig"
+if ! put_object "$CURRENT_MANIFEST_SIGNATURE" "$PREFIX/manifests/current.json.sig"; then
+  echo "current.json is published and current.json.sig is not, so the pair does not verify. Put current.json.sig again now." >&2
+  exit 1
+fi

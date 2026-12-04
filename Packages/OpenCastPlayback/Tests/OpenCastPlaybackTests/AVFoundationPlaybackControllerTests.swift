@@ -1365,6 +1365,162 @@ struct AVFoundationPlaybackControllerTests {
         #expect(controller.snapshot.position == 100)
     }
 
+    @Test(
+        "A zone's start reached in playback skips to its end once, from the time the player reads",
+        arguments: zip([30.004, 29.99], ["30.004", "29.990"])
+    )
+    func zoneStartBoundarySkipsOnce(playerTime: TimeInterval, from: String) throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        var events: [String] = []
+        controller.setEventLogHandler { events.append($0) }
+        try controller.load(episode(duration: 100))
+        let zone = PlaybackSkipZone(id: 1, startTime: 30, endTime: 40)
+        controller.setSkipZones([zone])
+        controller.handleObservedPlaybackPosition(29.6, duration: 100)
+
+        controller.handleSkipZoneBoundaryReached(zone, playerTime: playerTime)
+        controller.handleObservedPlaybackPosition(39.97, duration: 100)
+
+        #expect(controller.lastAutoSkipEvent == PlaybackAutoSkipEvent(zoneID: 1, sequence: 1))
+        #expect(events.filter { $0.contains("auto-skip zone=") }.count == 1)
+        #expect(events.contains { $0.hasSuffix("auto-skip zone=1 from=\(from) to=40.000") })
+    }
+
+    @Test("A zone's start reached while a scrub is pending neither skips nor ends the scrub's protection")
+    func zoneStartBoundaryDuringScrubLeavesIt() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(episode(duration: 100))
+        let zones = [
+            PlaybackSkipZone(id: 1, startTime: 10, endTime: 20),
+            PlaybackSkipZone(id: 2, startTime: 20.5, endTime: 30)
+        ]
+        controller.setSkipZones(zones)
+        controller.handleObservedPlaybackPosition(20.4, duration: 100)
+        controller.seek(to: 19.9)
+
+        controller.handleSkipZoneBoundaryReached(zones[1], playerTime: 20.5)
+        controller.handleObservedPlaybackPosition(22.5, duration: 100)
+
+        #expect(controller.lastAutoSkipEvent == nil)
+        #expect(controller.snapshot.position == 19.9)
+    }
+
+    @Test("A zone's start reached while a scrub is in flight does not skip after a stale tick ended its protection")
+    func zoneStartBoundaryAfterStaleTickDuringScrubDoesNotSkip() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(episode(duration: 100))
+        let zones = [
+            PlaybackSkipZone(id: 1, startTime: 10, endTime: 20),
+            PlaybackSkipZone(id: 2, startTime: 20.5, endTime: 30)
+        ]
+        controller.setSkipZones(zones)
+        controller.handleObservedPlaybackPosition(20.4, duration: 100)
+        controller.seek(to: 19.9)
+        controller.handleObservedPlaybackPosition(20.4, duration: 100)
+
+        controller.handleSkipZoneBoundaryReached(zones[1], playerTime: 20.5)
+
+        #expect(controller.lastAutoSkipEvent == nil)
+    }
+
+    @Test("A zone's start reached after its skip, with the player a hair inside the zone, does not skip again")
+    func lateZoneStartBoundaryAfterSkipDoesNotSkipAgain() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(episode(duration: 100))
+        let zone = PlaybackSkipZone(id: 1, startTime: 10, endTime: 20)
+        controller.setSkipZones([zone])
+        controller.handleObservedPlaybackPosition(9.6, duration: 100)
+        controller.handleObservedPlaybackPosition(10.6, duration: 100)
+        controller.handleObservedPlaybackPosition(20, duration: 100)
+
+        controller.handleSkipZoneBoundaryReached(zone, playerTime: 19.97)
+
+        #expect(controller.lastAutoSkipEvent == PlaybackAutoSkipEvent(zoneID: 1, sequence: 1))
+    }
+
+    @Test("A zone's start handled after Auto-Skip is switched off does not finish the episode at the outro cutoff")
+    func zoneStartBoundaryAfterAutoSkipOffDoesNotFinish() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(
+            episode(duration: 100),
+            boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 10)
+        )
+        var callbackCount = 0
+        controller.setEpisodeFinishedHandler { _, _ in callbackCount += 1 }
+        let zone = PlaybackSkipZone(id: 1, startTime: 89.8, endTime: 95)
+        controller.setSkipZones([zone])
+        controller.handleObservedPlaybackPosition(89, duration: 100)
+        controller.setAutoSkipEnabled(false)
+
+        controller.handleSkipZoneBoundaryReached(zone, playerTime: 90.01)
+
+        #expect(callbackCount == 0)
+        #expect(controller.snapshot.position == 89)
+    }
+
+    @Test("A zone's start handled with the player already in a later zone leaves the first zone to the tick")
+    func zoneStartBoundaryInLaterZoneLeavesItToTheTick() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(episode(duration: 100))
+        let zones = [
+            PlaybackSkipZone(id: 1, startTime: 10.5, endTime: 11.5),
+            PlaybackSkipZone(id: 2, startTime: 12.6, endTime: 20)
+        ]
+        controller.setSkipZones(zones)
+        controller.handleObservedPlaybackPosition(10, duration: 100)
+
+        controller.handleSkipZoneBoundaryReached(zones[0], playerTime: 12.7)
+        controller.handleObservedPlaybackPosition(11, duration: 100)
+
+        #expect(controller.lastAutoSkipEvent == PlaybackAutoSkipEvent(zoneID: 1, sequence: 1))
+    }
+
+    @Test("A zone's start read a hair before the outro cutoff, with playback published past it, skips without finishing")
+    func zoneStartBoundaryReadBeforeCutoffSkipsWithoutFinishing() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(
+            episode(duration: nil),
+            boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 10)
+        )
+        var callbackCount = 0
+        controller.setEpisodeFinishedHandler { _, _ in callbackCount += 1 }
+        let zone = PlaybackSkipZone(id: 7, startTime: 90.03, endTime: 95)
+        controller.setSkipZones([zone])
+        controller.handleObservedPlaybackPosition(90.01, duration: nil)
+        controller.handleObservedDuration(100, observationGeneration: controller.observationGenerationForTesting)
+
+        controller.handleSkipZoneBoundaryReached(zone, playerTime: 89.99)
+
+        #expect(callbackCount == 0)
+        #expect(controller.lastAutoSkipEvent == PlaybackAutoSkipEvent(zoneID: 7, sequence: 1))
+        #expect(controller.snapshot.position == 95)
+    }
+
+    @Test("The same zones handed over again leave the listener in a zone they scrubbed into")
+    func sameZonesAgainLeaveAScrubbedZone() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(episode(duration: 100))
+        let zones = [
+            PlaybackSkipZone(id: 1, startTime: 10, endTime: 15),
+            PlaybackSkipZone(id: 2, startTime: 15, endTime: 20)
+        ]
+        controller.setSkipZones(zones)
+        controller.seek(to: 12)
+
+        controller.setSkipZones(zones)
+
+        #expect(controller.lastAutoSkipEvent == nil)
+        #expect(controller.snapshot.position == 12)
+    }
+
     @Test
     func resolvingUnknownDurationInstallsPreciseBoundary() throws {
         let controller = AVFoundationPlaybackController()

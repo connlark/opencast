@@ -212,6 +212,136 @@ struct OpenCastRemoteModelTests {
         #expect(stagingValues.isExcludedFromBackup == true)
     }
 
+    @Test("Deleting a model's installs removes every version and leaves other models installed")
+    func deletingModelInstallsLeavesOtherModelsInstalled() async throws {
+        let largeV3 = try RemoteModelFixture()
+        let largeV3Older = try RemoteModelFixture(version: "20240601_626MB-v0")
+        let tiny = try RemoteModelFixture(
+            modelID: OpenCastWhisperModel.tinyEnglish.rawValue,
+            version: OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion
+        )
+        let root = temporaryInstallRoot()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = OpenCastWhisperModelInstallStore(rootDirectory: root)
+        let installer = OpenCastWhisperModelInstaller(
+            configuration: largeV3.configuration,
+            installStore: store,
+            limits: OpenCastWhisperModelInstallLimits(maximumFileByteCount: 1_024, maximumTotalByteCount: 2_048),
+            transport: DictionaryRemoteModelTransport(
+                downloadBodies: largeV3.downloads.merging(largeV3Older.downloads) { $1 }.merging(tiny.downloads) { $1 }
+            ),
+            manifestVerifier: AcceptingManifestVerifier()
+        )
+        _ = try await installer.install(manifest: largeV3.manifest, modelIdentifier: largeV3.model.modelID, version: largeV3.model.version)
+        _ = try await installer.install(
+            manifest: largeV3Older.manifest,
+            modelIdentifier: largeV3Older.model.modelID,
+            version: largeV3Older.model.version
+        )
+        _ = try await installer.install(manifest: tiny.manifest, modelIdentifier: tiny.model.modelID, version: tiny.model.version)
+
+        try store.deleteInstalledModels(modelIdentifier: OpenCastWhisperModel.largeV3.rawValue)
+
+        #expect(throws: OpenCastTranscriptionError.self) {
+            _ = try store.installedSummary(modelIdentifier: largeV3.model.modelID, version: largeV3.model.version)
+        }
+        #expect(throws: OpenCastTranscriptionError.self) {
+            _ = try store.installedSummary(modelIdentifier: largeV3Older.model.modelID, version: largeV3Older.model.version)
+        }
+        let tinySummary = try store.installedSummary(modelIdentifier: tiny.model.modelID, version: tiny.model.version)
+        #expect(tinySummary.treeSHA256 == tiny.model.treeSHA256)
+    }
+
+    @Test(
+        "Deleting a model's installs refuses an identifier that is not one folder name and leaves the root",
+        arguments: ["", "..", "openai_whisper-tiny.en/20260712_49MB-v3-w8"]
+    )
+    func deletingModelInstallsRefusesAnIdentifierThatIsNotOneName(modelIdentifier: String) async throws {
+        let tiny = try RemoteModelFixture(
+            modelID: OpenCastWhisperModel.tinyEnglish.rawValue,
+            version: OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion
+        )
+        let root = temporaryInstallRoot()
+        defer {
+            try? FileManager.default.removeItem(at: root.deletingLastPathComponent())
+        }
+        let store = OpenCastWhisperModelInstallStore(rootDirectory: root)
+        let installer = OpenCastWhisperModelInstaller(
+            configuration: tiny.configuration,
+            installStore: store,
+            limits: OpenCastWhisperModelInstallLimits(maximumFileByteCount: 1_024, maximumTotalByteCount: 2_048),
+            transport: DictionaryRemoteModelTransport(downloadBodies: tiny.downloads),
+            manifestVerifier: AcceptingManifestVerifier()
+        )
+        _ = try await installer.install(manifest: tiny.manifest, modelIdentifier: tiny.model.modelID, version: tiny.model.version)
+
+        #expect(throws: OpenCastTranscriptionError.unsupportedModelIdentifier(modelIdentifier)) {
+            try store.deleteInstalledModels(modelIdentifier: modelIdentifier)
+        }
+        let tinySummary = try store.installedSummary(modelIdentifier: tiny.model.modelID, version: tiny.model.version)
+        #expect(tinySummary.treeSHA256 == tiny.model.treeSHA256)
+    }
+
+    @Test(
+        "Deleting one version of a model refuses an empty identifier or version and leaves the install",
+        arguments: [("", "20260712_49MB-v3-w8"), ("openai_whisper-tiny.en", "")]
+    )
+    func deletingOneVersionRefusesAnEmptyIdentifierOrVersion(modelIdentifier: String, version: String) async throws {
+        let tiny = try RemoteModelFixture(
+            modelID: OpenCastWhisperModel.tinyEnglish.rawValue,
+            version: OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion
+        )
+        let root = temporaryInstallRoot()
+        defer {
+            try? FileManager.default.removeItem(at: root.deletingLastPathComponent())
+        }
+        let store = OpenCastWhisperModelInstallStore(rootDirectory: root)
+        let installer = OpenCastWhisperModelInstaller(
+            configuration: tiny.configuration,
+            installStore: store,
+            limits: OpenCastWhisperModelInstallLimits(maximumFileByteCount: 1_024, maximumTotalByteCount: 2_048),
+            transport: DictionaryRemoteModelTransport(downloadBodies: tiny.downloads),
+            manifestVerifier: AcceptingManifestVerifier()
+        )
+        _ = try await installer.install(manifest: tiny.manifest, modelIdentifier: tiny.model.modelID, version: tiny.model.version)
+
+        #expect(throws: OpenCastTranscriptionError.self) {
+            try store.deleteInstalledModel(modelIdentifier: modelIdentifier, version: version)
+        }
+        let tinySummary = try store.installedSummary(modelIdentifier: tiny.model.modelID, version: tiny.model.version)
+        #expect(tinySummary.treeSHA256 == tiny.model.treeSHA256)
+    }
+
+    @Test("Deleting every model removes the models root with its staging folder")
+    func deletingEveryModelRemovesTheModelsRoot() async throws {
+        let largeV3 = try RemoteModelFixture()
+        let tiny = try RemoteModelFixture(
+            modelID: OpenCastWhisperModel.tinyEnglish.rawValue,
+            version: OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion
+        )
+        let root = temporaryInstallRoot()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = OpenCastWhisperModelInstallStore(rootDirectory: root)
+        let installer = OpenCastWhisperModelInstaller(
+            configuration: largeV3.configuration,
+            installStore: store,
+            limits: OpenCastWhisperModelInstallLimits(maximumFileByteCount: 1_024, maximumTotalByteCount: 2_048),
+            transport: DictionaryRemoteModelTransport(downloadBodies: largeV3.downloads.merging(tiny.downloads) { $1 }),
+            manifestVerifier: AcceptingManifestVerifier()
+        )
+        _ = try await installer.install(manifest: largeV3.manifest, modelIdentifier: largeV3.model.modelID, version: largeV3.model.version)
+        _ = try await installer.install(manifest: tiny.manifest, modelIdentifier: tiny.model.modelID, version: tiny.model.version)
+        _ = try store.makeStagingDirectory()
+
+        try store.deleteAllInstalledModels()
+
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
     @Test("Installer rejects corrupt fixture bytes")
     func installerRejectsCorruptFixtureBytes() async throws {
         let fixture = try RemoteModelFixture()

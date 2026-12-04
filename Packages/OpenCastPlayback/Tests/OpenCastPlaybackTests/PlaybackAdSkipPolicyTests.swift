@@ -168,6 +168,48 @@ struct PlaybackAdSkipPolicyTests {
         #expect(chainedCommand == .skip(to: 30, zoneID: 2))
     }
 
+    @Test("A skip's landing a hair short of its zone's end is not skipped again until playback leaves the zone")
+    func shortAutoSkipLandingDoesNotSkipAgain() {
+        var policy = PlaybackAdSkipPolicy(zones: [zone(id: 1, start: 10, end: 20)])
+
+        let entryCommand = policy.evaluate(
+            previousPosition: 9.5,
+            position: 10.2,
+            duration: 60,
+            cause: .acceptedTick
+        )
+        let landingCommand = policy.evaluate(
+            previousPosition: nil,
+            position: 20,
+            duration: 60,
+            cause: .seekLanding(.autoSkip)
+        )
+        let shortLandingCommand = policy.evaluate(
+            previousPosition: 20,
+            position: 19.97,
+            duration: 60,
+            cause: .acceptedTick
+        )
+        let exitCommand = policy.evaluate(
+            previousPosition: 19.97,
+            position: 20.5,
+            duration: 60,
+            cause: .acceptedTick
+        )
+        let rewindCommand = policy.evaluate(
+            previousPosition: nil,
+            position: 15,
+            duration: 60,
+            cause: .seekLanding(.skipButton)
+        )
+
+        #expect(entryCommand == .skip(to: 20, zoneID: 1))
+        #expect(landingCommand == nil)
+        #expect(shortLandingCommand == nil)
+        #expect(exitCommand == nil)
+        #expect(rewindCommand == .skip(to: 20, zoneID: 1))
+    }
+
     @Test
     func zoneAtZeroSkipsAtPlayStart() {
         var policy = PlaybackAdSkipPolicy(zones: [zone(id: 1, start: 0, end: 7)])
@@ -247,6 +289,40 @@ struct PlaybackAdSkipPolicyTests {
             position: 10,
             duration: 60,
             cause: .acceptedTick
+        )
+
+        #expect(command == .skip(to: 20, zoneID: 1))
+    }
+
+    @Test("A scrubbed zone's disarm ends when playback is seen outside it with Auto-Skip off")
+    func disarmEndsOutsideItsZoneWithAutoSkipOff() {
+        var policy = PlaybackAdSkipPolicy(zones: [zone(id: 1, start: 10, end: 20)])
+        _ = policy.evaluate(
+            previousPosition: nil,
+            position: 12,
+            duration: 60,
+            cause: .seekLanding(.scrub)
+        )
+        policy.setEnabled(false)
+        _ = policy.evaluate(
+            previousPosition: 19.8,
+            position: 20.5,
+            duration: 60,
+            cause: .acceptedTick
+        )
+        _ = policy.evaluate(
+            previousPosition: nil,
+            position: 15,
+            duration: 60,
+            cause: .seekLanding(.skipButton)
+        )
+
+        policy.setEnabled(true)
+        let command = policy.evaluate(
+            previousPosition: nil,
+            position: 15,
+            duration: 60,
+            cause: .seekLanding(.restore)
         )
 
         #expect(command == .skip(to: 20, zoneID: 1))

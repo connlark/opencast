@@ -85,7 +85,7 @@ public struct OpenCastWhisperModelInstallStore: Sendable, Equatable {
 
     func makeStagingDirectory() throws -> URL {
         try Self.excludeFromBackup(at: rootDirectory)
-        let stagingRoot = rootDirectory.appending(path: ".staging")
+        let stagingRoot = stagingRootDirectory
         try FileManager.default.createDirectory(
             at: stagingRoot,
             withIntermediateDirectories: true
@@ -128,10 +128,39 @@ public struct OpenCastWhisperModelInstallStore: Sendable, Equatable {
     }
 
     public func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        guard [modelIdentifier, version].allSatisfy(OpenCastRemoteModelFilePath.isSafePathComponent) else {
+            throw OpenCastTranscriptionError.unsupportedModelIdentifier("\(modelIdentifier) \(version)")
+        }
         let installDirectory = installDirectory(modelIdentifier: modelIdentifier, version: version)
         if FileManager.default.fileExists(atPath: installDirectory.path) {
             try FileManager.default.removeItem(at: installDirectory)
         }
+    }
+
+    public func deleteInstalledModels(modelIdentifier: String) throws {
+        guard OpenCastRemoteModelFilePath.isSafePathComponent(modelIdentifier) else {
+            throw OpenCastTranscriptionError.unsupportedModelIdentifier(modelIdentifier)
+        }
+        let modelDirectory = rootDirectory.appending(path: modelIdentifier)
+        if FileManager.default.fileExists(atPath: modelDirectory.path) {
+            try FileManager.default.removeItem(at: modelDirectory)
+        }
+    }
+
+    public func deleteAllInstalledModels() throws {
+        if FileManager.default.fileExists(atPath: rootDirectory.path) {
+            try FileManager.default.removeItem(at: rootDirectory)
+        }
+    }
+
+    public func deleteStagingDirectory() throws {
+        if FileManager.default.fileExists(atPath: stagingRootDirectory.path) {
+            try FileManager.default.removeItem(at: stagingRootDirectory)
+        }
+    }
+
+    private var stagingRootDirectory: URL {
+        rootDirectory.appending(path: ".staging")
     }
 
     private func validReceipt(

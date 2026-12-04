@@ -105,7 +105,31 @@ struct OpenCastEpisodeTranscriber: EpisodeTranscribing {
             AdFreePassBackgroundRunLog.record("compute selected profile=appleSpeech strictInstalledAssets=true")
             let stream = service.transcribe(longFormRequest(from: request))
             return PreparedTranscriptionStream(stream: stream, serviceToken: serviceToken)
+        case .parakeet:
+            let service = try makeParakeetService(for: request)
+            let serviceToken = track(service)
+            let stream = service.transcribe(longFormRequest(from: request))
+            return PreparedTranscriptionStream(stream: stream, serviceToken: serviceToken)
         }
+    }
+
+    private func makeParakeetService(
+        for request: EpisodeTranscriptionRunRequest
+    ) throws -> ParakeetTranscriptionService {
+        guard let model = OpenCastParakeetModel(modelIdentifier: request.modelIdentifier) else {
+            throw OpenCastTranscriptionError.unsupportedModelIdentifier(request.modelIdentifier)
+        }
+
+        let computeProfile = Self.computeProfileForNewService(requestedProfile: request.computeProfile)
+        AdFreePassBackgroundRunLog.record("compute selected engine=parakeet profile=\(computeProfile.logDescription)")
+        return ParakeetTranscriptionService(
+            model: model,
+            modelLocator: DownloadedWhisperModelLocator(
+                modelIdentifier: request.modelIdentifier,
+                version: request.modelVersion
+            ),
+            computeProfile: computeProfile
+        )
     }
 
     private func makeWhisperService(
@@ -246,6 +270,12 @@ struct OpenCastEpisodeTranscriber: EpisodeTranscribing {
     }
 
     private func track(_ service: AppleSpeechTranscriptionService) -> UUID? {
+        currentServiceTracker.setCurrentUnload {
+            await service.unload()
+        }
+    }
+
+    private func track(_ service: ParakeetTranscriptionService) -> UUID? {
         currentServiceTracker.setCurrentUnload {
             await service.unload()
         }

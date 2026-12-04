@@ -13,14 +13,12 @@ struct OpenCastTranscriptionExport {
             OpenCastWhisperModelInstallStore(rootDirectory: URL(fileURLWithPath: $0))
         } ?? OpenCastWhisperModelInstallStore()
         let modelSummary = try modelStore.installedSummary(
-            modelIdentifier: options.model.rawValue,
-            version: options.model.defaultRemoteVersion
-        )
-        let service = OpenCastTranscriptionService(
-            modelLocator: DownloadedWhisperModelLocator(model: options.model, installStore: modelStore)
+            modelIdentifier: options.model.identifier,
+            version: options.model.version
         )
         let request = OpenCastLongFormTranscriptionRequest(
             audioFileURL: audioURL,
+            resumeStart: options.resumeStart,
             sourceAudioURL: audioURL.absoluteString,
             sourceFileByteCount: sourceFileByteCount,
             sourceFileSHA256: sourceFileSHA256,
@@ -28,11 +26,33 @@ struct OpenCastTranscriptionExport {
             modelVersion: modelSummary.version,
             modelTreeSHA256: modelSummary.treeSHA256
         )
+        let events: AsyncThrowingStream<OpenCastLongFormTranscriptionEvent, Error>
+        let unload: @Sendable () async -> Void
+        switch options.model {
+        case .whisper(let model):
+            let service = OpenCastTranscriptionService(
+                modelLocator: DownloadedWhisperModelLocator(model: model, installStore: modelStore)
+            )
+            events = await service.transcribe(request)
+            unload = { await service.unload() }
+        case .parakeet(let model):
+            let service = ParakeetTranscriptionService(
+                model: model,
+                modelLocator: DownloadedWhisperModelLocator(
+                    modelIdentifier: model.modelIdentifier,
+                    version: model.version,
+                    installStore: modelStore
+                ),
+                computeProfile: .backgroundSafe
+            )
+            events = service.transcribe(request)
+            unload = { await service.unload() }
+        }
 
         var checkpoints: [ExportCheckpoint] = []
         var finishedResult: OpenCastTranscriptionResult?
         let startedAt = Date.now
-        for try await event in await service.transcribe(request) {
+        for try await event in events {
             switch event {
             case .progress(let progress):
                 print("progress completed=\(progress.completedDuration) checkpoints=\(progress.checkpointCount)")
@@ -48,7 +68,7 @@ struct OpenCastTranscriptionExport {
                 finishedResult = result
             }
         }
-        await service.unload()
+        await unload()
 
         guard let result = finishedResult else {
             throw ExportError.missingResult
@@ -100,7 +120,8 @@ struct ExportOptions {
     var audioPath: String
     var outputPath: String
     var modelRootPath: String?
-    var model: OpenCastWhisperModel
+    var model: ExportModel
+    var resumeStart: TimeInterval?
     var episodeID: String
     var podcastID: String
     var episodeTitle: String?
@@ -130,21 +151,55 @@ struct ExportOptions {
         self.outputPath = outputPath
         modelRootPath = values["model-root"]
         model = try Self.model(from: values["model"])
+        resumeStart = try values["resume-start"].map { value in
+            guard let seconds = TimeInterval(value) else {
+                throw ExportError.invalidArguments
+            }
+            return seconds
+        }
         self.episodeID = episodeID
         self.podcastID = podcastID
         episodeTitle = values["episode-title"]
         podcastTitle = values["podcast-title"]
     }
 
-    private static func model(from value: String?) throws -> OpenCastWhisperModel {
+    private static func model(from value: String?) throws -> ExportModel {
         guard let value else {
-            return .largeV3
+            return .whisper(.largeV3)
         }
-
+        if value == "parakeet" {
+            return .parakeet(.v2)
+        }
+        if let model = OpenCastParakeetModel(modelIdentifier: value) {
+            return .parakeet(model)
+        }
         guard let model = OpenCastWhisperModel(commandLineValue: value) else {
             throw ExportError.invalidArguments
         }
-        return model
+        return .whisper(model)
+    }
+}
+
+enum ExportModel {
+    case whisper(OpenCastWhisperModel)
+    case parakeet(OpenCastParakeetModel)
+
+    var identifier: String {
+        switch self {
+        case .whisper(let model):
+            model.rawValue
+        case .parakeet(let model):
+            model.modelIdentifier
+        }
+    }
+
+    var version: String {
+        switch self {
+        case .whisper(let model):
+            model.defaultRemoteVersion
+        case .parakeet(let model):
+            model.version
+        }
     }
 }
 
@@ -155,7 +210,7 @@ enum ExportError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidArguments:
-            "Usage: OpenCastTranscriptionExport --audio PATH --output PATH --episode-id ID --podcast-id ID [--model tiny|large-v3] [--model-root PATH] [--episode-title TITLE] [--podcast-title TITLE]"
+            "Usage: OpenCastTranscriptionExport --audio PATH --output PATH --episode-id ID --podcast-id ID [--model tiny|large-v3|parakeet] [--model-root PATH] [--resume-start SECONDS] [--episode-title TITLE] [--podcast-title TITLE]"
         case .missingResult:
             "Transcription finished without a final result."
         }

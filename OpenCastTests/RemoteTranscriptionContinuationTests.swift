@@ -333,7 +333,7 @@ struct RemoteTranscriptionContinuationTests {
                 }
             }
         case .generate:
-            rig.appModel.armTranscriptGenerationBackgroundSessionIfNeeded(episodeTitle: "Generating")
+            rig.appModel.armTranscriptGenerationBackgroundSessionIfNeeded(for: device.episode("ep-card-remote"))
         }
     }
 

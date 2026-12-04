@@ -37,9 +37,9 @@ struct EpisodeTranscriptGenerationProgressMapper: Equatable {
         switch phase {
         case .downloading:
             min(140, 20 + creepUnits(stageElapsed: stageElapsed))
-        case .preparingWhisper:
+        case .preparingTranscript:
             min(250, 150 + Int64((clamped(installFraction) * 100).rounded(.down)))
-        case .transcribingWhisper, .transcribingAppleSpeech:
+        case .transcribingWhisper, .transcribingAppleSpeech, .transcribingParakeet:
             // Creep through checkpoint droughts so throttled background
             // transcription never trips the stalled-progress expiration.
             min(

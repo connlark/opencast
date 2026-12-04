@@ -8,6 +8,8 @@ struct RemoteModelFixture {
     var downloads: [URL: Data]
 
     init(
+        modelID: String = OpenCastWhisperModel.largeV3.rawValue,
+        version: String = OpenCastWhisperModel.largeV3.defaultRemoteVersion,
         modelBytes: Data = Data("model config".utf8),
         tokenizerBytes: Data = Data("tokenizer config".utf8),
         configureModel: (inout RemoteWhisperModel) -> Void = { _ in }
@@ -15,8 +17,6 @@ struct RemoteModelFixture {
         configuration = OpenCastRemoteModelGatewayConfiguration(
             baseURL: URL(string: "https://models.example.test")!
         )
-        let modelID = OpenCastWhisperModel.largeV3.rawValue
-        let version = OpenCastWhisperModel.largeV3.defaultRemoteVersion
         let files = [
             RemoteWhisperModelFile(
                 path: "model/config.json",

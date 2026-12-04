@@ -33,11 +33,15 @@ struct SettingsHubTranscriptsSection: View {
     }
 
     private var transcriptionValue: String {
+        if appModel.transcriptionModels.selectedChoice == .accurateParakeet,
+           appModel.transcriptionModels.isKnownInstalled(.parakeet) {
+            return TranscriptionModelChoice.accurateParakeet.title
+        }
         if appModel.transcriptionEngineSettings.prefersAppleSpeech,
            appModel.appleSpeechAssets.isTranscriberAvailable {
             return "Apple"
         }
-        return "Whisper \(appModel.transcriptionModels.selectedChoice.title)"
+        return TranscriptionModelChoice.fastTinyEnglish.title
     }
 
     private var adSkippingValue: String {

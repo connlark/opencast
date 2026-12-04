@@ -1,10 +1,9 @@
 import Foundation
-import OpenCastTranscription
 
 enum TranscriptionModelChoice: String, CaseIterable, Hashable, Identifiable, Sendable {
     // Raw values are persisted in LocalPreferenceRecord; do not rename.
     case fastTinyEnglish = "fastTinyEnglish"
-    case accurateLargeV3 = "accurateLargeV3"
+    case accurateParakeet = "accurateParakeet"
 
     static let defaultChoice: TranscriptionModelChoice = .fastTinyEnglish
 
@@ -16,7 +15,7 @@ enum TranscriptionModelChoice: String, CaseIterable, Hashable, Identifiable, Sen
         switch self {
         case .fastTinyEnglish:
             "Fast"
-        case .accurateLargeV3:
+        case .accurateParakeet:
             "Accurate"
         }
     }
@@ -25,21 +24,17 @@ enum TranscriptionModelChoice: String, CaseIterable, Hashable, Identifiable, Sen
         switch self {
         case .fastTinyEnglish:
             "Downloaded tiny English model; fastest, lower accuracy."
-        case .accurateLargeV3:
-            "Downloaded large-v3 model; slower, higher accuracy."
+        case .accurateParakeet:
+            "Downloaded Parakeet model; more accurate, for shows in English."
         }
     }
 
-    var model: OpenCastWhisperModel {
+    var model: DownloadableTranscriptionModel {
         switch self {
         case .fastTinyEnglish:
-            .tinyEnglish
-        case .accurateLargeV3:
-            .largeV3
+            .whisperTiny
+        case .accurateParakeet:
+            .parakeet
         }
-    }
-
-    var defaultVersion: String {
-        model.defaultRemoteVersion
     }
 }

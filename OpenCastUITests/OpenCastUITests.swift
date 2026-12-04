@@ -4532,6 +4532,15 @@ final class OpenCastUITests: XCTestCase {
         let installedStatus = elementContaining(label: "Installed", in: app)
         scrollUntilExists(installedStatus, in: app)
         assertExists(installedStatus, named: "installed speech model status")
+        app.buttons["Accurate"].tap()
+        let accurateInstallDialog = app.sheets["Install accurate speech model?"]
+        assertExists(accurateInstallDialog, named: "Accurate's install dialog on picking Accurate")
+        app.otherElements["PopoverDismissRegion"].tap()
+        XCTAssertTrue(accurateInstallDialog.waitForNonExistence(timeout: 5), "Accurate's install dialog should close")
+        assertExists(
+            app.staticTexts["Downloaded tiny English model; fastest, lower accuracy."],
+            named: "Fast kept after dismissing Accurate's install dialog"
+        )
 
         openInbox(in: app)
         let inboxEpisode = seededEpisodeRow(in: app)

@@ -71,12 +71,6 @@ final class ExtendedQADeviceProbeUITests: XCTestCase {
         assertMidFileMovement(samples, minimumDistinctMidValues: 2, label: "fast-install")
     }
 
-    /// Accurate (large-v3, ~630 MB) fresh install with a mid-download cancel
-    /// and a restart to completion. The 402 MB AudioEncoder file dominates the
-    /// byte range, so a rich strictly-increasing sample set proves mid-file
-    /// progress; the cancel must settle back to Not Installed (delete-on-
-    /// failure contract) and the restart must complete. Restores the picker to
-    /// Fast afterwards so later transcription legs keep using tiny.
     @MainActor
     func testAccurateModelInstallMidFileProgressCancelRestart() throws {
         let app = launchApp()
@@ -84,9 +78,6 @@ final class ExtendedQADeviceProbeUITests: XCTestCase {
 
         app.buttons["Accurate"].tap()
         usleep(500_000)
-
-        XCTAssertTrue(scrollToButton("Install Accurate Model", in: app), "Install Accurate Model button must exist")
-        app.buttons["Install Accurate Model"].tap()
         confirmDialogButton("Install Accurate Model", in: app)
 
         let cancelSamples = sampleInstallProgress(
@@ -129,7 +120,9 @@ final class ExtendedQADeviceProbeUITests: XCTestCase {
 
         app.buttons["Accurate"].tap()
         usleep(500_000)
-        if scrollToButton("Delete Accurate Model", in: app) {
+        if app.sheets["Install accurate speech model?"].exists {
+            app.otherElements["PopoverDismissRegion"].tap()
+        } else if scrollToButton("Delete Accurate Model", in: app) {
             app.buttons["Delete Accurate Model"].tap()
             confirmDialogButton("Delete Accurate Model", in: app)
             XCTAssertTrue(
@@ -316,8 +309,6 @@ final class ExtendedQADeviceProbeUITests: XCTestCase {
         return app
     }
 
-    /// Settings › Transcription owns both the engine toggle and the
-    /// Fast/Accurate Whisper picker.
     @MainActor
     private func openTranscriptionSettings(in app: XCUIApplication) {
         openSettingsScreen("Transcription", in: app)
@@ -325,11 +316,11 @@ final class ExtendedQADeviceProbeUITests: XCTestCase {
         XCTAssertTrue(
             scrollToButton("Install Fast Model", in: app) || scrollToButton("Delete Fast Model", in: app)
                 || scrollToButton("Cancel Install", in: app),
-            "Whisper model management must be reachable on the Transcription screen"
+            "Speech model management must be reachable on the Transcription screen"
         )
         XCTAssertTrue(
             app.buttons["Accurate"].waitForExistence(timeout: 10),
-            "Whisper Model picker must exist on the Transcription screen"
+            "Speech Model picker must exist on the Transcription screen"
         )
     }
 

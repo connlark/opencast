@@ -30,9 +30,9 @@ final class EpisodeTranscriptionStore {
     var diagnosticComputeClass: String {
         guard activeEpisodeID != nil else { return "idle" }
         guard activeEngine != .appleSpeech else { return "system-speech" }
-        return diagnosticWhisperComputeClass
+        return diagnosticRunComputeClass
     }
-    private(set) var diagnosticWhisperComputeClass = "background-safe"
+    private(set) var diagnosticRunComputeClass = "background-safe"
     private var lastErrorEpisodeID: String?
     /// Cumulative for this process; diagnostics only.
     private(set) var duplicateRepairCount = 0
@@ -45,6 +45,7 @@ final class EpisodeTranscriptionStore {
     @ObservationIgnored private(set) var activeRunID: UUID?
     @ObservationIgnored private var activeSourceFileURL: URL?
     @ObservationIgnored private var activeEngine: EpisodeTranscriptionEngine?
+    private var activeComputeProfile = OpenCastTranscriptionComputeProfile.backgroundSafe
     @ObservationIgnored private var activeCancellationPreservesPartial = false
     @ObservationIgnored private var activeInterruptionHoldsForAutoResume = false
     @ObservationIgnored private var activePriorCompletedTranscriptPolicy = PriorCompletedTranscriptPolicy.discard
@@ -72,18 +73,25 @@ final class EpisodeTranscriptionStore {
     @ObservationIgnored var setIdleTimerDisabled: (Bool) -> Void = {
         UIApplication.shared.isIdleTimerDisabled = $0
     }
+    @ObservationIgnored var isInFrontOrUnderCard: @MainActor () -> Bool = { true }
+    @ObservationIgnored var parakeetPreparer: ParakeetModelPreparer?
+    @ObservationIgnored private let mayRunCheckInterval: Duration
+    @ObservationIgnored private var mayRunClock: Task<Void, Never>?
+    @ObservationIgnored private(set) var refusedStartEpisodeID: String?
     @ObservationIgnored private(set) var lastEnvironmentalComputeFallbackEpisodeID: String?
 
     init(
         transcriber: any EpisodeTranscribing = OpenCastEpisodeTranscriber(),
         fileStore: EpisodeTranscriptFileStore = EpisodeTranscriptFileStore(),
         workCoordinator: EpisodeTranscriptionWorkCoordinator = EpisodeTranscriptionWorkCoordinator(),
-        failureEnvironment: @escaping @MainActor () -> EpisodeTranscriptionFailureEnvironment = EpisodeTranscriptionFailureEnvironment.current
+        failureEnvironment: @escaping @MainActor () -> EpisodeTranscriptionFailureEnvironment = EpisodeTranscriptionFailureEnvironment.current,
+        mayRunCheckInterval: Duration = .seconds(5)
     ) {
         self.transcriber = transcriber
         self.fileStore = fileStore
         self.workCoordinator = workCoordinator
         self.failureEnvironment = failureEnvironment
+        self.mayRunCheckInterval = mayRunCheckInterval
     }
 
     var hasActiveJob: Bool {
@@ -154,11 +162,14 @@ final class EpisodeTranscriptionStore {
         return activeEngine
     }
 
-    func hasResumableWhisperCheckpoint(for episodeID: String) -> Bool {
-        guard let record = record(for: episodeID), record.state == .interrupted else {
-            return false
+    func resumableCheckpointEngine(for episodeID: String) -> EpisodeTranscriptionEngine? {
+        guard let record = record(for: episodeID),
+              record.state == .interrupted,
+              hasResumeMetadata(record)
+        else {
+            return nil
         }
-        return hasWhisperResumeMetadata(record)
+        return Self.checkpointingEngine(forModelIdentifier: record.modelIdentifier)
     }
 
     var changeSequence: Int {
@@ -167,6 +178,11 @@ final class EpisodeTranscriptionStore {
 
     func waitForChange(after sequence: Int) async throws {
         try await stateChanges.wait(after: sequence)
+    }
+
+    /// `runningProgress` reads the preparer, so a waiter on this store's changes must hear of it.
+    func noteParakeetModelPrepared() {
+        stateChanges.notify()
     }
 
     func waitForActiveJobToStop(episodeID: String) async throws {
@@ -299,6 +315,24 @@ final class EpisodeTranscriptionStore {
         record(for: episodeID)?.transcriptRelativePath.map(fileStore.fileURL(relativePath:))
     }
 
+    func runningProgress(for episodeID: String) -> EpisodeTranscriptionProgress? {
+        if let progress = progressByEpisodeID[episodeID] {
+            return progress
+        }
+        guard activeEpisodeID == episodeID, activeTask != nil else {
+            return nil
+        }
+        let record = record(for: episodeID)
+        return EpisodeTranscriptionProgress(
+            audioDuration: record?.audioDuration ?? 0,
+            completedDuration: record?.completedDuration ?? 0,
+            checkpointCount: record?.checkpointCount ?? 0,
+            isPreparingModel: activeEngine == .parakeet
+                && activeComputeProfile != .cpuOnly
+                && parakeetPreparer?.isPrepared == false
+        )
+    }
+
     func jobState(
         for episodeID: String,
         downloadRecord: EpisodeDownloadRecord?,
@@ -307,17 +341,11 @@ final class EpisodeTranscriptionStore {
         requiresInstalledWhisperModel: Bool = true,
         sourceMatch: EpisodeTranscriptionSourceMatch = .any
     ) -> EpisodeTranscriptionJobState {
-        if let progress = progressByEpisodeID[episodeID] {
+        if let progress = runningProgress(for: episodeID) {
             return .running(progress)
         }
 
-        let isActiveEpisode = activeEpisodeID == episodeID && activeTask != nil
-        let record = record(for: episodeID)
-        if isActiveEpisode {
-            return .running(progress(from: record))
-        }
-
-        if let record, recordMatches(record, identity: modelIdentity) {
+        if let record = record(for: episodeID), recordMatches(record, identity: modelIdentity) {
             switch record.state {
             case .completed:
                 // A transcript of other bytes falls through to the download
@@ -391,6 +419,7 @@ final class EpisodeTranscriptionStore {
         localReservation: EpisodeTranscriptionWorkCoordinator.LocalReservation? = nil,
         modelContext: ModelContext
     ) -> Bool {
+        refusedStartEpisodeID = nil
         if let conflict = workCoordinator.localStartConflict(
             episodeID: episode.episodeID,
             reservation: localReservation
@@ -401,6 +430,13 @@ final class EpisodeTranscriptionStore {
         if let activeTask,
            !(activeEpisodeID == episode.episodeID && activeTask.isCancelled) {
             recordFailure(EpisodeTranscriptionError.anotherJobActive, episodeID: episode.episodeID)
+            return false
+        }
+        guard mayRun(engine) else {
+            refusedStartEpisodeID = episode.episodeID
+            AdFreePassBackgroundRunLog.record(
+                "transcription start refused engine=\(engine.rawValue) episodeID=\(episode.episodeID) reason=backgroundWithoutCard"
+            )
             return false
         }
 
@@ -428,6 +464,7 @@ final class EpisodeTranscriptionStore {
         activeRunID = runID
         activeSourceFileURL = localFileURL
         activeEngine = engine
+        activeComputeProfile = initialComputeProfile
         activeCancellationPreservesPartial = false
         activeInterruptionHoldsForAutoResume = false
         activePriorCompletedTranscriptPolicy = priorCompletedTranscript
@@ -435,6 +472,10 @@ final class EpisodeTranscriptionStore {
         priorCompletedTranscriptSnapshot = nil
         if engine == .appleSpeech {
             setIdleTimerDisabled(true)
+        }
+        parakeetPreparer?.dismissToast()
+        if engine == .parakeet {
+            parakeetPreparer?.readMarkerIfNeeded()
         }
         activeTask = Task(priority: priority) {
             await runTranscription(
@@ -451,8 +492,38 @@ final class EpisodeTranscriptionStore {
                 modelContext: modelContext
             )
         }
+        mayRunClock?.cancel()
+        mayRunClock = engine == .parakeet
+            ? startMayRunClock(runID: runID, episodeID: episode.episodeID, modelContext: modelContext)
+            : nil
         stateChanges.notify()
         return true
+    }
+
+    /// A Parakeet run's setup (the hash, the model's load, the audio spill) sends no event to ask at.
+    private func startMayRunClock(runID: UUID, episodeID: String, modelContext: ModelContext) -> Task<Void, Never> {
+        Task { [weak self, interval = self.mayRunCheckInterval] in
+            while true {
+                do {
+                    try await Task.sleep(for: interval)
+                } catch {
+                    return
+                }
+                guard let self,
+                      isActiveRun(episodeID: episodeID, runID: runID),
+                      activeTask?.isCancelled == false
+                else {
+                    return
+                }
+                if !mayRun(.parakeet) {
+                    AdFreePassBackgroundRunLog.record(
+                        "transcription interrupted engine=parakeet episodeID=\(episodeID) reason=backgroundWithoutCard check=clock"
+                    )
+                    interruptActiveJob(modelContext: modelContext)
+                    return
+                }
+            }
+        }
     }
 
     func cancelTranscription(episodeID: String, modelContext: ModelContext) {
@@ -558,7 +629,7 @@ final class EpisodeTranscriptionStore {
 
     /// Restores without awaiting the run, which then writes nothing more, so neither its stop
     /// handlers nor a failure in flight can touch the restored record. The partial is kept only
-    /// with `keepsInterruptedPartial`, for an interrupted Whisper replacement.
+    /// with `keepsInterruptedPartial`, for an interrupted replacement that resumes at a checkpoint.
     private func restorePriorCompletedTranscriptEndingActiveRun(
         episodeID: String?,
         keepsInterruptedPartial: Bool,
@@ -572,7 +643,7 @@ final class EpisodeTranscriptionStore {
         let keepsPartial = keepsInterruptedPartial
             && activeCancellationPreservesPartial
             && activePriorCompletedTranscriptPolicy == .preserveKeepingInterruptedPartial
-            && activeEngine == .whisper
+            && activeEngine?.resumesAtCheckpoint == true
         priorCompletedTranscriptSnapshot = nil
         activeRunEndedByRestore = true
         activeCancellationPreservesPartial = false
@@ -724,13 +795,15 @@ final class EpisodeTranscriptionStore {
 
         var workingRelativePath: String?
         var computeProfile = initialComputeProfile
-        defer { diagnosticWhisperComputeClass = "background-safe" }
+        defer { diagnosticRunComputeClass = "background-safe" }
         while true {
-            diagnosticWhisperComputeClass = switch computeProfile {
-            case .backgroundSafe: "background-safe"
-            case .cpuOnly: "cpu"
-            case .cpuAndNeuralEngine: "neural-engine"
-            case .whisperKitDefault: "gpu"
+            diagnosticRunComputeClass = switch (engine, computeProfile) {
+            case (.parakeet, .cpuOnly): "parakeet-cpu"
+            case (.parakeet, _): "parakeet-default"
+            case (_, .backgroundSafe): "background-safe"
+            case (_, .cpuOnly): "cpu"
+            case (_, .cpuAndNeuralEngine): "neural-engine"
+            case (_, .whisperKitDefault): "gpu"
             }
             do {
                 try await runTranscriptionAttempt(
@@ -797,6 +870,8 @@ final class EpisodeTranscriptionStore {
                 ) {
                 case .retry(let nextProfile):
                     computeProfile = nextProfile
+                    activeComputeProfile = nextProfile
+                    stateChanges.notify()
                     continue
                 case .finish:
                     return
@@ -846,7 +921,7 @@ final class EpisodeTranscriptionStore {
             modelTreeSHA256: modelIdentity.treeSHA256
         )
         let relativePath = fileStore.relativePath(episodeID: episode.episodeID, fingerprint: fingerprint)
-        var resumeState = await resumableWhisperState(
+        var resumeState = await resumableCheckpointState(
             from: existingRecord,
             identity: identity,
             modelIdentity: modelIdentity,
@@ -858,7 +933,7 @@ final class EpisodeTranscriptionStore {
            relativePath != existingRecord?.transcriptRelativePath {
             resumeState = await resumableInterruptedReplacementState(
                 at: relativePath,
-                expecting: WhisperResumeExpectation(
+                expecting: CheckpointResumeExpectation(
                     episodeID: episode.episodeID,
                     podcastID: episode.podcastID,
                     sourceAudioURL: downloadRecord.sourceAudioURL,
@@ -927,6 +1002,17 @@ final class EpisodeTranscriptionStore {
                 }
                 switch event {
                 case .progress(let progress):
+                    // A run's first progress follows its load. On the CPU alone it warms nothing a run in front uses.
+                    if engine == .parakeet, computeProfile != .cpuOnly {
+                        parakeetPreparer?.markPrepared()
+                    }
+                    if !mayRun(engine) {
+                        AdFreePassBackgroundRunLog.record(
+                            "transcription interrupted engine=\(engine.rawValue) episodeID=\(episode.episodeID) reason=backgroundWithoutCard"
+                        )
+                        interruptActiveJob(modelContext: modelContext)
+                        try Task.checkCancellation()
+                    }
                     // Transient and rate-limited: Apple Speech emits progress every 40 to 100 ms, and
                     // dirtying the record per event would autosave and invalidate every observer.
                     publishProgress(progress, episodeID: episode.episodeID)
@@ -1092,8 +1178,8 @@ final class EpisodeTranscriptionStore {
             }
             recordFailureDiagnostics(error: error, record: record)
 
-            // The CPU-only retry is a Whisper mechanism; an Apple Speech run restarts from zero.
-            guard engine == .whisper, attemptedComputeProfile != .cpuOnly else {
+            // The CPU-only retry resumes at the checkpoint, so an Apple Speech run cannot take it.
+            guard engine.resumesAtCheckpoint, attemptedComputeProfile != .cpuOnly else {
                 markInterruptedAfterEnvironmentalFailure(
                     record: record,
                     relativePath: relativePath,
@@ -1404,7 +1490,7 @@ final class EpisodeTranscriptionStore {
                 try restore(
                     snapshot,
                     onto: record,
-                    discardingPartialAt: interruptsReplacement && engine == .whisper
+                    discardingPartialAt: interruptsReplacement && engine.resumesAtCheckpoint
                         ? nil
                         : relativePath ?? record.transcriptRelativePath,
                     modelContext: modelContext
@@ -1485,7 +1571,7 @@ final class EpisodeTranscriptionStore {
                 try restore(
                     snapshot,
                     onto: record,
-                    discardingPartialAt: keepsReplacement && engine == .whisper
+                    discardingPartialAt: keepsReplacement && engine.resumesAtCheckpoint
                         ? nil
                         : relativePath ?? record.transcriptRelativePath,
                     modelContext: modelContext
@@ -1552,6 +1638,8 @@ final class EpisodeTranscriptionStore {
         }
 
         setIdleTimerDisabled(false)
+        mayRunClock?.cancel()
+        mayRunClock = nil
         activeTask = nil
         activeEpisodeID = nil
         activeRunID = nil
@@ -1566,7 +1654,7 @@ final class EpisodeTranscriptionStore {
         stateChanges.notify()
     }
 
-    /// A nil `relativePath` keeps the partial for an interrupted Whisper replacement to resume from.
+    /// A nil `relativePath` keeps the partial for an interrupted replacement to resume from.
     private func restore(
         _ snapshot: PriorCompletedTranscriptSnapshot,
         onto record: EpisodeTranscriptRecord,
@@ -1719,7 +1807,7 @@ final class EpisodeTranscriptionStore {
               let relativePath = record.transcriptRelativePath,
               (try? fileStore.read(relativePath: relativePath)) != nil
         else {
-            return record.state == .interrupted && hasWhisperResumeMetadata(record) ? 1 : 0
+            return record.state == .interrupted && hasResumeMetadata(record) ? 1 : 0
         }
         if let downloadHash, !record.sourceFileSHA256.isEmpty {
             return record.sourceFileSHA256 == downloadHash ? 4 : 2
@@ -1762,16 +1850,15 @@ final class EpisodeTranscriptionStore {
         }
     }
 
-    private func resumableWhisperState(
+    private func resumableCheckpointState(
         from record: EpisodeTranscriptRecord?,
         identity: EpisodeTranscriptionSourceIdentity,
         modelIdentity: EpisodeTranscriptionModelIdentity,
         engine: EpisodeTranscriptionEngine
     ) async -> (start: TimeInterval, document: EpisodeTranscriptDocument)? {
-        // Apple Speech restarts from zero; resume is a Whisper checkpoint mechanism.
-        guard engine == .whisper,
+        guard engine.resumesAtCheckpoint,
               let record,
-              hasWhisperResumeMetadata(record),
+              hasResumeMetadata(record),
               record.sourceFileByteCount == identity.byteCount,
               record.sourceFileSHA256 == identity.sha256,
               recordMatches(record, identity: modelIdentity),
@@ -1781,7 +1868,7 @@ final class EpisodeTranscriptionStore {
             return nil
         }
         guard document.checkpoints.count == record.checkpointCount,
-              let checkpoint = WhisperResumeExpectation(record: record).lastResumableCheckpoint(of: document),
+              let checkpoint = CheckpointResumeExpectation(record: record).lastResumableCheckpoint(of: document),
               checkpoint.completedDuration <= record.completedDuration
         else {
             return nil
@@ -1793,13 +1880,11 @@ final class EpisodeTranscriptionStore {
     /// say where to resume, checked against what this run will write.
     private func resumableInterruptedReplacementState(
         at relativePath: String,
-        expecting expectation: WhisperResumeExpectation,
+        expecting expectation: CheckpointResumeExpectation,
         engine: EpisodeTranscriptionEngine
     ) async -> (start: TimeInterval, document: EpisodeTranscriptDocument)? {
-        guard engine == .whisper,
-              OpenCastWhisperModel.allCases.contains(where: {
-                  $0.rawValue == expectation.modelIdentifier
-              }),
+        guard engine.resumesAtCheckpoint,
+              Self.checkpointingEngine(forModelIdentifier: expectation.modelIdentifier) == engine,
               let document = try? await fileStore.readOffCaller(relativePath: relativePath),
               let checkpoint = expectation.lastResumableCheckpoint(of: document)
         else {
@@ -1808,17 +1893,25 @@ final class EpisodeTranscriptionStore {
         return (checkpoint.completedDuration, document)
     }
 
-    private func hasWhisperResumeMetadata(_ record: EpisodeTranscriptRecord) -> Bool {
+    private func hasResumeMetadata(_ record: EpisodeTranscriptRecord) -> Bool {
         guard record.state == .interrupted || record.state == .running,
               record.completedDuration > 0,
               record.checkpointCount > 0,
-              OpenCastWhisperModel.allCases.contains(where: {
-                  $0.rawValue == record.modelIdentifier
-              })
+              Self.checkpointingEngine(forModelIdentifier: record.modelIdentifier) != nil
         else {
             return false
         }
         return fileStore.documentExists(relativePath: record.transcriptRelativePath)
+    }
+
+    private static func checkpointingEngine(forModelIdentifier modelIdentifier: String) -> EpisodeTranscriptionEngine? {
+        if OpenCastWhisperModel(rawValue: modelIdentifier) != nil {
+            return .whisper
+        }
+        if OpenCastParakeetModel(modelIdentifier: modelIdentifier) != nil {
+            return .parakeet
+        }
+        return nil
     }
 
     private func baseSegments(
@@ -2202,6 +2295,11 @@ final class EpisodeTranscriptionStore {
         lastProgressPublicationByEpisodeID[episodeID] = nil
     }
 
+    /// In the background with no card the system ends the app, and its playback, for Parakeet's CPU use.
+    private func mayRun(_ engine: EpisodeTranscriptionEngine) -> Bool {
+        engine != .parakeet || isInFrontOrUnderCard()
+    }
+
     private func ownsActiveRun(episodeID: String, runID: UUID) -> Bool {
         isActiveRun(episodeID: episodeID, runID: runID) && !activeRunEndedByRestore
     }
@@ -2223,14 +2321,6 @@ final class EpisodeTranscriptionStore {
             && record.modelTreeSHA256 == identity.treeSHA256
     }
 
-    private func progress(from record: EpisodeTranscriptRecord?) -> EpisodeTranscriptionProgress {
-        EpisodeTranscriptionProgress(
-            audioDuration: record?.audioDuration ?? 0,
-            completedDuration: record?.completedDuration ?? 0,
-            checkpointCount: record?.checkpointCount ?? 0
-        )
-    }
-
 }
 
 private struct EpisodeSearchIndexDocumentSnapshot: Sendable {
@@ -2238,7 +2328,7 @@ private struct EpisodeSearchIndexDocumentSnapshot: Sendable {
     let relativePath: String
 }
 
-private struct WhisperResumeExpectation {
+private struct CheckpointResumeExpectation {
     let episodeID: String
     let podcastID: String
     let sourceAudioURL: String

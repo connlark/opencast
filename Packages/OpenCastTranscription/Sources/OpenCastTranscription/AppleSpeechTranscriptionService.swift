@@ -222,7 +222,7 @@ public actor AppleSpeechTranscriptionService {
         // Speech streams a final result about every sentence, and each one costs an
         // O(transcript) persist downstream, enough to trip the background 80%/60s CPU kill.
         // Apple Speech resumes from zero, so a coarse checkpoint stride loses nothing.
-        var throttle = AppleSpeechEventThrottle()
+        var throttle = OpenCastLongFormEventThrottle()
         for try await result in transcriber.results {
             try Task.checkCancellation()
             let progressText = plainText(from: result.text)
@@ -322,7 +322,7 @@ public actor AppleSpeechTranscriptionService {
     ) -> [OpenCastTranscriptSegment] {
         var output: [OpenCastTranscriptSegment] = []
         output.reserveCapacity(segments.count)
-        var group = AppleSpeechSegmentGroup()
+        var group = OpenCastTranscriptSegmentGroup()
 
         for segment in segments.sorted(by: segmentSort) {
             guard segment.start.isFinite,
@@ -341,7 +341,7 @@ public actor AppleSpeechTranscriptionService {
             cleanSegment.text = text
             if group.shouldStartNewSegment(beforeAppending: cleanSegment) {
                 output.append(group.makeSegment(id: idStart + output.count))
-                group = AppleSpeechSegmentGroup()
+                group = OpenCastTranscriptSegmentGroup()
             }
             group.append(cleanSegment)
         }
@@ -405,40 +405,6 @@ public actor AppleSpeechTranscriptionService {
     }
 }
 
-/// Strides are in audio seconds, not wall seconds; transcription runs through several
-/// audio seconds per wall second.
-struct AppleSpeechEventThrottle {
-    static let progressStride: TimeInterval = 5
-    static let checkpointStride: TimeInterval = 60
-
-    private var lastProgressDuration: TimeInterval?
-    private var lastCheckpointDuration: TimeInterval?
-
-    mutating func shouldEmitProgress(at completedDuration: TimeInterval) -> Bool {
-        guard let lastProgressDuration else {
-            self.lastProgressDuration = completedDuration
-            return true
-        }
-        guard completedDuration - lastProgressDuration >= Self.progressStride else {
-            return false
-        }
-        self.lastProgressDuration = completedDuration
-        return true
-    }
-
-    mutating func shouldEmitCheckpoint(at completedDuration: TimeInterval) -> Bool {
-        guard let lastCheckpointDuration else {
-            self.lastCheckpointDuration = completedDuration
-            return true
-        }
-        guard completedDuration - lastCheckpointDuration >= Self.checkpointStride else {
-            return false
-        }
-        self.lastCheckpointDuration = completedDuration
-        return true
-    }
-}
-
 @available(macOS 26.0, iOS 26.0, visionOS 26.0, tvOS 26.0, *)
 @available(watchOS, unavailable)
 struct AppleSpeechResultAccumulator: Sendable {
@@ -499,111 +465,6 @@ struct AppleSpeechFinalRange: Sendable {
 
     func intersects(start otherStart: TimeInterval, end otherEnd: TimeInterval) -> Bool {
         min(end, otherEnd) - max(start, otherStart) > Self.minimumMaterialOverlap
-    }
-}
-
-private struct AppleSpeechSegmentGroup: Sendable {
-    private static let maxGap: TimeInterval = 0.85
-    private static let maxDuration: TimeInterval = 8
-    private static let maxWordCount = 28
-    private static let maxCharacterCount = 180
-    private static let terminalCharacters = CharacterSet(charactersIn: ".?!")
-
-    private var start: TimeInterval = 0
-    private var end: TimeInterval = 0
-    private var parts: [String] = []
-    private var words: [OpenCastTranscriptWord] = []
-    private var hasCompleteWordCoverage = true
-    private var weightedConfidenceTotal: Double = 0
-    private var weightedNoSpeechTotal: Double = 0
-    private var weightTotal: Double = 0
-    private var wordCount = 0
-    private var characterCount = 0
-
-    var isEmpty: Bool {
-        parts.isEmpty
-    }
-
-    mutating func append(_ segment: OpenCastTranscriptSegment) {
-        let segmentWordCount = Self.wordCount(in: segment.text)
-        let segmentCharacterCount = segment.text.count
-        let weight = max(segment.end - segment.start, 0.01)
-
-        if isEmpty {
-            start = segment.start
-            end = segment.end
-        } else {
-            end = max(end, segment.end)
-        }
-
-        parts.append(segment.text)
-        if let segmentWords = segment.words {
-            words.append(contentsOf: segmentWords)
-        } else {
-            hasCompleteWordCoverage = false
-        }
-        weightedConfidenceTotal += segment.avgLogProbability * weight
-        weightedNoSpeechTotal += segment.noSpeechProbability * weight
-        weightTotal += weight
-        wordCount += segmentWordCount
-        characterCount += segmentCharacterCount
-    }
-
-    func shouldStartNewSegment(beforeAppending segment: OpenCastTranscriptSegment) -> Bool {
-        guard !isEmpty else {
-            return false
-        }
-
-        let gap = segment.start - end
-        let proposedDuration = max(end, segment.end) - start
-        let proposedWordCount = wordCount + Self.wordCount(in: segment.text)
-        let proposedCharacterCount = characterCount + segment.text.count + 1
-
-        return gap > Self.maxGap
-            || hasTerminalBoundary
-            || proposedDuration > Self.maxDuration
-            || proposedWordCount > Self.maxWordCount
-            || proposedCharacterCount > Self.maxCharacterCount
-    }
-
-    func makeSegment(id: Int) -> OpenCastTranscriptSegment {
-        OpenCastTranscriptSegment(
-            id: id,
-            start: start,
-            end: end,
-            text: Self.joinedText(parts),
-            avgLogProbability: weightTotal > 0 ? weightedConfidenceTotal / weightTotal : 0,
-            noSpeechProbability: weightTotal > 0 ? weightedNoSpeechTotal / weightTotal : 0,
-            words: hasCompleteWordCoverage && !words.isEmpty ? words : nil
-        )
-    }
-
-    private var hasTerminalBoundary: Bool {
-        guard let lastScalar = parts.last?.unicodeScalars.last else {
-            return false
-        }
-        return Self.terminalCharacters.contains(lastScalar)
-    }
-
-    private static func wordCount(in text: String) -> Int {
-        text.split(whereSeparator: \.isWhitespace).count
-    }
-
-    private static func joinedText(_ parts: [String]) -> String {
-        parts.reduce(into: "") { result, part in
-            guard !part.isEmpty else {
-                return
-            }
-            if result.isEmpty || part.unicodeScalars.allSatisfy(Self.isAttachedPunctuation) {
-                result += part
-            } else {
-                result += " " + part
-            }
-        }
-    }
-
-    private static func isAttachedPunctuation(_ scalar: Unicode.Scalar) -> Bool {
-        CharacterSet(charactersIn: ".,;:!?)]}%").contains(scalar)
     }
 }
 

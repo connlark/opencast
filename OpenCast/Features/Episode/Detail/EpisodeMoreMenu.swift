@@ -5,6 +5,7 @@ struct EpisodeMoreMenu: View {
     @Environment(OpenCastAppModel.self) private var appModel
     @Environment(\.modelContext) private var modelContext
     @Environment(AnalysisKeyNoticeGate.self) private var noticeGate: AnalysisKeyNoticeGate?
+    @Environment(GenerateTranscriptGate.self) private var generateGate: GenerateTranscriptGate?
 
     @State private var noteDraft: EpisodeNoteDraft?
     @State private var noteErrorMessage: String?
@@ -91,8 +92,8 @@ struct EpisodeMoreMenu: View {
         switch appModel.transcriptions.jobState(
             for: episode.episodeID,
             downloadRecord: downloadRecord,
-            modelState: appModel.transcriptionModels.state,
-            requiresInstalledWhisperModel: !appModel.appleSpeechAssets.isTranscriberAvailable
+            modelState: appModel.transcriptionModels.state(for: .whisperTiny),
+            requiresInstalledWhisperModel: appModel.generateTranscriptRequiresTinyModel(podcastID: episode.podcastID)
         ) {
         case .unavailable, .downloadRequired, .modelBusy:
             EmptyView()
@@ -193,10 +194,18 @@ struct EpisodeMoreMenu: View {
     }
 
     private func installSpeechModel() {
-        appModel.installTranscriptionModel()
+        appModel.installTranscriptionModel(.whisperTiny)
     }
 
     private func generateTranscript() {
+        guard let generateGate else {
+            transcribe(episode)
+            return
+        }
+        generateGate.run(episode: episode, appModel: appModel, transcribe)
+    }
+
+    private func transcribe(_ episode: EpisodeListItemSnapshot) {
         guard let downloadRecord = appModel.downloads.record(for: episode.episodeID) else {
             return
         }

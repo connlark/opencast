@@ -65,10 +65,22 @@ public struct OpenCastWhisperModelInstaller: Sendable {
         version: String? = nil,
         progress: OpenCastWhisperModelInstallProgressHandler? = nil
     ) async throws -> OpenCastWhisperModelLocation {
+        try await install(
+            modelIdentifier: model.rawValue,
+            version: resolvedVersion(for: model, version: version),
+            progress: progress
+        )
+    }
+
+    public func install(
+        modelIdentifier: String,
+        version: String,
+        progress: OpenCastWhisperModelInstallProgressHandler? = nil
+    ) async throws -> OpenCastWhisperModelLocation {
         let manifest = try await fetchManifest()
         return try await install(
             manifest: manifest,
-            model: model,
+            modelIdentifier: modelIdentifier,
             version: version,
             progress: progress
         )
@@ -80,11 +92,24 @@ public struct OpenCastWhisperModelInstaller: Sendable {
         version: String? = nil,
         progress: OpenCastWhisperModelInstallProgressHandler? = nil
     ) async throws -> OpenCastWhisperModelLocation {
+        try await install(
+            manifest: manifest,
+            modelIdentifier: model.rawValue,
+            version: resolvedVersion(for: model, version: version),
+            progress: progress
+        )
+    }
+
+    public func install(
+        manifest: RemoteWhisperModelManifest,
+        modelIdentifier: String,
+        version: String,
+        progress: OpenCastWhisperModelInstallProgressHandler? = nil
+    ) async throws -> OpenCastWhisperModelLocation {
         try validate(manifest: manifest)
-        let version = try resolvedVersion(for: model, version: version)
-        guard let remoteModel = manifest.model(modelIdentifier: model.rawValue, version: version) else {
+        guard let remoteModel = manifest.model(modelIdentifier: modelIdentifier, version: version) else {
             throw OpenCastTranscriptionError.remoteManifestMissingModel(
-                modelIdentifier: model.rawValue,
+                modelIdentifier: modelIdentifier,
                 version: version
             )
         }
@@ -121,22 +146,28 @@ public struct OpenCastWhisperModelInstaller: Sendable {
         model: OpenCastWhisperModel = .largeV3,
         version: String? = nil
     ) throws -> OpenCastWhisperModelLocation {
-        let version = try resolvedVersion(for: model, version: version)
-        return try installStore.installedLocation(
+        try installedLocation(
             modelIdentifier: model.rawValue,
-            version: version
+            version: resolvedVersion(for: model, version: version)
         )
+    }
+
+    public func installedLocation(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelLocation {
+        try installStore.installedLocation(modelIdentifier: modelIdentifier, version: version)
     }
 
     public func deleteInstalledModel(
         model: OpenCastWhisperModel = .largeV3,
         version: String? = nil
     ) throws {
-        let version = try resolvedVersion(for: model, version: version)
-        try installStore.deleteInstalledModel(
+        try deleteInstalledModel(
             modelIdentifier: model.rawValue,
-            version: version
+            version: resolvedVersion(for: model, version: version)
         )
+    }
+
+    public func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        try installStore.deleteInstalledModel(modelIdentifier: modelIdentifier, version: version)
     }
 
     private func downloadFiles(

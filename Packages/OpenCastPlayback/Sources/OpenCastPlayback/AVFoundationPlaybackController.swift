@@ -17,6 +17,11 @@ public typealias PlaybackNextTrackHandler = @MainActor () -> Void
 @Observable
 public final class AVFoundationPlaybackController {
     private static let autoSkipSettleTolerance: TimeInterval = 0.05
+    private static let skipZoneBoundaryLatenessLimit: TimeInterval = 0.25
+    // A zone no longer than this is left to the tick, or it could be skipped twice:
+    //   its boundary skips it while a tick sampled within the settling allowance of its end waits
+    //   an evaluation outside the zone ends the disarm, and the waiting tick is a fresh entry
+    private static let shortestObservedSkipZoneLength = skipZoneBoundaryLatenessLimit + autoSkipSettleTolerance
     private static let sleepTimerRearmWindow: TimeInterval = 5 * 60
     private static let logger = Logger(
         subsystem: "OpenCastPlayback",
@@ -59,6 +64,9 @@ public final class AVFoundationPlaybackController {
     @ObservationIgnored private var timeObserver: PlayerTimeObserver?
     @ObservationIgnored private var outroBoundaryObserver: PlayerTimeObserver?
     @ObservationIgnored private var outroBoundaryCutoff: TimeInterval?
+    @ObservationIgnored private var skipZoneBoundaryObservers: [PlayerTimeObserver] = []
+    @ObservationIgnored private var skipZoneBoundaryGeneration = 0
+    @ObservationIgnored private var seeksInFlight = 0
     @ObservationIgnored private var currentItemObservationGeneration = 0
     @ObservationIgnored private var mediaClockObservers: [UUID: PlayerTimeObserver] = [:]
     @ObservationIgnored private var mediaClockIntervals: [UUID: TimeInterval] = [:]
@@ -347,7 +355,11 @@ public final class AVFoundationPlaybackController {
     }
 
     public func setSkipZones(_ zones: [PlaybackSkipZone]) {
+        guard PlaybackAdSkipPolicy.normalizedZones(zones) != playbackAdSkipPolicy.zones else {
+            return
+        }
         playbackAdSkipPolicy.setZones(zones)
+        refreshSkipZoneBoundaryObservers()
         snapshot.skipZones = playbackAdSkipPolicy.zones
         syncObservableState()
 
@@ -369,6 +381,7 @@ public final class AVFoundationPlaybackController {
 
     public func setAutoSkipEnabled(_ isEnabled: Bool) {
         playbackAdSkipPolicy.setEnabled(isEnabled)
+        refreshSkipZoneBoundaryObservers()
         guard isEnabled, snapshot.currentEpisode != nil else {
             return
         }
@@ -1256,6 +1269,7 @@ public final class AVFoundationPlaybackController {
         observeDuration(of: playerItem, generation: generation)
         observeStatus(of: playerItem, generation: generation)
         observeBuffering(of: playerItem, generation: generation)
+        refreshSkipZoneBoundaryObservers()
     }
 
     private func observeEnd(of playerItem: AVPlayerItem, generation: Int) {
@@ -1355,11 +1369,14 @@ public final class AVFoundationPlaybackController {
 
     private func removeCurrentItemObservations() {
         currentItemObservationGeneration += 1
+        // Completions of seeks issued before the bump are dropped, so they are no longer counted.
+        seeksInFlight = 0
         if let timeObserver {
             player.removeTimeObserver(timeObserver.token)
             self.timeObserver = nil
         }
         removeOutroBoundaryObserver()
+        removeSkipZoneBoundaryObservers()
         if let currentItemEndObserver {
             NotificationCenter.default.removeObserver(currentItemEndObserver)
             self.currentItemEndObserver = nil
@@ -1751,6 +1768,7 @@ public final class AVFoundationPlaybackController {
                 guard let self, currentItemObservationGeneration == itemGeneration else {
                     return
                 }
+                seeksInFlight -= 1
                 completeProtectedSeek(
                     generation: protectedSeekGeneration,
                     finished: finished,
@@ -1760,6 +1778,7 @@ public final class AVFoundationPlaybackController {
             }
         }
 
+        seeksInFlight += 1
         if mode.intent.landsExactly {
             player.seek(
                 to: time,
@@ -1811,7 +1830,8 @@ public final class AVFoundationPlaybackController {
     private func evaluateAutoSkip(
         previousPosition: TimeInterval?,
         position: TimeInterval,
-        cause: PlaybackAdSkipPolicy.EvaluationCause
+        cause: PlaybackAdSkipPolicy.EvaluationCause,
+        measuredPosition: TimeInterval? = nil
     ) -> Bool {
         guard let command = playbackAdSkipPolicy.evaluate(
             previousPosition: previousPosition,
@@ -1822,11 +1842,15 @@ public final class AVFoundationPlaybackController {
             return false
         }
 
-        performAutoSkip(command, from: position)
+        performAutoSkip(command, from: position, measuredPosition: measuredPosition ?? position)
         return true
     }
 
-    private func performAutoSkip(_ command: PlaybackAdSkipPolicy.Command, from position: TimeInterval) {
+    private func performAutoSkip(
+        _ command: PlaybackAdSkipPolicy.Command,
+        from position: TimeInterval,
+        measuredPosition: TimeInterval
+    ) {
         guard snapshot.currentEpisode != nil else {
             return
         }
@@ -1844,7 +1868,7 @@ public final class AVFoundationPlaybackController {
             {
                 let cueOutcome = autoSkipCueURL == nil ? nil : PlaybackAutoSkipCueOutcome.none(.ending)
                 recordDiagnosticsEvent(
-                    "auto-skip zone=\(zoneID) from=\(diagnosticsTime(position)) reached outro=\(diagnosticsTime(cutoff))\(cueOutcome?.logSuffix ?? "")"
+                    "auto-skip zone=\(zoneID) from=\(diagnosticsTime(measuredPosition)) reached outro=\(diagnosticsTime(cutoff))\(cueOutcome?.logSuffix ?? "")"
                 )
                 finishCurrentEpisode()
                 return
@@ -1857,7 +1881,7 @@ public final class AVFoundationPlaybackController {
             snapshot.position = target
             markProgressBoundary()
             recordDiagnosticsEvent(
-                "auto-skip zone=\(zoneID) from=\(diagnosticsTime(position)) to=\(diagnosticsTime(target))\(cueOutcome?.logSuffix ?? "")"
+                "auto-skip zone=\(zoneID) from=\(diagnosticsTime(measuredPosition)) to=\(diagnosticsTime(target))\(cueOutcome?.logSuffix ?? "")"
             )
             publishPlaybackState()
         }
@@ -2148,6 +2172,90 @@ public final class AVFoundationPlaybackController {
             previousPosition: snapshot.position,
             position: cutoff
         )
+    }
+
+    /// One observer a zone: AVPlayer tells a multi-time observer's block nothing of the time it
+    /// crossed.
+    private func refreshSkipZoneBoundaryObservers() {
+        removeSkipZoneBoundaryObservers()
+        // The orphaned player's clock keeps running, so it carries no observer.
+        guard let playerItem = player.currentItem,
+              !needsNewPlayer,
+              playbackAdSkipPolicy.isEnabled
+        else {
+            return
+        }
+
+        let itemGeneration = currentItemObservationGeneration
+        let boundaryGeneration = skipZoneBoundaryGeneration
+        skipZoneBoundaryObservers = playbackAdSkipPolicy.zones
+            .filter { $0.endTime - $0.startTime > Self.shortestObservedSkipZoneLength }
+            .map { zone in
+                PlayerTimeObserver(token: player.addBoundaryTimeObserver(
+                    forTimes: [NSValue(time: CMTime(seconds: zone.startTime, preferredTimescale: 600))],
+                    queue: .main
+                ) { [weak self] in
+                    // Handled in the turn AVPlayer delivers it. After a hop it could run behind:
+                    //   the tick's skip of the zone
+                    //   the listener's chapter jump back before the start
+                    //   both seeks' completions
+                    MainActor.assumeIsolated {
+                        guard let self,
+                              self.isCurrentItemCallback(playerItem, generation: itemGeneration),
+                              boundaryGeneration == self.skipZoneBoundaryGeneration
+                        else {
+                            return
+                        }
+                        self.handleSkipZoneBoundaryReached(zone, playerTime: playerItem.currentTime().seconds)
+                    }
+                })
+            }
+    }
+
+    private func removeSkipZoneBoundaryObservers() {
+        skipZoneBoundaryGeneration += 1
+        for observer in skipZoneBoundaryObservers {
+            player.removeTimeObserver(observer.token)
+        }
+        skipZoneBoundaryObservers = []
+    }
+
+    func handleSkipZoneBoundaryReached(_ zone: PlaybackSkipZone, playerTime: TimeInterval) {
+        if case .failed = snapshot.state {
+            return
+        }
+        let position = max(playerTime, zone.startTime)
+        guard snapshot.currentEpisode != nil,
+              !hasFinishedCurrentEpisode,
+              playbackAdSkipPolicy.isEnabled,
+              playbackAdSkipPolicy.zones.contains(zone),
+              !isSeekInFlight,
+              snapshot.position < zone.startTime,
+              playerTime + Self.autoSkipSettleTolerance >= zone.startTime,
+              playerTime <= zone.startTime + Self.skipZoneBoundaryLatenessLimit,
+              position < zone.endTime
+        else {
+            return
+        }
+
+        let previousPosition = snapshot.position
+        if completeAtOutroIfNeeded(previousPosition: previousPosition, position: position) {
+            return
+        }
+        evaluateAutoSkip(
+            previousPosition: previousPosition,
+            position: position,
+            cause: .acceptedTick,
+            measuredPosition: playerTime
+        )
+    }
+
+    // Asked of the seeks, not of the position protection, which a stale tick can end:
+    //   the listener scrubs back to 19.9
+    //   a tick sampled at 20.4 is accepted and ends the protection
+    //   the boundary at 20.5 is handled before the scrub's completion
+    private var isSeekInFlight: Bool {
+        seeksInFlight > 0 || pendingAutoSkipTarget != nil
     }
 
     private func isCurrentItemCallback(

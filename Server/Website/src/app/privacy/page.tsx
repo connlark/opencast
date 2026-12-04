@@ -206,7 +206,7 @@ export default function PrivacyPage() {
                   device: subscriptions, episode lists, playback progress,
                   downloads, transcripts, ad-break analyses, generated chapters
                   and summaries, recaps, feed and artwork caches, downloaded
-                  Whisper models, and your settings. By default none of it goes
+                  speech models, and your settings. By default none of it goes
                   to opencast or to an AI provider; iCloud sync, described
                   next, is the one path that is on when your iCloud is.
                 </p>
@@ -272,7 +272,7 @@ export default function PrivacyPage() {
                   client address.
                 </p>
                 <p>
-                  Whisper models and the in-app Help pages are plain file
+                  Speech models and the in-app Help pages are plain file
                   downloads from opencast&apos;s own hosts. Those requests carry
                   nothing beyond the app&apos;s version string.
                 </p>

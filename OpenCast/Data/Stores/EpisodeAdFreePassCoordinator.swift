@@ -209,7 +209,8 @@ final class EpisodeAdFreePassCoordinator {
         appleSpeechAssets: AppleSpeechAssetStore,
         transcriptions: EpisodeTranscriptionStore,
         adAnalyses: EpisodeAdAnalysisStore,
-        currentZoneCount: Int
+        currentZoneCount: Int,
+        podcastLanguageCode: String?
     ) -> EpisodeAdFreePassPresentation {
         guard let episode else {
             return .unavailable("No episode playing.")
@@ -285,7 +286,10 @@ final class EpisodeAdFreePassCoordinator {
             : .productDefault
         let requiresWhisperModel = presentationRequiresWhisperModel(
             for: presentationEngine,
-            appleSpeechAssets: appleSpeechAssets
+            episodeID: episodeID,
+            appleSpeechAssets: appleSpeechAssets,
+            transcriptionModels: transcriptionModels,
+            podcastLanguageCode: podcastLanguageCode
         )
 
         if activeEpisodeID == episodeID,
@@ -294,7 +298,7 @@ final class EpisodeAdFreePassCoordinator {
         }
 
         if requiresWhisperModel {
-            switch transcriptionModels.state {
+            switch transcriptionModels.state(for: .whisperTiny) {
             case .checking:
                 return .checkingModel
             case .installing(let progress):
@@ -313,7 +317,7 @@ final class EpisodeAdFreePassCoordinator {
         switch transcriptions.jobState(
             for: episodeID,
             downloadRecord: downloadRecord,
-            modelState: transcriptionModels.state,
+            modelState: transcriptionModels.state(for: .whisperTiny),
             modelIdentity: activeEpisodeID == episodeID ? activeTranscriptionModelIdentity : nil,
             requiresInstalledWhisperModel: requiresWhisperModel
         ) {
@@ -386,7 +390,7 @@ final class EpisodeAdFreePassCoordinator {
         adAnalyses: EpisodeAdAnalysisStore,
         modelContext: ModelContext,
         transcriptionEngine: AdFreePassTranscriptionEngine = .productDefault,
-        podcastLanguageCode: String? = nil,
+        podcastLanguageCode: @escaping @MainActor () -> String? = { nil },
         mode: AdDetectionMode = .onDevice,
         remoteRunner: RemoteTranscriptionJobRunner? = nil,
         remoteJobStore: RemoteTranscriptionJobStore? = nil,
@@ -433,7 +437,8 @@ final class EpisodeAdFreePassCoordinator {
             adAnalyses: adAnalyses,
             modelContext: modelContext,
             transcriptionEngine: transcriptionEngine,
-            podcastLanguageCode: podcastLanguageCode,
+            podcastLanguageCode: podcastLanguageCode(),
+            currentPodcastLanguageCode: podcastLanguageCode,
             prepareBackgroundSession: prepareBackgroundSession,
             refreshSkipZones: refreshSkipZones,
             remoteRunner: remoteRunner,
@@ -485,7 +490,7 @@ final class EpisodeAdFreePassCoordinator {
         transcriptions: EpisodeTranscriptionStore,
         adAnalyses: EpisodeAdAnalysisStore,
         modelContext: ModelContext,
-        podcastLanguageCode: (String) -> String?,
+        podcastLanguageCode: @escaping (String) -> String?,
         remoteRunner: RemoteTranscriptionJobRunner? = nil,
         remoteJobStore: RemoteTranscriptionJobStore? = nil,
         remotePurchases: RemoteTranscriptionPurchaseStore? = nil,
@@ -552,6 +557,7 @@ final class EpisodeAdFreePassCoordinator {
                     modelContext: modelContext,
                     transcriptionEngine: .productDefault,
                     podcastLanguageCode: podcastLanguageCode(episode.podcastID),
+                    currentPodcastLanguageCode: { podcastLanguageCode(episode.podcastID) },
                     prepareBackgroundSession: {},
                     refreshSkipZones: { await refreshSkipZones(episode) },
                     remoteRunner: remoteRunner,
@@ -738,10 +744,7 @@ final class EpisodeAdFreePassCoordinator {
         } else {
             removePersistedItem(episodeID: episodeID, modelContext: modelContext)
         }
-        if pendingModelConsentEpisodeID == episodeID {
-            pendingModelConsentEpisodeID = nil
-            pendingModelConsentByteCount = nil
-        }
+        clearPendingModelConsent(episodeID: episodeID)
         if entries.isEmpty, passTask == nil {
             queueState = .idle
         }
@@ -749,6 +752,14 @@ final class EpisodeAdFreePassCoordinator {
             "queue removed pending episodeID=\(episodeID) pending=\(entries.count) state=\(queueState) userCancel=\(userCancel != nil)"
         )
         return userCancel
+    }
+
+    private func clearPendingModelConsent(episodeID: String) {
+        guard pendingModelConsentEpisodeID == episodeID else {
+            return
+        }
+        pendingModelConsentEpisodeID = nil
+        pendingModelConsentByteCount = nil
     }
 
     /// Foreground-only: an automatic resume never arms the continued-processing card.
@@ -799,6 +810,8 @@ final class EpisodeAdFreePassCoordinator {
         let modelContext: ModelContext
         let transcriptionEngine: AdFreePassTranscriptionEngine
         let podcastLanguageCode: String?
+        /// Decides Accurate alone: every other engine gets the language the item was queued with.
+        let currentPodcastLanguageCode: @MainActor () -> String?
         let prepareBackgroundSession: @MainActor () -> Void
         let refreshSkipZones: @MainActor () async -> Int
         var remoteRunner: RemoteTranscriptionJobRunner?
@@ -1278,20 +1291,12 @@ final class EpisodeAdFreePassCoordinator {
                 )
                 transcriptDocument = reusableDocument
             } else {
-                let transcriptionPlan = try await resolvePlanEnsuringResources(
-                    for: deps.transcriptionEngine,
-                    podcastLanguageCode: deps.podcastLanguageCode,
-                    transcriptionModels: deps.transcriptionModels,
-                    appleSpeechAssets: deps.appleSpeechAssets,
-                    modelContext: deps.modelContext
-                )
-                activeTranscriptionModelIdentity = transcriptionPlan.modelIdentity
                 transcriptDocument = try await completedTranscript(
                     for: episode,
                     downloads: deps.downloads,
                     transcriptionModels: deps.transcriptionModels,
                     transcriptions: deps.transcriptions,
-                    transcriptionPlan: transcriptionPlan,
+                    resolvePlan: { try await self.resolvePlan(for: episode, deps: deps) },
                     localReservation: localReservation,
                     modelContext: deps.modelContext
                 )
@@ -1322,6 +1327,9 @@ final class EpisodeAdFreePassCoordinator {
                     transcriptions: deps.transcriptions
                 )
             )
+        } catch PassStop.startRefused {
+            setStage(.interrupted)
+            return .interrupted(environmental: false)
         } catch is CancellationError {
             setStage(.interrupted)
             return .interrupted(
@@ -1931,7 +1939,7 @@ final class EpisodeAdFreePassCoordinator {
             try Task.checkCancellation()
 
             let modelChangeSequence = transcriptionModels.changeSequence
-            switch transcriptionModels.state {
+            switch transcriptionModels.state(for: .whisperTiny) {
             case .installed:
                 return
             case .repairAvailable, .notInstalled, .unknown:
@@ -1951,12 +1959,32 @@ final class EpisodeAdFreePassCoordinator {
         }
     }
 
+    private func resolvePlan(
+        for episode: EpisodeListItemSnapshot,
+        deps: PassDependencies
+    ) async throws -> EpisodeTranscriptionPlan {
+        let transcriptionPlan = try await resolvePlanEnsuringResources(
+            for: deps.transcriptionEngine,
+            takesAccurate: takesAccurate(episodeID: episode.episodeID),
+            podcastLanguageCode: deps.podcastLanguageCode,
+            currentPodcastLanguageCode: deps.currentPodcastLanguageCode,
+            transcriptionModels: deps.transcriptionModels,
+            appleSpeechAssets: deps.appleSpeechAssets
+        )
+        activeTranscriptionModelIdentity = transcriptionPlan.modelIdentity
+        if transcriptionPlan.downloadedModel != .whisperTiny {
+            clearPendingModelConsent(episodeID: episode.episodeID)
+        }
+        return transcriptionPlan
+    }
+
     private func resolvePlanEnsuringResources(
         for engine: AdFreePassTranscriptionEngine,
+        takesAccurate: Bool,
         podcastLanguageCode: String?,
+        currentPodcastLanguageCode: @MainActor () -> String?,
         transcriptionModels: TranscriptionModelStore,
-        appleSpeechAssets: AppleSpeechAssetStore,
-        modelContext: ModelContext
+        appleSpeechAssets: AppleSpeechAssetStore
     ) async throws -> EpisodeTranscriptionPlan {
         let resolver = EpisodeTranscriptionPlanResolver(
             transcriptionModels: transcriptionModels,
@@ -1965,33 +1993,31 @@ final class EpisodeAdFreePassCoordinator {
         )
 
         switch engine {
-        case .selectedWhisperModel, .whisperTiny:
+        case .whisperTiny:
             try await ensureModelReady(transcriptionModels)
-        case .productDefault, .appleSpeech:
-            break
-        }
-
-        let assetStageTask = engine == .productDefault
-            ? observeAssetInstallStages(appleSpeechAssets)
-            : nil
-        defer {
-            assetStageTask?.cancel()
-        }
-
-        do {
-            return try await resolver.resolve(
-                requestedEngine: engine,
-                podcastLanguageCode: podcastLanguageCode
-            )
-        } catch EpisodeTranscriptionError.missingSpeechModel where engine == .productDefault {
-            if transcriptionModels.selectedChoice != .fastTinyEnglish {
-                _ = transcriptionModels.setSelectedChoice(.fastTinyEnglish, modelContext: modelContext)
+            return try await resolver.resolve(requestedEngine: engine, podcastLanguageCode: podcastLanguageCode)
+        case .appleSpeech:
+            return try await resolver.resolve(requestedEngine: engine, podcastLanguageCode: podcastLanguageCode)
+        case .productDefault:
+            // Before the observer starts, so a Parakeet item never shows another show's asset install.
+            if takesAccurate,
+               let accuratePlan = resolver.resolveAccurate(podcastLanguageCode: currentPodcastLanguageCode()) {
+                return accuratePlan
             }
-            try await ensureModelReady(transcriptionModels)
-            return try await resolver.resolve(
-                requestedEngine: engine,
-                podcastLanguageCode: podcastLanguageCode
-            )
+            let assetStageTask = observeAssetInstallStages(appleSpeechAssets)
+            defer {
+                assetStageTask.cancel()
+            }
+            do {
+                return try await resolver.resolveWithoutAccurate(podcastLanguageCode: podcastLanguageCode)
+            } catch EpisodeTranscriptionError.missingSpeechModel {
+                try await ensureModelReady(transcriptionModels)
+                if takesAccurate,
+                   let accuratePlan = resolver.resolveAccurate(podcastLanguageCode: currentPodcastLanguageCode()) {
+                    return accuratePlan
+                }
+                return try await resolver.resolveWithoutAccurate(podcastLanguageCode: podcastLanguageCode)
+            }
         }
     }
 
@@ -2018,29 +2044,33 @@ final class EpisodeAdFreePassCoordinator {
         downloads: DownloadStore,
         transcriptionModels: TranscriptionModelStore,
         transcriptions: EpisodeTranscriptionStore,
-        transcriptionPlan: EpisodeTranscriptionPlan,
+        resolvePlan: () async throws -> EpisodeTranscriptionPlan,
         localReservation: EpisodeTranscriptionWorkCoordinator.LocalReservation,
         modelContext: ModelContext
     ) async throws -> EpisodeTranscriptDocument {
         var didStartTranscription = false
+        var transcriptionPlan = try await resolvePlan()
 
         while true {
             try Task.checkCancellation()
 
-            let modelChangeSequence = transcriptionModels.changeSequence
             let transcriptionChangeSequence = transcriptions.changeSequence
             // Re-read every turn: the download can be removed or replaced
             // while the pass waits, and only a transcript of the bytes it
             // now holds counts.
             let downloadRecord = downloads.record(for: episode.episodeID)
-            let state = transcriptions.jobState(
+            let jobState = transcriptions.jobState(
                 for: episode.episodeID,
                 downloadRecord: downloadRecord,
-                modelState: transcriptionModels.state,
+                modelState: .unknown,
                 modelIdentity: transcriptionPlan.isEngineStrict ? transcriptionPlan.modelIdentity : nil,
-                requiresInstalledWhisperModel: transcriptionPlan.requiresInstalledWhisperModel,
+                requiresInstalledWhisperModel: false,
                 sourceMatch: .trusted(sha256: downloads.completedSourceIdentity(for: episode.episodeID)?.sha256)
             )
+            // Not gated after its own start: the `.modelBusy` wait resolves again, which can ask for tiny's consent.
+            let state = didStartTranscription
+                ? jobState
+                : planModelGate(jobState, transcriptionPlan: transcriptionPlan, transcriptionModels: transcriptionModels)
             switch state {
             case .completed(let record):
                 let admittedSourceSHA256 = record.sourceFileSHA256
@@ -2108,13 +2138,36 @@ final class EpisodeAdFreePassCoordinator {
             case .modelRequired:
                 throw EpisodeTranscriptionError.missingSpeechModel
             case .modelBusy:
-                try await transcriptionModels.waitForChange(after: modelChangeSequence)
+                while let model = transcriptionPlan.downloadedModel, transcriptionModels.isOperationRunning(for: model) {
+                    try await transcriptionModels.waitForChange(after: transcriptionModels.changeSequence)
+                }
+                transcriptionPlan = try await resolvePlan()
                 continue
             case .unavailable:
                 throw PassFailure(FailureMessage.transcriptUnavailable)
             }
 
             try await transcriptions.waitForChange(after: transcriptionChangeSequence)
+        }
+    }
+
+    /// Not the display state: `.repairAvailable` and a failed manifest check leave an install a run
+    /// can use, and waiting on either would park the whole drain.
+    private func planModelGate(
+        _ state: EpisodeTranscriptionJobState,
+        transcriptionPlan: EpisodeTranscriptionPlan,
+        transcriptionModels: TranscriptionModelStore
+    ) -> EpisodeTranscriptionJobState {
+        switch state {
+        case .ready, .failed, .cancelled, .interrupted:
+            guard let model = transcriptionPlan.downloadedModel,
+                  transcriptionModels.isOperationRunning(for: model)
+            else {
+                return state
+            }
+            return .modelBusy
+        case .unavailable, .downloadRequired, .modelRequired, .modelBusy, .running, .completed:
+            return state
         }
     }
 
@@ -2313,7 +2366,7 @@ final class EpisodeAdFreePassCoordinator {
             throw EpisodeTranscriptionError.missingSpeechModel
         }
         guard pendingModelConsentEpisodeID == activeEpisodeID else {
-            let byteCount = try await transcriptionModels.selectedModelRemoteByteCount()
+            let byteCount = try await transcriptionModels.remoteByteCount(for: .whisperTiny)
             pendingModelConsentByteCount = byteCount
             pendingModelConsentEpisodeID = activeEpisodeID
             setStage(.awaitingModelDownloadConsent(byteCount: byteCount))
@@ -2322,7 +2375,7 @@ final class EpisodeAdFreePassCoordinator {
 
         pendingModelConsentEpisodeID = nil
         pendingModelConsentByteCount = nil
-        transcriptionModels.installPinnedModel()
+        transcriptionModels.install(.whisperTiny)
         return true
     }
 
@@ -2382,11 +2435,14 @@ final class EpisodeAdFreePassCoordinator {
             throw EpisodeTranscriptionError.missingDownloadedFile
         }
 
-        // After a cpuOnly fallback in a protected drain, later Whisper items start on CPU only.
-        let initialComputeProfile: OpenCastTranscriptionComputeProfile =
-            transcriptionPlan.runEngine == .whisper
-                ? initialWhisperComputeProfile
-                : .backgroundSafe
+        let initialComputeProfile: OpenCastTranscriptionComputeProfile = switch transcriptionPlan.runEngine {
+        case .whisper:
+            initialWhisperComputeProfile
+        case .parakeet:
+            stickyComputeProfile ?? .backgroundSafe
+        case .appleSpeech:
+            .backgroundSafe
+        }
 
         // A replacement keeps the prior transcript until it completes; an interrupted one also
         // keeps its partial to resume from.
@@ -2405,6 +2461,9 @@ final class EpisodeAdFreePassCoordinator {
             localReservation: localReservation,
             modelContext: modelContext
         )
+        if !didStart, transcriptions.refusedStartEpisodeID == episode.episodeID {
+            throw PassStop.startRefused
+        }
         if didStart, let runID = transcriptions.activeRunID {
             ownedTranscription = OwnedTranscription(transcriptions: transcriptions, runID: runID)
         }
@@ -2457,14 +2516,31 @@ final class EpisodeAdFreePassCoordinator {
         ) == .attached
     }
 
+    /// A pass that starts on its own runs in the background with no card, where Parakeet passes the
+    /// system's CPU limit. With nothing active or queued for the episode, a tap would make one.
+    private func takesAccurate(episodeID: String) -> Bool {
+        let origin = activeItem?.episodeID == episodeID
+            ? activeItem?.origin
+            : entries.first { $0.item.episodeID == episodeID }?.item.origin
+        return (origin ?? .manual) == .manual
+    }
+
+    /// A render path: Accurate's installed state comes from memory, not the disk.
     private func presentationRequiresWhisperModel(
         for engine: AdFreePassTranscriptionEngine,
-        appleSpeechAssets: AppleSpeechAssetStore
+        episodeID: String,
+        appleSpeechAssets: AppleSpeechAssetStore,
+        transcriptionModels: TranscriptionModelStore,
+        podcastLanguageCode: String?
     ) -> Bool {
         switch engine {
         case .productDefault:
             !appleSpeechAssets.isTranscriberAvailable
-        case .selectedWhisperModel, .whisperTiny:
+                && !(transcriptionModels.selectedChoice == .accurateParakeet
+                    && EpisodeTranscriptionPlanResolver.accurateTranscribes(podcastLanguageCode: podcastLanguageCode)
+                    && transcriptionModels.isKnownInstalled(.parakeet)
+                    && takesAccurate(episodeID: episodeID))
+        case .whisperTiny:
             true
         case .appleSpeech:
             false
@@ -2522,6 +2598,7 @@ final class EpisodeAdFreePassCoordinator {
     private enum PassStop: Error {
         case awaitingModelConsent
         case interrupted
+        case startRefused
         case keyRequired(AnalysisKeyRequiredReason)
     }
 

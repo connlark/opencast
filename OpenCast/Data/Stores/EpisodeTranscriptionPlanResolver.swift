@@ -10,6 +10,36 @@ struct EpisodeTranscriptionPlanResolver {
     /// Whisper tiny's window checkpoints survive the system revoking a continued-processing task;
     /// Apple Speech restarts from zero.
     var prefersRevocationDurableEngine = false
+    var resumableCheckpointEngine: EpisodeTranscriptionEngine?
+    /// An operation on a model can replace or remove it before the run opens it.
+    var treatsModelsUnderOperationAsAbsent = false
+
+    static func forGenerate(
+        episodeID: String,
+        transcriptionModels: TranscriptionModelStore,
+        appleSpeechAssets: AppleSpeechAssetStore,
+        transcriptionEngineSettings: TranscriptionEngineSettingsStore,
+        transcriptions: EpisodeTranscriptionStore
+    ) -> EpisodeTranscriptionPlanResolver {
+        let resumableCheckpointEngine = transcriptions.resumableCheckpointEngine(for: episodeID)
+        return EpisodeTranscriptionPlanResolver(
+            transcriptionModels: transcriptionModels,
+            appleSpeechAssets: appleSpeechAssets,
+            prefersRevocationDurableEngine: !transcriptionEngineSettings.prefersAppleSpeech
+                || resumableCheckpointEngine == .whisper,
+            resumableCheckpointEngine: resumableCheckpointEngine,
+            treatsModelsUnderOperationAsAbsent: true
+        )
+    }
+
+    static func accurateTranscribes(podcastLanguageCode: String?) -> Bool {
+        OpenCastParakeetModel.v2.transcribes(languageCode: podcastLanguageCode ?? fallbackLanguageCode)
+    }
+
+    func skipsAppleSpeech(podcastLanguageCode: String?) -> Bool {
+        resumableCheckpointEngine == .whisper
+            || accuratePlan(languageCode: podcastLanguageCode ?? Self.fallbackLanguageCode) != nil
+    }
 
     func resolve(
         requestedEngine: AdFreePassTranscriptionEngine,
@@ -17,18 +47,12 @@ struct EpisodeTranscriptionPlanResolver {
     ) async throws -> EpisodeTranscriptionPlan {
         switch requestedEngine {
         case .productDefault:
-            return try await resolveProductDefault(podcastLanguageCode: podcastLanguageCode)
-        case .selectedWhisperModel:
-            guard let modelSummary = transcriptionModels.installedSummary else {
-                throw EpisodeTranscriptionError.missingSpeechModel
+            if let accuratePlan = resolveAccurate(podcastLanguageCode: podcastLanguageCode) {
+                return accuratePlan
             }
-            return whisperPlan(
-                summary: modelSummary,
-                languageCode: Self.whisperRunLanguageCode,
-                isEngineStrict: true
-            )
+            return try await resolveWithoutAccurate(podcastLanguageCode: podcastLanguageCode)
         case .whisperTiny:
-            let modelSummary = try transcriptionModels.installedSummary(for: .fastTinyEnglish)
+            let modelSummary = try transcriptionModels.installedSummary(for: .whisperTiny)
             return whisperPlan(
                 summary: modelSummary,
                 languageCode: Self.whisperRunLanguageCode,
@@ -39,13 +63,25 @@ struct EpisodeTranscriptionPlanResolver {
         }
     }
 
-    private func resolveProductDefault(
+    /// A Parakeet checkpoint's model, then Accurate. It never waits.
+    func resolveAccurate(podcastLanguageCode: String?) -> EpisodeTranscriptionPlan? {
+        let languageCode = podcastLanguageCode ?? Self.fallbackLanguageCode
+        guard let accuratePlan = accuratePlan(languageCode: languageCode) else {
+            return nil
+        }
+        AdFreePassBackgroundRunLog.record(
+            "engine resolution accurate parakeet language=\(languageCode)"
+        )
+        return accuratePlan
+    }
+
+    func resolveWithoutAccurate(
         podcastLanguageCode: String?
     ) async throws -> EpisodeTranscriptionPlan {
         let languageCode = podcastLanguageCode ?? Self.fallbackLanguageCode
 
         if prefersRevocationDurableEngine {
-            guard let tinySummary = try? transcriptionModels.installedSummary(for: .fastTinyEnglish) else {
+            guard let tinySummary = installedSummary(for: .whisperTiny) else {
                 throw EpisodeTranscriptionError.missingSpeechModel
             }
             AdFreePassBackgroundRunLog.record(
@@ -79,7 +115,7 @@ struct EpisodeTranscriptionPlanResolver {
             )
         }
 
-        guard let tinySummary = try? transcriptionModels.installedSummary(for: .fastTinyEnglish) else {
+        guard let tinySummary = installedSummary(for: .whisperTiny) else {
             throw EpisodeTranscriptionError.missingSpeechModel
         }
 
@@ -88,6 +124,36 @@ struct EpisodeTranscriptionPlanResolver {
             languageCode: languageCode,
             isEngineStrict: false
         )
+    }
+
+    /// A resumable Whisper checkpoint stays on tiny; a Parakeet one keeps Parakeet while its model
+    /// is installed, whatever is selected.
+    private func accuratePlan(languageCode: String) -> EpisodeTranscriptionPlan? {
+        switch resumableCheckpointEngine {
+        case .whisper:
+            return nil
+        case .parakeet:
+            if let summary = installedSummary(for: .parakeet) {
+                return parakeetPlan(summary: summary, languageCode: languageCode)
+            }
+        case .appleSpeech, nil:
+            break
+        }
+
+        guard transcriptionModels.selectedChoice == .accurateParakeet,
+              Self.accurateTranscribes(podcastLanguageCode: languageCode),
+              let summary = installedSummary(for: .parakeet)
+        else {
+            return nil
+        }
+        return parakeetPlan(summary: summary, languageCode: languageCode)
+    }
+
+    private func installedSummary(for model: DownloadableTranscriptionModel) -> OpenCastWhisperModelInstalledSummary? {
+        if treatsModelsUnderOperationAsAbsent, transcriptionModels.isOperationRunning(for: model) {
+            return nil
+        }
+        return try? transcriptionModels.installedSummary(for: model)
     }
 
     private func strictApplePlan(podcastLanguageCode: String?) async throws -> EpisodeTranscriptionPlan {
@@ -138,6 +204,19 @@ struct EpisodeTranscriptionPlanResolver {
             languageCode: languageCode,
             runLanguageCode: Self.whisperRunLanguageCode,
             isEngineStrict: isEngineStrict
+        )
+    }
+
+    private func parakeetPlan(
+        summary: OpenCastWhisperModelInstalledSummary,
+        languageCode: String
+    ) -> EpisodeTranscriptionPlan {
+        EpisodeTranscriptionPlan(
+            runEngine: .parakeet,
+            modelIdentity: EpisodeTranscriptionModelIdentity(summary: summary),
+            languageCode: languageCode,
+            runLanguageCode: languageCode,
+            isEngineStrict: false
         )
     }
 

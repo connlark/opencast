@@ -1,71 +1,85 @@
 import Foundation
 import OpenCastTranscription
 
-/// `install` must durably flip the installed flag: the plan resolver re-checks
-/// `installedSummary(model:version:)`, and a fake that still throws there
+/// `install` must durably mark its model installed: the plan resolver re-checks
+/// `installedSummary(modelIdentifier:version:)`, and a fake that still throws there
 /// spins the request coordinator on the main actor and hangs the app.
-final class OpenCastUITestTranscriptionModelInstaller: TranscriptionModelInstalling, @unchecked Sendable {
+nonisolated final class OpenCastUITestTranscriptionModelInstaller: TranscriptionModelInstalling, @unchecked Sendable {
     private let lock = NSLock()
-    private var installed: Bool
+    private var installedModelIdentifiers: Set<String>
 
-    init(isInstalled: Bool) {
-        installed = isInstalled
+    init(installedModels: Set<DownloadableTranscriptionModel>) {
+        installedModelIdentifiers = Set(installedModels.map(\.modelIdentifier))
     }
 
-    func installedSummary(model: OpenCastWhisperModel, version: String) throws -> OpenCastWhisperModelInstalledSummary {
-        guard lock.withLock({ installed }) else {
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+        guard lock.withLock({ installedModelIdentifiers.contains(modelIdentifier) }),
+              let summary = Self.summary(modelIdentifier: modelIdentifier)
+        else {
             throw OpenCastTranscriptionError.modelNotInstalled(
-                modelIdentifier: model.rawValue,
+                modelIdentifier: modelIdentifier,
                 version: version
             )
         }
-        return summary(for: model)
+        return summary
     }
 
     func fetchManifest() async throws -> RemoteWhisperModelManifest {
         RemoteWhisperModelManifest(
             schemaVersion: 1,
             generatedAt: "2026-06-29T00:00:00Z",
-            models: OpenCastWhisperModel.allCases.map { model in
-                remoteModel(summary: summary(for: model))
+            models: DownloadableTranscriptionModel.allCases.compactMap { model in
+                Self.summary(modelIdentifier: model.modelIdentifier).map(Self.remoteModel(summary:))
             }
         )
     }
 
     func install(
         manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel,
+        modelIdentifier: String,
         version: String,
         progress: OpenCastWhisperModelInstallProgressHandler?
     ) async throws -> OpenCastWhisperModelInstalledSummary {
-        lock.withLock { installed = true }
-        return summary(for: model)
+        lock.withLock { _ = installedModelIdentifiers.insert(modelIdentifier) }
+        return try installedSummary(modelIdentifier: modelIdentifier, version: version)
     }
 
-    func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws {
-        lock.withLock { installed = false }
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        lock.withLock { _ = installedModelIdentifiers.remove(modelIdentifier) }
     }
 
-    private func summary(for model: OpenCastWhisperModel) -> OpenCastWhisperModelInstalledSummary {
-        switch model {
-        case .tinyEnglish:
+    func deleteInstalledModels(modelIdentifier: String) throws {
+        lock.withLock { _ = installedModelIdentifiers.remove(modelIdentifier) }
+    }
+
+    func deleteStagingDirectory() throws {}
+
+    func deleteAllInstalledModels() throws {
+        lock.withLock { installedModelIdentifiers.removeAll() }
+    }
+
+    private static func summary(modelIdentifier: String) -> OpenCastWhisperModelInstalledSummary? {
+        switch modelIdentifier {
+        case DownloadableTranscriptionModel.whisperTiny.modelIdentifier:
             OpenCastWhisperModelInstalledSummary(
-                modelIdentifier: model.rawValue,
-                version: model.defaultRemoteVersion,
+                modelIdentifier: modelIdentifier,
+                version: DownloadableTranscriptionModel.whisperTiny.version,
                 totalByteCount: 78_900_000,
                 treeSHA256: String(repeating: "b", count: 64)
             )
-        case .largeV3:
+        case DownloadableTranscriptionModel.parakeet.modelIdentifier:
             OpenCastWhisperModelInstalledSummary(
-                modelIdentifier: model.rawValue,
-                version: model.defaultRemoteVersion,
-                totalByteCount: 629_482_970,
-                treeSHA256: "20a910bd8ea9f94a3e4438780f6e2f0aa3bbcd3fc1f8e99fccb2d64b68935603"
+                modelIdentifier: modelIdentifier,
+                version: DownloadableTranscriptionModel.parakeet.version,
+                totalByteCount: 464_432_547,
+                treeSHA256: String(repeating: "e", count: 64)
             )
+        default:
+            nil
         }
     }
 
-    private func remoteModel(summary: OpenCastWhisperModelInstalledSummary) -> RemoteWhisperModel {
+    private static func remoteModel(summary: OpenCastWhisperModelInstalledSummary) -> RemoteWhisperModel {
         RemoteWhisperModel(
             modelID: summary.modelIdentifier,
             version: summary.version,

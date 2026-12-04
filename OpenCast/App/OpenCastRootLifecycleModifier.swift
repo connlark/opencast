@@ -30,6 +30,7 @@ struct OpenCastRootLifecycleModifier: ViewModifier {
         content
             .task {
                 appModel.setAutoDownloadsScene(autoDownloadSceneID, isActive: scenePhase == .active)
+                appModel.setParakeetPreparerInFront(scenePhase == .active)
                 appModel.configureBackgroundSessionExpirations(modelContext: modelContext)
                 appModel.startUnattendedQueueWorkObservation(modelContext: modelContext)
                 await performInitialSetup()
@@ -58,6 +59,7 @@ struct OpenCastRootLifecycleModifier: ViewModifier {
 
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
         appModel.isSceneActive = newPhase == .active
+        appModel.setParakeetPreparerInFront(newPhase == .active)
         let transcriptionInterruptionDecision = AdFreePassLifecycleInterruptionPolicy(
             scenePhase: newPhase,
             isProtectingBackgroundExecution: appModel.isProtectingLocalBackgroundWork

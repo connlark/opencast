@@ -84,22 +84,18 @@ enum AdFreePassAutoStartProbe {
             }
 
             let transcriptionEngine = requestedTranscriptionEngine ?? .productDefault
-            if transcriptionEngine == .whisperTiny {
-                _ = appModel.setTranscriptionModelChoice(.fastTinyEnglish, modelContext: modelContext)
-            }
 
-            if shouldInstallModel, !isModelInstalled(appModel.transcriptionModels.state) {
-                _ = appModel.setTranscriptionModelChoice(.fastTinyEnglish, modelContext: modelContext)
-                guard appModel.installTranscriptionModel() else {
+            if shouldInstallModel, !isModelInstalled(appModel.transcriptionModels.state(for: .whisperTiny)) {
+                guard appModel.installTranscriptionModel(.whisperTiny) else {
                     AdFreePassBackgroundRunLog.record("autostart model install start failed")
                     return
                 }
                 AdFreePassBackgroundRunLog.record("autostart model install started")
                 for installAttempt in 1...240 {
-                    if isModelInstalled(appModel.transcriptionModels.state) {
+                    if isModelInstalled(appModel.transcriptionModels.state(for: .whisperTiny)) {
                         break
                     }
-                    if case .failed(let message) = appModel.transcriptionModels.state {
+                    if case .failed(let message) = appModel.transcriptionModels.state(for: .whisperTiny) {
                         AdFreePassBackgroundRunLog.record("autostart model install failed error=\(message)")
                         return
                     }

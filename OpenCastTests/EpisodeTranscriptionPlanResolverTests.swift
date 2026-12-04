@@ -17,7 +17,7 @@ struct EpisodeTranscriptionPlanResolverTests {
         #expect(plan.languageCode == "en-US")
         #expect(plan.runLanguageCode == "en-US")
         #expect(!plan.isEngineStrict)
-        #expect(!plan.requiresInstalledWhisperModel)
+        #expect(plan.downloadedModel == nil)
         #expect(harness.provider.installRequests.isEmpty)
     }
 
@@ -73,7 +73,7 @@ struct EpisodeTranscriptionPlanResolverTests {
         #expect(plan.modelIdentity.modelIdentifier == OpenCastWhisperModel.tinyEnglish.rawValue)
         #expect(plan.runLanguageCode == "en")
         #expect(!plan.isEngineStrict)
-        #expect(plan.requiresInstalledWhisperModel)
+        #expect(plan.downloadedModel == .whisperTiny)
     }
 
     @Test("Unsupported locale falls back to whisper with the honest language code")
@@ -180,13 +180,13 @@ private final class FakeResolverModelInstaller: TranscriptionModelInstalling, @u
         self.isInstalled = isInstalled
     }
 
-    func installedSummary(model: OpenCastWhisperModel, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
         guard isInstalled,
-              summary.modelIdentifier == model.rawValue,
+              summary.modelIdentifier == modelIdentifier,
               summary.version == version
         else {
             throw OpenCastTranscriptionError.modelNotInstalled(
-                modelIdentifier: model.rawValue,
+                modelIdentifier: modelIdentifier,
                 version: version
             )
         }
@@ -199,7 +199,7 @@ private final class FakeResolverModelInstaller: TranscriptionModelInstalling, @u
 
     func install(
         manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel,
+        modelIdentifier: String,
         version: String,
         progress: OpenCastWhisperModelInstallProgressHandler?
     ) async throws -> OpenCastWhisperModelInstalledSummary {
@@ -207,7 +207,15 @@ private final class FakeResolverModelInstaller: TranscriptionModelInstalling, @u
         return summary
     }
 
-    func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws {
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        isInstalled = false
+    }
+
+    nonisolated func deleteInstalledModels(modelIdentifier: String) throws {}
+
+    nonisolated func deleteStagingDirectory() throws {}
+
+    func deleteAllInstalledModels() throws {
         isInstalled = false
     }
 }

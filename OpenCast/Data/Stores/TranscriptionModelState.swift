@@ -9,4 +9,13 @@ enum TranscriptionModelState: Equatable, Sendable {
     case repairAvailable(OpenCastWhisperModelInstalledSummary)
     case deleting
     case failed(String)
+
+    var installedSummary: OpenCastWhisperModelInstalledSummary? {
+        switch self {
+        case .installed(let summary), .repairAvailable(let summary):
+            summary
+        case .unknown, .notInstalled, .checking, .installing, .deleting, .failed:
+            nil
+        }
+    }
 }

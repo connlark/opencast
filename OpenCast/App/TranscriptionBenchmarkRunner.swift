@@ -46,6 +46,11 @@ nonisolated struct TranscriptionBenchmarkRunner: Sendable {
     var notes: String?
     var installsModelIfNeeded: Bool
 
+    static var isRequested: Bool {
+        ProcessInfo.processInfo.arguments.contains(requestArgument)
+            || ProcessInfo.processInfo.environment[requestEnvironmentKey] == "1"
+    }
+
     @concurrent
     static func runIfRequested() async {
         let processInfo = ProcessInfo.processInfo
@@ -60,8 +65,6 @@ nonisolated struct TranscriptionBenchmarkRunner: Sendable {
             return
         }
 
-        let isRequested = arguments.contains(requestArgument)
-            || environment[requestEnvironmentKey] == "1"
         guard isRequested else {
             return
         }

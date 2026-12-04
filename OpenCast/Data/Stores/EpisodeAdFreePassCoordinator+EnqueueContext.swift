@@ -7,7 +7,7 @@ extension EpisodeAdFreePassCoordinator {
         context: AdFreePassEnqueueContext,
         modelContext: ModelContext,
         transcriptionEngine: AdFreePassTranscriptionEngine = .productDefault,
-        podcastLanguageCode: String?,
+        podcastLanguageCode: @escaping @MainActor () -> String?,
         mode: AdDetectionMode,
         presentsKeyScreen: Bool = true,
         prepareBackgroundSession: @escaping @MainActor () -> Void = {},
@@ -38,7 +38,7 @@ extension EpisodeAdFreePassCoordinator {
         resolveEpisode: (String) -> EpisodeListItemSnapshot?,
         context: AdFreePassEnqueueContext,
         modelContext: ModelContext,
-        podcastLanguageCode: (String) -> String?,
+        podcastLanguageCode: @escaping (String) -> String?,
         refreshSkipZones: @escaping @MainActor (EpisodeListItemSnapshot) async -> Int
     ) {
         restorePersistedQueue(

@@ -6,6 +6,7 @@ import OpenCastCore
 import OpenCastPlayback
 import OpenCastTranscription
 import SwiftData
+import UIKit
 import UserNotifications
 
 @Observable
@@ -24,6 +25,7 @@ final class OpenCastAppModel {
     let downloadSettings: DownloadSettingsStore
     let upNextAutoAddSettings: UpNextAutoAddSettingsStore
     let transcriptionModels: TranscriptionModelStore
+    let parakeetPreparer: ParakeetModelPreparer
     let transcriptionEngineSettings: TranscriptionEngineSettingsStore
     let adDetectionSettings: AdDetectionSettingsStore
     let appleSpeechAssets: AppleSpeechAssetStore
@@ -320,6 +322,22 @@ final class OpenCastAppModel {
         self.appleSpeechAssets = appleSpeechAssets
         self.transcriptions = transcriptions
         transcriptions.episodeSearchIndexStore = resolvedLibrary.localCache
+        let parakeetPreparer = ParakeetModelPreparer {
+            let model = OpenCastParakeetModel.v2
+            try await ParakeetTranscriptionService(
+                model: model,
+                modelLocator: DownloadedWhisperModelLocator(modelIdentifier: model.modelIdentifier, version: model.version),
+                computeProfile: .backgroundSafe
+            ).prepare()
+        }
+        self.parakeetPreparer = parakeetPreparer
+        transcriptions.parakeetPreparer = parakeetPreparer
+        transcriptionModels.onAccurateInstallBegan = { [weak parakeetPreparer] in
+            parakeetPreparer?.markUnprepared()
+        }
+        parakeetPreparer.onPrepared = { [weak transcriptions] in
+            transcriptions?.noteParakeetModelPrepared()
+        }
         self.transcriptionRequests = EpisodeTranscriptionRequestCoordinator(
             library: resolvedLibrary,
             downloads: downloads,
@@ -675,6 +693,15 @@ final class OpenCastAppModel {
         self.adFreePass.allowsUnattendedWork = { [weak self] in
             self?.unattendedQueueWorkPolicy.allowsUnattendedWork ?? false
         }
+        self.transcriptions.isInFrontOrUnderCard = { [weak self] in
+            guard let self else {
+                return false
+            }
+            return applicationState() != .background || isProtectingLocalBackgroundWork
+        }
+        transcriptionModels.onAccurateChange = { [weak self] in
+            self?.updateParakeetPreparation()
+        }
         self.adFreePass.onKeyRequired = { [weak self] reason in
             self?.presentAnalysisKeyRequired(feature: .adDetection, reason: reason)
         }
@@ -711,7 +738,7 @@ final class OpenCastAppModel {
             )
         }
         transcriptGenerationBackgroundSession.installFraction = { [weak self] in
-            guard case .installing(let progress) = self?.transcriptionModels.state,
+            guard case .installing(let progress) = self?.transcriptionModels.state(for: .whisperTiny),
                   progress.totalByteCount > 0
             else {
                 return nil
@@ -1733,54 +1760,63 @@ final class OpenCastAppModel {
         }
     }
 
-    @discardableResult
-    func setTranscriptionModelChoice(
-        _ choice: TranscriptionModelChoice,
-        modelContext: ModelContext
-    ) -> Bool {
-        guard !transcriptions.hasActiveJob else {
-            transcriptionModels.fail("Finish or cancel the active transcript before changing the speech model.")
-            return false
-        }
+    func setParakeetPreparerInFront(_ isInFront: Bool) {
+        parakeetPreparer.isInFront = isInFront
+        updateParakeetPreparation()
+    }
 
-        return transcriptionModels.setSelectedChoice(choice, modelContext: modelContext)
+    private func updateParakeetPreparation() {
+        parakeetPreparer.update(
+            selectedChoice: transcriptionModels.selectedChoice,
+            modelState: transcriptionModels.state(for: .parakeet),
+            hasActiveJob: transcriptions.hasActiveJob
+        )
     }
 
     @discardableResult
-    func installTranscriptionModel() -> Bool {
+    func installTranscriptionModel(_ model: DownloadableTranscriptionModel) -> Bool {
         guard !transcriptions.hasActiveJob else {
-            transcriptionModels.fail("Finish or cancel the active transcript before installing the speech model.")
+            transcriptionModels.fail(
+                "Finish or cancel the active transcript before installing the speech model.",
+                for: model
+            )
             return false
         }
-        return transcriptionModels.installPinnedModel()
+        return transcriptionModels.install(model)
     }
 
-    func cancelTranscriptionModelInstall() {
-        transcriptionModels.cancelInstall()
+    func cancelTranscriptionModelInstall(_ model: DownloadableTranscriptionModel) {
+        transcriptionModels.cancelInstall(model)
     }
 
-    func checkTranscriptionModel() {
-        transcriptionModels.checkRemoteManifest()
+    func checkTranscriptionModel(_ model: DownloadableTranscriptionModel) {
+        transcriptionModels.checkRemoteManifest(model)
     }
 
     @discardableResult
-    func repairTranscriptionModel() -> Bool {
+    func repairTranscriptionModel(_ model: DownloadableTranscriptionModel) -> Bool {
         guard !transcriptions.hasActiveJob else {
-            transcriptionModels.fail("Finish or cancel the active transcript before repairing the speech model.")
+            transcriptionModels.fail(
+                "Finish or cancel the active transcript before repairing the speech model.",
+                for: model
+            )
             return false
         }
-        return transcriptionModels.repairPinnedModel()
+        return transcriptionModels.repair(model)
     }
 
-    func deleteTranscriptionModel() {
+    func deleteTranscriptionModel(_ model: DownloadableTranscriptionModel) {
         guard !transcriptions.hasActiveJob else {
-            transcriptionModels.fail("Finish or cancel the active transcript before deleting the speech model.")
+            transcriptionModels.fail(
+                "Finish or cancel the active transcript before deleting the speech model.",
+                for: model
+            )
             return
         }
 
         Task {
             await transcriptions.unloadRuntime()
-            transcriptionModels.deleteInstalledModel()
+            transcriptionModels.deleteInstalledModel(model)
         }
     }
 
@@ -1815,21 +1851,21 @@ final class OpenCastAppModel {
         }
     }
 
-    func requestTranscriptForCurrentEpisode(modelContext: ModelContext) {
-        guard let episode = currentPlaybackEpisodeSnapshot else {
-            return
-        }
+    func requestTranscript(for episode: EpisodeListItemSnapshot, modelContext: ModelContext) {
         transcriptionRequests.start(
             episode: episode,
             modelContext: modelContext,
             prepareBackgroundSession: { [weak self] in
-                self?.armTranscriptGenerationBackgroundSessionIfNeeded(episodeTitle: episode.title)
+                self?.armTranscriptGenerationBackgroundSessionIfNeeded(for: episode)
             }
         )
     }
 
-    func armTranscriptGenerationBackgroundSessionIfNeeded(episodeTitle: String) {
-        guard !transcriptionEngineSettings.prefersAppleSpeech,
+    func armTranscriptGenerationBackgroundSessionIfNeeded(for episode: EpisodeListItemSnapshot) {
+        guard !transcriptionEngineSettings.prefersAppleSpeech
+                || generateTranscriptResolver(for: episode).skipsAppleSpeech(
+                    podcastLanguageCode: podcastLanguageCode(forPodcastID: episode.podcastID)
+                ),
               !transcriptGenerationBackgroundSession.isArmed,
               !adFreePassBackgroundSession.isArmed,
               !remoteTranscriptionBackgroundSession.isArmed,
@@ -1838,7 +1874,45 @@ final class OpenCastAppModel {
             return
         }
 
-        transcriptGenerationBackgroundSession.arm(episodeTitle: episodeTitle)
+        transcriptGenerationBackgroundSession.arm(episodeTitle: episode.title)
+    }
+
+    /// With Accurate selected for a show it covers, Generate either transcribes with it or asks
+    /// first, so tiny's state does not hide the tap.
+    func generateTranscriptRequiresTinyModel(podcastID: String) -> Bool {
+        guard !appleSpeechAssets.isTranscriberAvailable else {
+            return false
+        }
+        return transcriptionModels.selectedChoice != .accurateParakeet
+            || !EpisodeTranscriptionPlanResolver.accurateTranscribes(
+                podcastLanguageCode: podcastLanguageCode(forPodcastID: podcastID)
+            )
+    }
+
+    func generateTranscriptQuestion(for episode: EpisodeListItemSnapshot) -> GenerateTranscriptQuestion? {
+        guard transcriptionModels.selectedChoice == .accurateParakeet,
+              EpisodeTranscriptionPlanResolver.accurateTranscribes(
+                  podcastLanguageCode: podcastLanguageCode(forPodcastID: episode.podcastID)
+              ),
+              generateTranscriptStartsLocalRun(for: episode.episodeID)
+        else {
+            return nil
+        }
+        if transcriptionModels.isOperationRunning(for: .parakeet) {
+            return .accurateStillDownloading
+        }
+        return (try? transcriptionModels.installedSummary(for: .parakeet)) == nil ? .downloadAccurate : nil
+    }
+
+    /// A Whisper checkpoint resumes on tiny, unasked.
+    private func generateTranscriptStartsLocalRun(for episodeID: String) -> Bool {
+        if let request = transcriptionRequests.request,
+           request.episodeID == episodeID,
+           !request.phase.isTerminal {
+            return false
+        }
+        return !transcriptions.isActivelyTranscribing(episodeID: episodeID)
+            && transcriptions.resumableCheckpointEngine(for: episodeID) != .whisper
     }
 
     func dismissTranscriptionRequest(id: UUID) {
@@ -1946,15 +2020,7 @@ final class OpenCastAppModel {
         defer {
             transcriptions.releaseLocalWork(localReservation)
         }
-        // Fresh Generate runs follow the global engine preference. An
-        // interrupted Whisper checkpoint remains on Whisper so Resume keeps
-        // its promise.
-        let resolver = EpisodeTranscriptionPlanResolver(
-            transcriptionModels: transcriptionModels,
-            appleSpeechAssets: appleSpeechAssets,
-            prefersRevocationDurableEngine: !transcriptionEngineSettings.prefersAppleSpeech
-                || transcriptions.hasResumableWhisperCheckpoint(for: episode.episodeID)
-        )
+        let resolver = generateTranscriptResolver(for: episode)
         do {
             let plan = try await resolver.resolve(
                 requestedEngine: .productDefault,
@@ -1976,12 +2042,22 @@ final class OpenCastAppModel {
             )
         } catch {
             transcriptions.load(modelContext: modelContext)
-            transcriptionModels.fail(error.localizedDescription)
+            transcriptionModels.fail(error.localizedDescription, for: .whisperTiny)
         }
     }
 
     func podcastLanguageCode(forPodcastID podcastID: String) -> String? {
         library.podcastCache(for: podcastID)?.languageCode
+    }
+
+    private func generateTranscriptResolver(for episode: EpisodeListItemSnapshot) -> EpisodeTranscriptionPlanResolver {
+        EpisodeTranscriptionPlanResolver.forGenerate(
+            episodeID: episode.episodeID,
+            transcriptionModels: transcriptionModels,
+            appleSpeechAssets: appleSpeechAssets,
+            transcriptionEngineSettings: transcriptionEngineSettings,
+            transcriptions: transcriptions
+        )
     }
 
     func improveTranscriptWithAppleSpeech(episodeID: String, modelContext: ModelContext) {
@@ -2103,14 +2179,16 @@ final class OpenCastAppModel {
             return adFreePassPresentationOverride
         }
 
+        let episode = currentPlaybackEpisodeSnapshot
         return adFreePass.presentation(
-            for: currentPlaybackEpisodeSnapshot,
+            for: episode,
             downloads: downloads,
             transcriptionModels: transcriptionModels,
             appleSpeechAssets: appleSpeechAssets,
             transcriptions: transcriptions,
             adAnalyses: adAnalyses,
-            currentZoneCount: playback.skipZones.count
+            currentZoneCount: playback.skipZones.count,
+            podcastLanguageCode: episode.flatMap { podcastLanguageCode(forPodcastID: $0.podcastID) }
         )
     }
 
@@ -2163,7 +2241,7 @@ final class OpenCastAppModel {
             context: adFreePassEnqueueContext,
             modelContext: modelContext,
             transcriptionEngine: transcriptionEngine,
-            podcastLanguageCode: podcastLanguageCode(forPodcastID: episode.podcastID),
+            podcastLanguageCode: { [weak self] in self?.podcastLanguageCode(forPodcastID: episode.podcastID) },
             mode: mode,
             presentsKeyScreen: presentsKeyScreen,
             prepareBackgroundSession: { [weak self] in
@@ -2239,6 +2317,10 @@ final class OpenCastAppModel {
     /// Read at each decision about unattended queue work, never kept.
     @ObservationIgnored var isLowPowerModeEnabled: @MainActor () -> Bool = {
         ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
+    /// UIKit's, not a scene's phase: a CarPlay-only launch has no phone scene to report one.
+    @ObservationIgnored var applicationState: @MainActor () -> UIApplication.State = {
+        UIApplication.shared.applicationState
     }
     @ObservationIgnored var unattendedQueueWorkPlaybackStateOverride: PlaybackState?
     @ObservationIgnored var unattendedQueueWorkObservationTask: Task<Void, Never>?
@@ -3561,7 +3643,7 @@ final class OpenCastAppModel {
             origin: .auto,
             context: adFreePassEnqueueContext,
             modelContext: modelContext,
-            podcastLanguageCode: podcastLanguageCode(forPodcastID: episode.podcastID),
+            podcastLanguageCode: { [weak self] in self?.podcastLanguageCode(forPodcastID: episode.podcastID) },
             mode: adDetectionSettings.mode ?? .onDevice,
             refreshSkipZones: { [weak self] in
                 await self?.skipZones.zoneCountAfterPass(for: episode) ?? 0
@@ -3599,7 +3681,7 @@ final class OpenCastAppModel {
         return current
     }
 
-    private var currentPlaybackEpisodeSnapshot: EpisodeListItemSnapshot? {
+    var currentPlaybackEpisodeSnapshot: EpisodeListItemSnapshot? {
         guard let episode = playback.currentEpisode else {
             return nil
         }

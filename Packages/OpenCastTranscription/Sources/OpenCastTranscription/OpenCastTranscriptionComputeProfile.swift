@@ -30,6 +30,14 @@ public enum OpenCastTranscriptionComputeProfile: String, Sendable, Equatable {
         }
     }
 
+    var parakeetComputeUnits: MLComputeUnits {
+        #if targetEnvironment(simulator)
+        .cpuOnly
+        #else
+        self == .cpuOnly ? .cpuOnly : .all
+        #endif
+    }
+
     public var logDescription: String {
         switch self {
         case .backgroundSafe:

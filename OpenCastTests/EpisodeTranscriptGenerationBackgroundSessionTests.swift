@@ -81,7 +81,7 @@ struct EpisodeTranscriptGenerationBackgroundSessionTests {
         #expect(handle.titleUpdates.last?.title == "Generating Transcript")
         #expect(handle.titleUpdates.last?.subtitle == "Downloading episode...")
 
-        session.notePhase(.preparingWhisper)
+        session.notePhase(.preparingTranscript)
         #expect(handle.progress.completedUnitCount == 150)
         #expect(handle.titleUpdates.last?.subtitle == "Preparing the speech model...")
 

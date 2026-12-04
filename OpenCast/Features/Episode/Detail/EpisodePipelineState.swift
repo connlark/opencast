@@ -19,6 +19,7 @@ struct EpisodePipelineState: Equatable {
     static let analyzingTitle = "Detecting ads…"
     static let analysisFailedTitle = "Ad detection didn't finish"
     static let cloudUnavailableTitle = "Cloud detection unavailable"
+    static let preparingModelDetail = "Preparing speech model…"
 
     static let downloadFailedMessage = "The download couldn't finish."
     static let downloadMissingMessage = "The downloaded file is missing."
@@ -196,10 +197,7 @@ struct EpisodePipelineState: Equatable {
         case .running(let progress):
             return EpisodePipelineState(
                 title: transcribingTitle,
-                steps: [EpisodePipelineStep(
-                    kind: .transcribe,
-                    status: .running(fraction: progress.fractionCompleted, detail: transcribingDetail(progress))
-                )],
+                steps: [EpisodePipelineStep(kind: .transcribe, status: transcribingStatus(progress))],
                 footnote: nil,
                 action: .cancelTranscription
             )
@@ -271,11 +269,7 @@ struct EpisodePipelineState: Equatable {
         case .transcribing(let progress):
             return EpisodePipelineState(
                 title: passTitle,
-                steps: passSteps(
-                    download: .done,
-                    transcribe: .running(fraction: progress.fractionCompleted, detail: transcribingDetail(progress)),
-                    detect: .waiting
-                ),
+                steps: passSteps(download: .done, transcribe: transcribingStatus(progress), detect: .waiting),
                 footnote: nil,
                 action: .cancelPass
             )
@@ -437,9 +431,9 @@ struct EpisodePipelineState: Equatable {
 
     private static func preparingModelState(fraction: Double?) -> EpisodePipelineState {
         let detail = if let fraction {
-            "Preparing speech model… \(Int((fraction * 100).rounded()))%"
+            "\(preparingModelDetail) \(Int((fraction * 100).rounded()))%"
         } else {
-            "Preparing speech model…"
+            preparingModelDetail
         }
         return EpisodePipelineState(
             title: passTitle,
@@ -501,6 +495,12 @@ struct EpisodePipelineState: Equatable {
             return nil
         }
         return min(max(Double(record.bytesReceived) / Double(expected), 0), 1)
+    }
+
+    private static func transcribingStatus(_ progress: EpisodeTranscriptionProgress) -> EpisodePipelineStepStatus {
+        progress.isPreparingModel
+            ? .running(fraction: nil, detail: preparingModelDetail)
+            : .running(fraction: progress.fractionCompleted, detail: transcribingDetail(progress))
     }
 
     private static func transcribingDetail(_ progress: EpisodeTranscriptionProgress) -> String? {

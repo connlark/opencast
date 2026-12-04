@@ -3,7 +3,6 @@ import SwiftUI
 struct OnboardingTranscriptionModelSetupPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    let selectedChoice: TranscriptionModelChoice
     let modelState: TranscriptionModelState
     let onInstall: () -> Void
 
@@ -88,7 +87,7 @@ struct OnboardingTranscriptionModelSetupPage: View {
         case .installing:
             "Installing in the background"
         case .installed:
-            selectedChoice == .fastTinyEnglish ? "Tiny model ready" : "\(selectedChoice.title) model ready"
+            "Tiny model ready"
         case .repairAvailable:
             "Model needs repair"
         case .deleting:
@@ -129,17 +128,15 @@ struct OnboardingTranscriptionModelSetupPage: View {
 
     private var showsInstallButton: Bool {
         switch modelState {
-        case .checking, .installing, .deleting:
+        case .checking, .installing, .deleting, .installed:
             false
-        case .installed:
-            selectedChoice != .fastTinyEnglish
         case .unknown, .notInstalled, .repairAvailable, .failed:
             true
         }
     }
 
     private var installButtonTitle: String {
-        if case .repairAvailable = modelState, selectedChoice == .fastTinyEnglish {
+        if case .repairAvailable = modelState {
             return "Repair Tiny Model"
         }
 

@@ -9,9 +9,9 @@ struct EpisodeTranscriptGenerationProgressMapperTests {
     func phaseFlowMapsToSettledUnitBands() {
         #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .downloading) == 20)
         #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .downloading, stageElapsed: 1_000) == 140)
-        #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .preparingWhisper) == 150)
-        #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .preparingWhisper, installFraction: 0.5) == 200)
-        #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .preparingWhisper, installFraction: 2) == 250)
+        #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .preparingTranscript) == 150)
+        #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .preparingTranscript, installFraction: 0.5) == 200)
+        #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .preparingTranscript, installFraction: 2) == 250)
         #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .transcribingWhisper) == 250)
         #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .transcribingWhisper, transcriptionFraction: 0.5) == 600)
         #expect(EpisodeTranscriptGenerationProgressMapper.units(for: .transcribingAppleSpeech, transcriptionFraction: 0.5) == 600)
@@ -24,7 +24,7 @@ struct EpisodeTranscriptGenerationProgressMapperTests {
         var mapper = EpisodeTranscriptGenerationProgressMapper()
 
         #expect(mapper.update(for: .transcribingWhisper, transcriptionFraction: 0.5) == 600)
-        #expect(mapper.update(for: .preparingWhisper, installFraction: 1) == 600)
+        #expect(mapper.update(for: .preparingTranscript, installFraction: 1) == 600)
         #expect(mapper.update(for: .transcribingWhisper, transcriptionFraction: 0.4) == 600)
         #expect(mapper.update(for: .transcribingWhisper, transcriptionFraction: 0.6) == 670)
         #expect(mapper.update(for: .completed) == 1_000)

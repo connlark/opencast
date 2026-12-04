@@ -107,10 +107,10 @@ final class OpenCastAppRuntime {
             let transcriptionModels = launchConfiguration.usesInMemoryStore
                 ? TranscriptionModelStore(
                     installer: OpenCastUITestTranscriptionModelInstaller(
-                        isInstalled: launchConfiguration.seedsTranscriptionModelInstalled
+                        installedModels: launchConfiguration.seedsTranscriptionModelInstalled ? [.whisperTiny] : []
                     )
                 )
-                : TranscriptionModelStore()
+                : TranscriptionModelStore(removesRetiredInstalls: !Self.launchRunsTranscriptionModelHarness)
             let syncStatus = Self.syncStatusStore(launchConfiguration: launchConfiguration)
             let appleSpeechAssets = Self.makeAppleSpeechAssetStore()
             let transcriptions = Self.transcriptionStore(launchConfiguration: launchConfiguration)
@@ -377,6 +377,16 @@ final class OpenCastAppRuntime {
             gate: launchConfiguration.uiTestAnalysisKeyTestGated ? AnalysisKeyTestReleaseGate() : nil,
             tierAnswer: launchConfiguration.uiTestAnalysisTransport?.tierAnswer ?? .inconclusive
         )
+    }
+
+    /// These runners install models on the shared root through installers of their own.
+    private static var launchRunsTranscriptionModelHarness: Bool {
+        #if DEBUG
+        if TranscriptionProofRunner.isRequested {
+            return true
+        }
+        #endif
+        return TranscriptionBenchmarkRunner.isRequested
     }
 
     private static func makeAppleSpeechAssetStore() -> AppleSpeechAssetStore {

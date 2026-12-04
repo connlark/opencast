@@ -268,7 +268,8 @@ final class EpisodeTranscriptGenerationBackgroundSession {
         case .interrupted, .cancelled, .failed:
             handle.updateTitle(Self.title, subtitle: Self.pausedSubtitle)
             complete(handle, success: false)
-        case .downloading, .preparingWhisper, .transcribingWhisper, .transcribingAppleSpeech:
+        case .downloading, .preparingTranscript, .transcribingWhisper, .transcribingAppleSpeech,
+             .transcribingParakeet:
             return
         }
         resetRunState(keepsForegroundOnly: false)
@@ -354,9 +355,9 @@ final class EpisodeTranscriptGenerationBackgroundSession {
         switch phase {
         case .downloading:
             "Downloading episode..."
-        case .preparingWhisper:
+        case .preparingTranscript:
             "Preparing the speech model..."
-        case .transcribingWhisper, .transcribingAppleSpeech:
+        case .transcribingWhisper, .transcribingAppleSpeech, .transcribingParakeet:
             "Transcribing..."
         case .completed:
             "Transcript ready"
@@ -387,12 +388,14 @@ extension EpisodeTranscriptionRequestPhase {
         switch self {
         case .downloading:
             "downloading"
-        case .preparingWhisper:
-            "preparingWhisper"
+        case .preparingTranscript:
+            "preparingTranscript"
         case .transcribingWhisper:
             "transcribingWhisper"
         case .transcribingAppleSpeech:
             "transcribingAppleSpeech"
+        case .transcribingParakeet:
+            "transcribingParakeet"
         case .completed:
             "completed"
         case .interrupted:

@@ -7,20 +7,6 @@ import Testing
 @MainActor
 @Suite("Transcription model store")
 struct TranscriptionModelStoreTests {
-    @Test("Fast model requires remote install")
-    func fastModelRequiresRemoteInstall() throws {
-        let container = try OpenCastModelContainerFactory.make(inMemory: true)
-        let context = ModelContext(container)
-        let store = TranscriptionModelStore(installer: FakeTranscriptionModelInstaller(isInstalled: false))
-
-        #expect(store.setSelectedChoice(.fastTinyEnglish, modelContext: context))
-
-        #expect(store.selectedChoice == .fastTinyEnglish)
-        #expect(!store.canStartTranscription)
-        #expect(store.installedSummary == nil)
-        #expect(store.state == .notInstalled)
-    }
-
     @Test("Default model choice is fast tiny and stored explicit choice is respected")
     func defaultChoiceIsFastTinyAndStoredChoiceWins() throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
@@ -31,62 +17,128 @@ struct TranscriptionModelStoreTests {
 
         #expect(TranscriptionModelChoice.defaultChoice == .fastTinyEnglish)
         #expect(defaultStore.selectedChoice == .fastTinyEnglish)
-        #expect(defaultStore.setSelectedChoice(.accurateLargeV3, modelContext: context))
+        try defaultStore.setSelectedChoice(.accurateParakeet, modelContext: context)
 
         let reloadedStore = TranscriptionModelStore(installer: FakeTranscriptionModelInstaller(isInstalled: false))
         reloadedStore.load(modelContext: context)
 
-        #expect(reloadedStore.selectedChoice == .accurateLargeV3)
+        #expect(reloadedStore.selectedChoice == .accurateParakeet)
     }
 
-    @Test("Active transcription blocks model choice changes with message")
-    func activeTranscriptionBlocksModelChoiceChangesWithMessage() async throws {
-        let container = try OpenCastModelContainerFactory.make(inMemory: true)
-        let context = ModelContext(container)
-        let temporaryDirectory = try makeTemporaryDirectory()
-        let audioURL = try writeAudioPlaceholder(in: temporaryDirectory, contents: "active model choice audio")
-        let installer = FakeTranscriptionModelInstaller(isInstalled: true)
-        let transcriptionModels = TranscriptionModelStore(installer: installer)
-        let blockingTranscriber = BlockingModelChoiceEpisodeTranscriber()
-        let transcriptions = EpisodeTranscriptionStore(
-            transcriber: blockingTranscriber,
-            fileStore: EpisodeTranscriptFileStore(baseDirectory: temporaryDirectory)
-        )
-        let appModel = OpenCastAppModel(
-            transcriptionModels: transcriptionModels,
-            transcriptions: transcriptions,
-            allowsAutomaticFeedRefresh: false
-        )
-        transcriptionModels.load(modelContext: context)
-        let episode = makeEpisode(episodeID: "active-model-choice")
-        let record = completedDownloadRecord(episode: episode)
-
-        transcriptions.startTranscription(
-            episode,
-            downloadRecord: record,
-            localFileURL: audioURL,
-            modelSummary: installer.summary,
+    @Test("A stored large-v3 choice loads as Fast")
+    func storedLargeV3ChoiceLoadsAsFast() throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        try LocalPreferenceRecord.upsert(
+            key: TranscriptionModelStore.modelChoicePreferenceKey,
+            value: "accurateLargeV3",
             modelContext: context
         )
+        try context.save()
+        let store = TranscriptionModelStore(installer: FakeTranscriptionModelInstaller(isInstalled: false))
 
-        #expect(await waitUntil { blockingTranscriber.requestCount == 1 })
-        #expect(!appModel.setTranscriptionModelChoice(.fastTinyEnglish, modelContext: context))
-        if case .failed(let message) = transcriptionModels.state {
-            #expect(message == "Finish or cancel the active transcript before changing the speech model.")
-        } else {
-            Issue.record("Expected failed model-choice state, got \(transcriptionModels.state).")
+        store.load(modelContext: context)
+
+        #expect(store.selectedChoice == .fastTinyEnglish)
+    }
+
+    @Test("Loading removes large-v3 and the staging folder and keeps tiny installed")
+    func loadingRemovesLargeV3AndStaging() async throws {
+        let root = try makeTemporaryDirectory()
+        try writeInstalledModel("openai_whisper-tiny.en", version: "20260712_49MB-v3-w8", in: root)
+        try writeInstalledModel("openai_whisper-large-v3-v20240930_626MB", version: "20240930_626MB-v1", in: root)
+        try FileManager.default.createDirectory(
+            at: root.appending(path: ".staging/interrupted-download"),
+            withIntermediateDirectories: true
+        )
+        let store = TranscriptionModelStore(installer: remoteInstaller(root: root))
+
+        store.load(modelContext: ModelContext(try OpenCastModelContainerFactory.make(inMemory: true)))
+
+        #expect(store.state(for: .whisperTiny).installedSummary?.modelIdentifier == "openai_whisper-tiny.en")
+        #expect(await waitUntil { contents(of: root) == ["openai_whisper-tiny.en"] })
+    }
+
+    @Test(
+        "An install or a delete asked for during the launch removal starts only after it ends",
+        arguments: [
+            (OperationDuringLaunchRemoval.install, ["launch removal", "install"]),
+            (.deleteModel, ["launch removal", "delete model"]),
+            (.deleteEveryModel, ["launch removal", "delete every model"]),
+        ]
+    )
+    func operationsWaitForTheLaunchRemoval(
+        operation: OperationDuringLaunchRemoval,
+        expectedEvents: [String]
+    ) async throws {
+        let installer = HeldLaunchRemovalModelInstaller()
+        let store = TranscriptionModelStore(installer: installer)
+        store.load(modelContext: ModelContext(try OpenCastModelContainerFactory.make(inMemory: true)))
+        #expect(await waitUntil { installer.hasStartedRemoval })
+
+        switch operation {
+        case .install:
+            #expect(store.install(.parakeet))
+        case .deleteModel:
+            store.deleteInstalledModel(.parakeet)
+        case .deleteEveryModel:
+            Task { try? await store.deleteAllInstalledModels() }
         }
-
-        #expect(!appModel.installTranscriptionModel())
-        #expect(installer.requestedInstallModel == nil)
-        #expect(transcriptionModels.selectedChoice == .fastTinyEnglish)
-        if case .failed(let message) = transcriptionModels.state {
-            #expect(message == "Finish or cancel the active transcript before installing the speech model.")
-        } else {
-            Issue.record("Expected failed model-install state, got \(transcriptionModels.state).")
+        for _ in 0..<20 {
+            await Task.yield()
         }
+        installer.releaseRemoval()
 
-        await transcriptions.unloadRuntime()
+        #expect(await waitUntil { installer.events.count == 2 })
+        #expect(installer.events == expectedEvents)
+    }
+
+    @Test("An install asked for before the store loads starts the launch removal and starts only after it ends")
+    func anInstallBeforeLoadStartsTheLaunchRemovalAndWaitsForIt() async throws {
+        let installer = HeldLaunchRemovalModelInstaller()
+        let store = TranscriptionModelStore(installer: installer)
+
+        #expect(store.install(.parakeet))
+        #expect(await waitUntil { installer.hasStartedRemoval })
+        store.load(modelContext: ModelContext(try OpenCastModelContainerFactory.make(inMemory: true)))
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+        #expect(installer.events.isEmpty)
+        installer.releaseRemoval()
+
+        #expect(await waitUntil { installer.events.count == 2 })
+        #expect(installer.events == ["launch removal", "install"])
+    }
+
+    @Test("Deleting every model empties the models root")
+    func deletingEveryModelEmptiesTheRoot() async throws {
+        let root = try makeTemporaryDirectory()
+        try writeInstalledModel("openai_whisper-tiny.en", version: "20260712_49MB-v3-w8", in: root)
+        try writeInstalledModel("parakeet-tdt-0.6b-v2", version: "20250925_464MB-v1", in: root)
+        let store = TranscriptionModelStore(installer: remoteInstaller(root: root))
+        store.loadLocalStatus()
+
+        try await store.deleteAllInstalledModels()
+
+        #expect(contents(of: root) == [])
+        #expect(store.state(for: .parakeet) == .notInstalled)
+    }
+
+    @Test("Deleting every model during an install leaves the root empty once that install has ended")
+    func deletingEveryModelWaitsForAnInstallToEnd() async throws {
+        let root = try makeTemporaryDirectory()
+        let installer = LateFinishingModelInstaller(rootDirectory: root)
+        let store = TranscriptionModelStore(installer: installer)
+        #expect(store.install(.parakeet))
+        #expect(await waitUntil { installer.hasStartedInstall })
+
+        let deletion = Task { try await store.deleteAllInstalledModels() }
+        #expect(await waitUntil { installer.wasCancelled })
+        await installer.finish.release()
+        try await deletion.value
+        #expect(await waitUntil { installer.hasFinishedInstall })
+
+        #expect(contents(of: root) == [])
     }
 
     @Test("Install progress updates state and finishes installed")
@@ -94,17 +146,17 @@ struct TranscriptionModelStoreTests {
         let installer = FakeTranscriptionModelInstaller(isInstalled: false)
         let store = TranscriptionModelStore(installer: installer)
 
-        #expect(store.installPinnedModel())
+        #expect(store.install(.whisperTiny))
 
         #expect(await waitUntil {
-            if case .installing(let progress) = store.state {
+            if case .installing(let progress) = store.state(for: .whisperTiny) {
                 progress.totalByteCount == 10
             } else {
                 false
             }
         })
         #expect(await waitUntil {
-            if case .installed(let summary) = store.state {
+            if case .installed(let summary) = store.state(for: .whisperTiny) {
                 summary.treeSHA256 == installer.summary.treeSHA256
             } else {
                 false
@@ -117,16 +169,16 @@ struct TranscriptionModelStoreTests {
         let installer = FakeTranscriptionModelInstaller(isInstalled: false)
         installer.installDelay = .seconds(60)
         let store = TranscriptionModelStore(installer: installer)
-        #expect(store.installPinnedModel())
+        #expect(store.install(.whisperTiny))
         #expect(await waitUntil { installer.installRequestCount == 1 })
-        store.cancelInstall()
-        #expect(await waitUntil { store.state == .notInstalled })
+        store.cancelInstall(.whisperTiny)
+        #expect(await waitUntil { store.state(for: .whisperTiny) == .notInstalled })
         #expect(installer.emitLateProgress())
         #expect(await waitUntil { installer.lateProgressDeliveryAcknowledged })
-        #expect(store.state == .notInstalled)
+        #expect(store.state(for: .whisperTiny) == .notInstalled)
 
         installer.installDelay = .milliseconds(40)
-        #expect(store.installPinnedModel())
+        #expect(store.install(.whisperTiny))
         #expect(await waitUntil { installer.isInstalled })
         #expect(installer.installRequestCount == 2)
     }
@@ -136,7 +188,7 @@ struct TranscriptionModelStoreTests {
         let installer = FakeTranscriptionModelInstaller(isInstalled: false)
         var store: TranscriptionModelStore? = TranscriptionModelStore(installer: installer)
         weak let releasedStore = store
-        #expect(store?.installPinnedModel() == true)
+        #expect(store?.install(.whisperTiny) == true)
         store = nil
         #expect(releasedStore != nil)
         #expect(await waitUntil { releasedStore == nil })
@@ -144,16 +196,17 @@ struct TranscriptionModelStoreTests {
         #expect(installer.emitLateProgress())
     }
 
-    @Test("Starting install reports false while another model operation is active")
-    func startingInstallReportsFalseWhileAnotherModelOperationIsActive() async {
+    @Test("Only the same model's running operation refuses an install")
+    func onlyTheSameModelsOperationRefusesAnInstall() async {
         let installer = FakeTranscriptionModelInstaller(isInstalled: false)
         let store = TranscriptionModelStore(installer: installer)
 
-        #expect(store.installPinnedModel())
-        #expect(!store.installPinnedModel())
+        #expect(store.install(.whisperTiny))
+        #expect(!store.install(.whisperTiny))
+        #expect(store.install(.parakeet))
 
         #expect(await waitUntil {
-            if case .installed = store.state {
+            if case .installed = store.state(for: .whisperTiny) {
                 true
             } else {
                 false
@@ -164,8 +217,6 @@ struct TranscriptionModelStoreTests {
 
     @Test("Installing fast model uses tiny remote release")
     func installingFastModelUsesTinyRemoteRelease() async throws {
-        let container = try OpenCastModelContainerFactory.make(inMemory: true)
-        let context = ModelContext(container)
         let summary = OpenCastWhisperModelInstalledSummary(
             modelIdentifier: OpenCastWhisperModel.tinyEnglish.rawValue,
             version: OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion,
@@ -175,17 +226,16 @@ struct TranscriptionModelStoreTests {
         let installer = FakeTranscriptionModelInstaller(isInstalled: false, summary: summary)
         let store = TranscriptionModelStore(installer: installer)
 
-        #expect(store.setSelectedChoice(.fastTinyEnglish, modelContext: context))
-        #expect(store.installPinnedModel())
+        #expect(store.install(.whisperTiny))
 
         #expect(await waitUntil {
-            if case .installed(let installedSummary) = store.state {
+            if case .installed(let installedSummary) = store.state(for: .whisperTiny) {
                 installedSummary.modelIdentifier == OpenCastWhisperModel.tinyEnglish.rawValue
             } else {
                 false
             }
         })
-        #expect(installer.requestedInstallModel == .tinyEnglish)
+        #expect(installer.requestedInstallModelIdentifier == OpenCastWhisperModel.tinyEnglish.rawValue)
         #expect(installer.requestedInstallVersion == OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion)
     }
 
@@ -209,15 +259,46 @@ struct TranscriptionModelStoreTests {
             manifestSummary: remote
         ))
 
-        store.checkRemoteManifest()
+        store.checkRemoteManifest(.whisperTiny)
 
         #expect(await waitUntil {
-            if case .repairAvailable(let summary) = store.state {
+            if case .repairAvailable(let summary) = store.state(for: .whisperTiny) {
                 summary.treeSHA256 == installed.treeSHA256
             } else {
                 false
             }
         })
+    }
+
+    @Test("A manifest check that fails leaves an installed model installed in memory")
+    func failedCheckLeavesTheModelInstalledInMemory() async {
+        let store = TranscriptionModelStore(installer: FakeTranscriptionModelInstaller(
+            isInstalled: true,
+            summary: OpenCastWhisperModelInstalledSummary(
+                modelIdentifier: "parakeet-tdt-0.6b-v2",
+                version: "20250925_464MB-v1",
+                totalByteCount: 10,
+                treeSHA256: String(repeating: "e", count: 64)
+            ),
+            manifestSummary: OpenCastWhisperModelInstalledSummary(
+                modelIdentifier: "openai_whisper-tiny.en",
+                version: "20260712_49MB-v3-w8",
+                totalByteCount: 10,
+                treeSHA256: String(repeating: "a", count: 64)
+            )
+        ))
+        store.loadLocalStatus()
+
+        store.checkRemoteManifest(.parakeet)
+
+        #expect(await waitUntil {
+            if case .failed = store.state(for: .parakeet) {
+                true
+            } else {
+                false
+            }
+        })
+        #expect(store.isKnownInstalled(.parakeet))
     }
 
     @Test("A throwing delete leaves failed, not a stranded deleting spinner")
@@ -227,10 +308,10 @@ struct TranscriptionModelStoreTests {
         let store = TranscriptionModelStore(installer: installer)
         store.loadLocalStatus()
 
-        store.deleteInstalledModel()
+        store.deleteInstalledModel(.whisperTiny)
 
         #expect(await waitUntil {
-            if case .failed = store.state {
+            if case .failed = store.state(for: .whisperTiny) {
                 true
             } else {
                 false
@@ -238,46 +319,32 @@ struct TranscriptionModelStoreTests {
         })
     }
 
-    @Test("A throwing immediate delete rethrows and leaves failed, not deleting")
-    func throwingImmediateDeleteRethrowsAndLeavesFailedState() {
+    @Test("A throwing delete of every model rethrows and leaves failed, not deleting")
+    func throwingDeleteOfEveryModelRethrowsAndLeavesFailedState() async {
         let installer = FakeTranscriptionModelInstaller(isInstalled: true)
         installer.deleteError = CocoaError(.fileWriteNoPermission)
         let store = TranscriptionModelStore(installer: installer)
         store.loadLocalStatus()
 
-        #expect(throws: CocoaError.self) {
-            try store.deleteInstalledModelImmediately()
+        await #expect(throws: CocoaError.self) {
+            try await store.deleteAllInstalledModels()
         }
-        guard case .failed = store.state else {
-            Issue.record("Expected failed state, got \(store.state)")
+        guard case .failed = store.state(for: .whisperTiny) else {
+            Issue.record("Expected failed state, got \(store.state(for: .whisperTiny))")
             return
         }
     }
 
-    private func makeEpisode(episodeID: String) -> EpisodeListItemSnapshot {
-        .fixture(
-            episodeID: episodeID,
-            audioURL: "https://example.com/\(episodeID).mp3",
-            guid: episodeID
+    private func remoteInstaller(root: URL) -> RemoteTranscriptionModelInstaller {
+        let installStore = OpenCastWhisperModelInstallStore(rootDirectory: root)
+        return RemoteTranscriptionModelInstaller(
+            installer: OpenCastWhisperModelInstaller(installStore: installStore),
+            installStore: installStore
         )
     }
 
-    private func completedDownloadRecord(episode: EpisodeListItemSnapshot) -> EpisodeDownloadRecord {
-        EpisodeDownloadRecord(
-            episodeID: episode.episodeID,
-            podcastID: episode.podcastID,
-            sourceAudioURL: episode.audioURL ?? "",
-            localRelativePath: "EpisodeDownloads/\(episode.episodeID).mp3",
-            state: .completed,
-            bytesReceived: 10,
-            bytesExpected: 10
-        )
-    }
-
-    private func writeAudioPlaceholder(in directory: URL, contents: String) throws -> URL {
-        let url = directory.appending(path: UUID().uuidString).appendingPathExtension("mp3")
-        try Data(contents.utf8).write(to: url, options: .atomic)
-        return url
+    private func contents(of directory: URL) -> [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
     }
 
     private func makeTemporaryDirectory() throws -> URL {
@@ -295,7 +362,7 @@ private final class FakeTranscriptionModelInstaller: TranscriptionModelInstallin
     let manifestSummary: OpenCastWhisperModelInstalledSummary
     var installRequestCount = 0
     var installDelay: Duration = .milliseconds(40)
-    var requestedInstallModel: OpenCastWhisperModel?
+    var requestedInstallModelIdentifier: String?
     var requestedInstallVersion: String?
     private(set) var lateProgressDeliveryAcknowledged = false
     private var installProgress: OpenCastWhisperModelInstallProgressHandler?
@@ -315,12 +382,12 @@ private final class FakeTranscriptionModelInstaller: TranscriptionModelInstallin
         self.manifestSummary = manifestSummary ?? summary
     }
 
-    func installedSummary(model: OpenCastWhisperModel, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
         guard isInstalled,
-              summary.modelIdentifier == model.rawValue,
+              summary.modelIdentifier == modelIdentifier,
               summary.version == version else {
             throw OpenCastTranscriptionError.modelNotInstalled(
-                modelIdentifier: model.rawValue,
+                modelIdentifier: modelIdentifier,
                 version: version
             )
         }
@@ -337,12 +404,12 @@ private final class FakeTranscriptionModelInstaller: TranscriptionModelInstallin
 
     func install(
         manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel,
+        modelIdentifier: String,
         version: String,
         progress: OpenCastWhisperModelInstallProgressHandler?
     ) async throws -> OpenCastWhisperModelInstalledSummary {
         installRequestCount += 1
-        requestedInstallModel = model
+        requestedInstallModelIdentifier = modelIdentifier
         requestedInstallVersion = version
         installProgress = progress
         progress?(OpenCastWhisperModelInstallProgress(
@@ -379,7 +446,18 @@ private final class FakeTranscriptionModelInstaller: TranscriptionModelInstallin
         return true
     }
 
-    func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws {
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        if let deleteError {
+            throw deleteError
+        }
+        isInstalled = false
+    }
+
+    nonisolated func deleteInstalledModels(modelIdentifier: String) throws {}
+
+    nonisolated func deleteStagingDirectory() throws {}
+
+    func deleteAllInstalledModels() throws {
         if let deleteError {
             throw deleteError
         }
@@ -399,34 +477,188 @@ private final class FakeTranscriptionModelInstaller: TranscriptionModelInstallin
     }
 }
 
-private final class BlockingModelChoiceEpisodeTranscriber: EpisodeTranscribing, @unchecked Sendable {
-    var requestCount = 0
+nonisolated private func writeInstalledModel(_ modelIdentifier: String, version: String, in rootDirectory: URL) throws {
+    let installDirectory = rootDirectory.appending(path: modelIdentifier).appending(path: version)
+    try FileManager.default.createDirectory(
+        at: installDirectory.appending(path: "model"),
+        withIntermediateDirectories: true
+    )
+    try FileManager.default.createDirectory(
+        at: installDirectory.appending(path: "tokenizer"),
+        withIntermediateDirectories: true
+    )
+    try Data("weights".utf8).write(to: installDirectory.appending(path: "model/weights.bin"))
+    try Data("{}".utf8).write(to: installDirectory.appending(path: "tokenizer/vocab.json"))
+    let receipt = """
+        {"schema_version":1,"model_id":"\(modelIdentifier)","version":"\(version)",\
+        "tree_sha256":"\(String(repeating: "b", count: 64))","total_byte_count":9,"files":[\
+        {"path":"model/weights.bin","byte_count":7,"sha256":"\(String(repeating: "a", count: 64))"},\
+        {"path":"tokenizer/vocab.json","byte_count":2,"sha256":"\(String(repeating: "c", count: 64))"}]}
+        """
+    try Data(receipt.utf8).write(to: installDirectory.appending(path: ".opencast-install.json"))
+}
 
-    func transcribe(
-        _ request: EpisodeTranscriptionRunRequest
-    ) -> AsyncThrowingStream<EpisodeTranscriptionRunEvent, Error> {
-        requestCount += 1
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                continuation.yield(.progress(EpisodeTranscriptionProgress(
-                    audioDuration: 60,
-                    completedDuration: 0,
-                    checkpointCount: 0,
-                    currentWindowIndex: 0,
-                    currentText: nil
-                )))
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(60))
-                }
-                continuation.finish()
-            }
+enum OperationDuringLaunchRemoval: Sendable {
+    case install
+    case deleteModel
+    case deleteEveryModel
+}
 
-            continuation.onTermination = { @Sendable _ in
-                task.cancel()
-            }
-        }
+/// Its launch removal holds until released; it records what it was asked to do, in order.
+nonisolated private final class HeldLaunchRemovalModelInstaller: TranscriptionModelInstalling, @unchecked Sendable {
+    private let lock = NSLock()
+    private let removalRelease = DispatchSemaphore(value: 0)
+    private var didStartRemoval = false
+    private var recordedEvents: [String] = []
+
+    var hasStartedRemoval: Bool {
+        lock.withLock { didStartRemoval }
     }
 
-    func unload() async {
+    var events: [String] {
+        lock.withLock { recordedEvents }
+    }
+
+    func releaseRemoval() {
+        removalRelease.signal()
+    }
+
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+        throw OpenCastTranscriptionError.modelNotInstalled(modelIdentifier: modelIdentifier, version: version)
+    }
+
+    func fetchManifest() async throws -> RemoteWhisperModelManifest {
+        RemoteWhisperModelManifest(
+            schemaVersion: 1,
+            generatedAt: "2026-12-03T00:00:00Z",
+            models: [
+                RemoteWhisperModel(
+                    modelID: "parakeet-tdt-0.6b-v2",
+                    version: "20250925_464MB-v1",
+                    modelFolder: "model",
+                    tokenizerFolder: "tokenizer",
+                    totalByteCount: 9,
+                    treeSHA256: String(repeating: "b", count: 64),
+                    files: []
+                ),
+            ]
+        )
+    }
+
+    func install(
+        manifest: RemoteWhisperModelManifest,
+        modelIdentifier: String,
+        version: String,
+        progress: OpenCastWhisperModelInstallProgressHandler?
+    ) async throws -> OpenCastWhisperModelInstalledSummary {
+        record("install")
+        return OpenCastWhisperModelInstalledSummary(
+            modelIdentifier: modelIdentifier,
+            version: version,
+            totalByteCount: 9,
+            treeSHA256: String(repeating: "b", count: 64)
+        )
+    }
+
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        record("delete model")
+    }
+
+    func deleteInstalledModels(modelIdentifier: String) throws {
+        lock.withLock { didStartRemoval = true }
+        _ = removalRelease.wait(timeout: .now() + 60)
+    }
+
+    func deleteStagingDirectory() throws {
+        record("launch removal")
+    }
+
+    func deleteAllInstalledModels() throws {
+        record("delete every model")
+    }
+
+    private func record(_ event: String) {
+        lock.withLock { recordedEvents.append(event) }
+    }
+}
+
+/// Finishes its install, folder and all, only when released, even after it is cancelled.
+nonisolated private final class LateFinishingModelInstaller: TranscriptionModelInstalling, @unchecked Sendable {
+    let finish = AsyncTestGate()
+    private let installStore: OpenCastWhisperModelInstallStore
+    private let lock = NSLock()
+    private var didStartInstall = false
+    private var didSeeCancellation = false
+    private var didFinishInstall = false
+
+    init(rootDirectory: URL) {
+        installStore = OpenCastWhisperModelInstallStore(rootDirectory: rootDirectory)
+    }
+
+    var hasStartedInstall: Bool {
+        lock.withLock { didStartInstall }
+    }
+
+    var wasCancelled: Bool {
+        lock.withLock { didSeeCancellation }
+    }
+
+    var hasFinishedInstall: Bool {
+        lock.withLock { didFinishInstall }
+    }
+
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+        try installStore.installedSummary(modelIdentifier: modelIdentifier, version: version)
+    }
+
+    func fetchManifest() async throws -> RemoteWhisperModelManifest {
+        RemoteWhisperModelManifest(
+            schemaVersion: 1,
+            generatedAt: "2026-12-03T00:00:00Z",
+            models: [
+                RemoteWhisperModel(
+                    modelID: "parakeet-tdt-0.6b-v2",
+                    version: "20250925_464MB-v1",
+                    modelFolder: "model",
+                    tokenizerFolder: "tokenizer",
+                    totalByteCount: 9,
+                    treeSHA256: String(repeating: "b", count: 64),
+                    files: []
+                ),
+            ]
+        )
+    }
+
+    func install(
+        manifest: RemoteWhisperModelManifest,
+        modelIdentifier: String,
+        version: String,
+        progress: OpenCastWhisperModelInstallProgressHandler?
+    ) async throws -> OpenCastWhisperModelInstalledSummary {
+        lock.withLock { didStartInstall = true }
+        await withTaskCancellationHandler {
+            await finish.wait()
+        } onCancel: {
+            self.lock.withLock { self.didSeeCancellation = true }
+        }
+        try writeInstalledModel(modelIdentifier, version: version, in: installStore.rootDirectory)
+        lock.withLock { didFinishInstall = true }
+        return try installedSummary(modelIdentifier: modelIdentifier, version: version)
+    }
+
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        try installStore.deleteInstalledModel(modelIdentifier: modelIdentifier, version: version)
+    }
+
+    func deleteInstalledModels(modelIdentifier: String) throws {
+        try installStore.deleteInstalledModels(modelIdentifier: modelIdentifier)
+    }
+
+    func deleteStagingDirectory() throws {
+        try installStore.deleteStagingDirectory()
+    }
+
+    func deleteAllInstalledModels() throws {
+        try installStore.deleteAllInstalledModels()
     }
 }

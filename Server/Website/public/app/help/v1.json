@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-29T05:45:08Z",
+  "updatedAt": "2026-12-03T07:10:30Z",
   "topics": [
     {
       "id": "why-we-charge",
@@ -127,7 +127,7 @@
       "title": "Ad detection",
       "symbol": "forward.end",
       "summary": "Find promo and ad breaks on your device or in the cloud.",
-      "updatedAt": "2026-11-15T23:38:03Z",
+      "updatedAt": "2026-12-03T07:10:30Z",
       "related": [
         "credits",
         "transcription-engines",
@@ -145,7 +145,7 @@
         {
           "type": "bullets",
           "items": [
-            "**On This Device** transcribes on your device and uses no credits. On iPhone it uses Whisper's **Fast** model. On an iPad that can transcribe in the background, it uses Apple transcription when the show's language is supported, and Whisper otherwise. **Use Apple Transcription** doesn't change this.",
+            "**On This Device** transcribes on your device and uses no credits. From version 2026.12.2, when **Accurate** is selected and installed in Settings › Transcription, a pass you start yourself uses Accurate for shows in English. Otherwise, and for passes that start on their own, it uses Apple transcription on a device that can run it in the background, when the show's language is supported, and Whisper's **Fast** model on other devices and for other languages. Accurate and Apple transcription time every word, so a skip starts and ends on a word; with Fast it starts and ends between lines. **Use Apple Transcription** doesn't change this. An episode that already has a transcript keeps it.",
             "**In the Cloud** has opencast's transcription service run Whisper on Cloudflare Workers AI and charges transcription hours. It fetches the audio from the podcast's host, and your device uploads its copy only when the two differ. It is faster and delivers the transcript too.",
             "**Ask First Time** shows this choice the first time you tap Detect Ads on an episode."
           ]
@@ -156,7 +156,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Automatic skips apply only when the downloaded audio matches the analyzed transcript, so a re-edited episode never skips at the wrong spot. From version 2026.11.3, **Skip Sound** in Settings › Ad Skipping can play one of a few short sounds, or one of your own up to 3 seconds long, when an ad is skipped while you are listening, so you can tell a skip from a glitch."
+          "text": "Automatic skips apply only when the downloaded audio matches the analyzed transcript, so a re-edited episode never skips at the wrong spot. From version 2026.12.2 a skip begins when playback reaches the break; earlier versions could play up to a second of it first. From version 2026.11.3, **Skip Sound** in Settings › Ad Skipping can play one of a few short sounds, or one of your own up to 3 seconds long, when an ad is skipped while you are listening, so you can tell a skip from a glitch."
         },
         {
           "type": "paragraph",
@@ -282,7 +282,7 @@
       "title": "Transcription engines",
       "symbol": "text.bubble",
       "summary": "Whisper works everywhere; Apple transcription on supported devices.",
-      "updatedAt": "2026-09-12T00:00:00Z",
+      "updatedAt": "2026-12-03T07:10:30Z",
       "related": [
         "ad-detection",
         "credits"
@@ -298,7 +298,7 @@
         },
         {
           "type": "paragraph",
-          "text": "**Fast** uses a small English-only model (about 50 MB) that keeps transcription quick. **Accurate** downloads the large-v3 model (about 600 MB) for better results at the cost of speed and battery. Either model is stored on this device and can be deleted from Settings › Transcription."
+          "text": "**Fast** uses a small English-only Whisper model (about 50 MB) that keeps transcription quick. From version 2026.12.2, **Accurate** uses NVIDIA's Parakeet model (about 465 MB) for shows in English: it makes fewer mistakes, keeps running in the background, and times every word. Shows in other languages use Fast or Apple transcription. In versions before 2026.12.2, Accurate downloaded a larger Whisper model that opencast did not transcribe with; 2026.12.2 removes it from your device. Models are stored on this device and can be deleted from Settings › Transcription. Parakeet TDT 0.6B v2 is NVIDIA's, licensed CC BY 4.0, converted to Core ML by FluidInference."
         },
         {
           "type": "heading",
@@ -306,7 +306,7 @@
         },
         {
           "type": "paragraph",
-          "text": "On supported devices, **Use Apple Transcription** in Settings › Transcription makes **Generate Transcript** use Apple's on-device speech engine. It runs only while opencast is open in the foreground and starts over if the app is closed, backgrounded, or the screen locks mid-transcript. **Improve Transcript** works the same way. With the switch off, Generate Transcript uses Whisper, keeps running in the background, and can resume where it stopped. When a language or device isn't supported, Whisper is used automatically. Detect Ads picks its own engine (see Ad detection)."
+          "text": "On supported devices, **Use Apple Transcription** in Settings › Transcription makes **Generate Transcript** use Apple's on-device speech engine. It runs only while opencast is open in the foreground and starts over if the app is closed, backgrounded, or the screen locks mid-transcript. **Improve Transcript** works the same way. With the switch off, Generate Transcript uses Whisper, keeps running in the background, and can resume where it stopped. When a language or device isn't supported, Whisper is used automatically. Detect Ads picks its own engine (see Ad detection). From version 2026.12.2, an installed **Accurate** model is used first for shows in English."
         },
         {
           "type": "heading",
@@ -523,7 +523,7 @@
       "title": "Storage",
       "symbol": "internaldrive",
       "summary": "Automatic caches are capped; downloads follow your limits.",
-      "updatedAt": "2026-11-15T23:38:03Z",
+      "updatedAt": "2026-12-03T05:39:27Z",
       "related": [
         "icloud-sync"
       ],
@@ -546,7 +546,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Whisper models are managed from Settings › Transcription. Delete Data removes your library, listening progress, downloads, transcripts, analyses, caches, downloaded models, and settings from this device and, from version 2026.11.1, asks every opencast service this app uses to forget this install (earlier versions told only the notification service). If a service can't be reached, the next Delete Data asks again. Your own AI keys stay, and the free-trial count is not reset."
+          "text": "Speech models are managed from Settings › Transcription. Delete Data removes your library, listening progress, downloads, transcripts, analyses, caches, downloaded models (every one from version 2026.12.2; earlier versions removed only the selected one), and settings from this device and, from version 2026.11.1, asks every opencast service this app uses to forget this install (earlier versions told only the notification service). If a service can't be reached, the next Delete Data asks again. Your own AI keys stay, and the free-trial count is not reset."
         }
       ]
     },

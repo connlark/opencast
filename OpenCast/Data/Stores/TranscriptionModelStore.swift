@@ -9,54 +9,69 @@ final class TranscriptionModelStore {
 
     @ObservationIgnored private let stateChanges = StoreChangeNotifier()
 
-    private(set) var selectedChoice: TranscriptionModelChoice = .defaultChoice
-    private(set) var state: TranscriptionModelState = .unknown {
+    private(set) var selectedChoice: TranscriptionModelChoice = .defaultChoice {
         didSet {
-            guard oldValue != state else {
-                return
+            if selectedChoice != oldValue {
+                onAccurateChange?()
             }
-            stateChanges.notify()
         }
     }
+    // One property a model, so a view that reads one model's state is not redrawn by another's
+    // install progress.
+    private var whisperTinyState: TranscriptionModelState = .unknown {
+        didSet {
+            notifyIfChanged(from: oldValue, to: whisperTinyState)
+        }
+    }
+    private var parakeetState: TranscriptionModelState = .unknown {
+        didSet {
+            notifyIfChanged(from: oldValue, to: parakeetState)
+            if parakeetState != oldValue {
+                onAccurateChange?()
+            }
+        }
+    }
+    private var knownInstalledModels: Set<DownloadableTranscriptionModel> = []
+    @ObservationIgnored var onAccurateChange: (() -> Void)?
+    @ObservationIgnored var onAccurateInstallBegan: (() -> Void)?
 
     @ObservationIgnored private let installer: any TranscriptionModelInstalling
-    @ObservationIgnored private var operationTask: Task<Void, Never>?
-    @ObservationIgnored private var activeInstallOperationID: UUID?
+    @ObservationIgnored private let removesRetiredInstalls: Bool
+    @ObservationIgnored private var operationTasks: [DownloadableTranscriptionModel: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activeInstallOperationIDs: [DownloadableTranscriptionModel: UUID] = [:]
+    /// Started once by `load` or the first operation, whichever comes first, and awaited by every operation:
+    ///   install: writes into the staging folder
+    ///   removal: deletes the staging folder
+    @ObservationIgnored private var retiredInstallsRemoval: Task<Void, Never>?
 
     init(
-        installer: any TranscriptionModelInstalling = RemoteTranscriptionModelInstaller()
+        installer: any TranscriptionModelInstalling = RemoteTranscriptionModelInstaller(),
+        removesRetiredInstalls: Bool = true
     ) {
         self.installer = installer
+        self.removesRetiredInstalls = removesRetiredInstalls
     }
 
-    var installedSummary: OpenCastWhisperModelInstalledSummary? {
-        switch state {
-        case .installed(let summary), .repairAvailable(let summary):
-            return summary
-        default:
-            return nil
+    func state(for model: DownloadableTranscriptionModel) -> TranscriptionModelState {
+        switch model {
+        case .whisperTiny:
+            whisperTinyState
+        case .parakeet:
+            parakeetState
         }
     }
 
-    func installedSummary(for choice: TranscriptionModelChoice) throws -> OpenCastWhisperModelInstalledSummary {
-        try installer.installedSummary(model: choice.model, version: choice.defaultVersion)
+    /// For render paths, with no disk read: a manifest check, running or failed, leaves a model installed.
+    func isKnownInstalled(_ model: DownloadableTranscriptionModel) -> Bool {
+        knownInstalledModels.contains(model)
     }
 
-    var isBusy: Bool {
-        switch state {
-        case .checking, .installing, .deleting:
-            true
-        case .unknown, .notInstalled, .installed, .repairAvailable, .failed:
-            false
-        }
+    func installedSummary(for model: DownloadableTranscriptionModel) throws -> OpenCastWhisperModelInstalledSummary {
+        try installer.installedSummary(modelIdentifier: model.modelIdentifier, version: model.version)
     }
 
-    var canStartTranscription: Bool {
-        if case .installed = state {
-            true
-        } else {
-            false
-        }
+    func isOperationRunning(for model: DownloadableTranscriptionModel) -> Bool {
+        operationTasks[model] != nil
     }
 
     var changeSequence: Int {
@@ -68,33 +83,31 @@ final class TranscriptionModelStore {
     }
 
     func loadLocalStatus() {
-        state = localStatus()
+        for model in DownloadableTranscriptionModel.allCases where operationTasks[model] == nil {
+            setState(localStatus(for: model), for: model)
+        }
     }
 
     func load(modelContext: ModelContext) {
+        startRetiredInstallsRemoval()
+        loadLocalStatus()
         do {
             selectedChoice = try storedChoice(modelContext: modelContext)
-            state = localStatus()
         } catch {
             selectedChoice = .defaultChoice
-            state = .failed("Unable to load transcript model choice: \(error.localizedDescription)")
+            setState(
+                .failed("Unable to load transcript model choice: \(error.localizedDescription)"),
+                for: selectedChoice.model
+            )
         }
     }
 
-    @discardableResult
     func setSelectedChoice(
         _ choice: TranscriptionModelChoice,
         modelContext: ModelContext
-    ) -> Bool {
-        guard operationTask == nil else {
-            state = .failed("Wait for the current speech model operation to finish.")
-            return false
-        }
-
+    ) throws {
         let previousChoice = selectedChoice
         selectedChoice = choice
-        state = localStatus()
-
         do {
             try LocalPreferenceRecord.upsert(
                 key: Self.modelChoicePreferenceKey,
@@ -102,120 +115,156 @@ final class TranscriptionModelStore {
                 modelContext: modelContext
             )
             try modelContext.save()
-            return true
         } catch {
             selectedChoice = previousChoice
-            state = .failed("Unable to update transcript model: \(error.localizedDescription)")
-            return false
+            throw error
         }
     }
 
     @discardableResult
-    func installPinnedModel() -> Bool {
-        startInstall()
+    func install(_ model: DownloadableTranscriptionModel) -> Bool {
+        startInstall(model)
     }
 
     @discardableResult
-    func repairPinnedModel() -> Bool {
-        startInstall()
+    func repair(_ model: DownloadableTranscriptionModel) -> Bool {
+        startInstall(model)
     }
 
-    func cancelInstall() {
-        operationTask?.cancel()
+    func cancelInstall(_ model: DownloadableTranscriptionModel) {
+        operationTasks[model]?.cancel()
     }
 
-    func checkRemoteManifest() {
-        guard operationTask == nil else {
+    func checkRemoteManifest(_ model: DownloadableTranscriptionModel) {
+        guard operationTasks[model] == nil else {
             return
         }
 
-        operationTask = Task { [self] in
-            state = .checking
+        operationTasks[model] = Task { [self] in
+            setState(.checking, for: model)
             do {
                 let manifest = try await installer.fetchManifest()
                 try Task.checkCancellation()
-                state = try checkedState(manifest: manifest)
+                let manifestState = try checkedState(manifest: manifest, model: model)
+                setState(manifestState, for: model)
             } catch is CancellationError {
-                state = localStatus()
+                setState(localStatus(for: model), for: model)
             } catch {
-                state = .failed(error.localizedDescription)
+                setState(.failed(error.localizedDescription), for: model)
             }
-            operationTask = nil
+            operationTasks[model] = nil
         }
     }
 
-    func selectedModelRemoteByteCount() async throws -> Int64 {
+    func remoteByteCount(for model: DownloadableTranscriptionModel) async throws -> Int64 {
         let manifest = try await installer.fetchManifest()
-        let remoteModel = try remoteModel(
-            in: manifest,
-            model: selectedModel,
-            version: selectedVersion
-        )
-        return remoteModel.totalByteCount
+        return try remoteModel(in: manifest, model: model).totalByteCount
     }
 
-    func deleteInstalledModel() {
-        guard operationTask == nil else {
+    func deleteInstalledModel(_ model: DownloadableTranscriptionModel) {
+        guard operationTasks[model] == nil else {
             return
         }
 
-        operationTask = Task {
-            try? performDeleteInstalledModel()
-            operationTask = nil
+        let retiredInstallsRemoval = startRetiredInstallsRemoval()
+        operationTasks[model] = Task {
+            await retiredInstallsRemoval?.value
+            setState(.deleting, for: model)
+            do {
+                try installer.deleteInstalledModel(modelIdentifier: model.modelIdentifier, version: model.version)
+                setState(localStatus(for: model), for: model)
+            } catch {
+                setState(.failed(error.localizedDescription), for: model)
+            }
+            operationTasks[model] = nil
         }
     }
 
-    func deleteInstalledModelImmediately() throws {
-        operationTask?.cancel()
-        operationTask = nil
-        activeInstallOperationID = nil
-        try performDeleteInstalledModel()
-        selectedChoice = .defaultChoice
-        state = localStatus()
-    }
+    func deleteAllInstalledModels() async throws {
+        await startRetiredInstallsRemoval()?.value
+        // An install still finishing would put its folder back after the delete.
+        while let operationTask = operationTasks.values.first {
+            operationTask.cancel()
+            await operationTask.value
+        }
 
-    /// Synchronous on purpose: a data nuke relies on the removal finishing before it proceeds.
-    /// The catch keeps a throw from stranding `.deleting`, which shows a spinner with no way out.
-    private func performDeleteInstalledModel() throws {
-        state = .deleting
+        for model in DownloadableTranscriptionModel.allCases {
+            setState(.deleting, for: model)
+        }
         do {
-            try installer.deleteInstalledModel(model: selectedModel, version: selectedVersion)
-            state = localStatus()
+            try installer.deleteAllInstalledModels()
+            loadLocalStatus()
         } catch {
-            state = .failed(error.localizedDescription)
+            for model in DownloadableTranscriptionModel.allCases {
+                setState(.failed(error.localizedDescription), for: model)
+            }
             throw error
         }
     }
 
     func resetAfterDataNuke() {
-        operationTask?.cancel()
-        operationTask = nil
-        activeInstallOperationID = nil
+        for operationTask in operationTasks.values {
+            operationTask.cancel()
+        }
+        operationTasks.removeAll()
+        activeInstallOperationIDs.removeAll()
         selectedChoice = .defaultChoice
-        state = localStatus()
+        loadLocalStatus()
     }
 
-    func fail(_ message: String) {
-        state = .failed(message)
+    func fail(_ message: String, for model: DownloadableTranscriptionModel) {
+        setState(.failed(message), for: model)
     }
 
-    private func startInstall() -> Bool {
-        guard operationTask == nil else {
+    private func setState(_ state: TranscriptionModelState, for model: DownloadableTranscriptionModel) {
+        switch model {
+        case .whisperTiny:
+            whisperTinyState = state
+        case .parakeet:
+            parakeetState = state
+        }
+        switch state {
+        case .installed, .repairAvailable:
+            if !knownInstalledModels.contains(model) {
+                knownInstalledModels.insert(model)
+            }
+        case .notInstalled:
+            if knownInstalledModels.contains(model) {
+                knownInstalledModels.remove(model)
+            }
+        case .unknown, .checking, .installing, .deleting, .failed:
+            break
+        }
+    }
+
+    private func notifyIfChanged(from oldState: TranscriptionModelState, to newState: TranscriptionModelState) {
+        guard oldState != newState else {
+            return
+        }
+        stateChanges.notify()
+    }
+
+    private func startInstall(_ model: DownloadableTranscriptionModel) -> Bool {
+        guard operationTasks[model] == nil else {
             return false
         }
 
         let operationID = UUID()
-        let model = selectedModel
-        let version = selectedVersion
-        activeInstallOperationID = operationID
+        activeInstallOperationIDs[model] = operationID
+        let retiredInstallsRemoval = startRetiredInstallsRemoval()
         // Keep the store alive for this finite operation, then clear the task
         // below. The installer's escaping progress callback must stay weak.
-        operationTask = Task { [self] in
-            state = .checking
+        operationTasks[model] = Task { [self] in
+            await retiredInstallsRemoval?.value
+            if model == .parakeet {
+                onAccurateInstallBegan?()
+            }
+            setState(.checking, for: model)
             do {
+                try Task.checkCancellation()
                 let manifest = try await installer.fetchManifest()
-                let remoteModel = try remoteModel(in: manifest, model: model, version: version)
-                state = .installing(OpenCastWhisperModelInstallProgress(
+                let remoteModel = try remoteModel(in: manifest, model: model)
+                setState(.installing(OpenCastWhisperModelInstallProgress(
                     modelIdentifier: remoteModel.modelID,
                     version: remoteModel.version,
                     completedFileCount: 0,
@@ -223,51 +272,55 @@ final class TranscriptionModelStore {
                     completedByteCount: 0,
                     totalByteCount: remoteModel.totalByteCount,
                     currentFilePath: nil
-                ))
+                )), for: model)
                 let summary = try await installer.install(
                     manifest: manifest,
-                    model: model,
-                    version: version,
+                    modelIdentifier: model.modelIdentifier,
+                    version: model.version,
                     progress: { [weak self] progress in
                         Task { @MainActor [weak self] in
-                            self?.applyInstallProgress(progress, operationID: operationID)
+                            self?.applyInstallProgress(progress, model: model, operationID: operationID)
                         }
                     }
                 )
                 try Task.checkCancellation()
-                activeInstallOperationID = nil
-                state = .installed(summary)
+                activeInstallOperationIDs[model] = nil
+                setState(.installed(summary), for: model)
             } catch is CancellationError {
-                activeInstallOperationID = nil
-                state = localStatus()
+                activeInstallOperationIDs[model] = nil
+                setState(localStatus(for: model), for: model)
             } catch {
-                activeInstallOperationID = nil
-                state = .failed(error.localizedDescription)
+                activeInstallOperationIDs[model] = nil
+                setState(.failed(error.localizedDescription), for: model)
             }
-            operationTask = nil
+            operationTasks[model] = nil
         }
         return true
     }
 
     private func applyInstallProgress(
         _ progress: OpenCastWhisperModelInstallProgress,
+        model: DownloadableTranscriptionModel,
         operationID: UUID
     ) {
-        guard activeInstallOperationID == operationID,
-              case .installing(let currentProgress) = state,
+        guard activeInstallOperationIDs[model] == operationID,
+              case .installing(let currentProgress) = state(for: model),
               currentProgress.modelIdentifier == progress.modelIdentifier,
               currentProgress.version == progress.version
         else {
             return
         }
 
-        state = .installing(progress)
+        setState(.installing(progress), for: model)
     }
 
-    private func checkedState(manifest: RemoteWhisperModelManifest) throws -> TranscriptionModelState {
-        let remoteModel = try remoteModel(in: manifest, model: selectedModel, version: selectedVersion)
+    private func checkedState(
+        manifest: RemoteWhisperModelManifest,
+        model: DownloadableTranscriptionModel
+    ) throws -> TranscriptionModelState {
+        let remoteModel = try remoteModel(in: manifest, model: model)
         do {
-            let summary = try installer.installedSummary(model: selectedModel, version: selectedVersion)
+            let summary = try installedSummary(for: model)
             if summary.treeSHA256.lowercased() == remoteModel.treeSHA256.lowercased() {
                 return .installed(summary)
             }
@@ -280,9 +333,9 @@ final class TranscriptionModelStore {
         }
     }
 
-    private func localStatus() -> TranscriptionModelState {
+    private func localStatus(for model: DownloadableTranscriptionModel) -> TranscriptionModelState {
         do {
-            return .installed(try installer.installedSummary(model: selectedModel, version: selectedVersion))
+            return .installed(try installedSummary(for: model))
         } catch let error as OpenCastTranscriptionError {
             guard case .modelNotInstalled = error else {
                 return .failed(error.localizedDescription)
@@ -291,6 +344,23 @@ final class TranscriptionModelStore {
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    @discardableResult
+    private func startRetiredInstallsRemoval() -> Task<Void, Never>? {
+        if removesRetiredInstalls, retiredInstallsRemoval == nil {
+            retiredInstallsRemoval = Task(priority: .utility) { [installer] in
+                await Self.removeRetiredInstalls(installer)
+            }
+        }
+        return retiredInstallsRemoval
+    }
+
+    /// Not remembered: a removal that fails or is cut short is tried again at the next launch.
+    @concurrent
+    private static func removeRetiredInstalls(_ installer: any TranscriptionModelInstalling) async {
+        try? installer.deleteInstalledModels(modelIdentifier: OpenCastWhisperModel.largeV3.rawValue)
+        try? installer.deleteStagingDirectory()
     }
 
     private func storedChoice(modelContext: ModelContext) throws -> TranscriptionModelChoice {
@@ -304,26 +374,17 @@ final class TranscriptionModelStore {
         return TranscriptionModelChoice(rawValue: rawValue) ?? .defaultChoice
     }
 
-    private var selectedModel: OpenCastWhisperModel {
-        selectedChoice.model
-    }
-
-    private var selectedVersion: String {
-        selectedChoice.defaultVersion
-    }
-
     private func remoteModel(
         in manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel,
-        version: String
+        model: DownloadableTranscriptionModel
     ) throws -> RemoteWhisperModel {
         guard let remoteModel = manifest.model(
-            modelIdentifier: model.rawValue,
-            version: version
+            modelIdentifier: model.modelIdentifier,
+            version: model.version
         ) else {
             throw OpenCastTranscriptionError.remoteManifestMissingModel(
-                modelIdentifier: model.rawValue,
-                version: version
+                modelIdentifier: model.modelIdentifier,
+                version: model.version
             )
         }
         return remoteModel

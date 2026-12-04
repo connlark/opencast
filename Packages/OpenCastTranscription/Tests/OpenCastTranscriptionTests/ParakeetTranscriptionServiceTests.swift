@@ -1,0 +1,353 @@
+import Foundation
+@testable import OpenCastTranscription
+import Testing
+
+@Suite("Parakeet transcription service")
+struct ParakeetTranscriptionServiceTests {
+    struct ResumeCase: Sendable, CustomTestStringConvertible {
+        var testDescription: String
+        var tokensByWindow: [Int: [ParakeetToken]]
+        var checkpointCompletedDuration: TimeInterval
+    }
+
+    static let resumeCases = [
+        ResumeCase(
+            testDescription: "inside an overlap",
+            tokensByWindow: [
+                0: [
+                    token("▁one", 1, 1.25), token("▁two", 1.5, 1.75), token("▁three.", 2, 2.25),
+                    token("▁four", 13, 13.25), token("▁five", 13.5, 13.75), token("▁six", 14, 14.25)
+                ],
+                1: [
+                    token("▁four", 1.125, 1.375), token("▁five", 1.5, 1.75), token("▁six", 2, 2.25),
+                    token("▁seven", 8, 8.25)
+                ]
+            ],
+            checkpointCompletedDuration: 13
+        ),
+        ResumeCase(
+            testDescription: "outside an overlap",
+            tokensByWindow: [
+                0: [token("▁four", 13, 13.25), token("▁five", 13.5, 13.75), token("▁six.", 14, 14.25)],
+                1: [
+                    token("▁four", 1, 1.25), token("▁five", 1.625, 1.875), token("▁six.", 2.125, 2.375),
+                    token("▁seven", 6, 6.25), token("▁eight", 6.5, 6.75)
+                ]
+            ],
+            checkpointCompletedDuration: 18
+        ),
+        ResumeCase(
+            testDescription: "two words on one frame just past an overlap",
+            tokensByWindow: [
+                0: [token("▁so.", 14.9375, 14.96875)],
+                1: [
+                    token("▁so", 3.125, 3.25), token("▁then", 3.125, 3.375), token("▁we", 3.5, 3.75),
+                    token("▁go.", 4, 4.25)
+                ]
+            ],
+            checkpointCompletedDuration: 15.125
+        ),
+        ResumeCase(
+            testDescription: "a word the later window times before the join's anchor",
+            tokensByWindow: [
+                0: [token("▁Stop.", 11.2, 11.5), token("▁go", 13.6, 13.75)],
+                1: [token("▁go", 1.44, 1.52), token("▁now", 1.52, 1.75)]
+            ],
+            checkpointCompletedDuration: 13.6
+        ),
+        ResumeCase(
+            testDescription: "two words the later window times before the join's anchor",
+            tokensByWindow: [
+                0: [token("▁Stop.", 11.2, 11.5), token("▁go", 13.6, 13.75)],
+                1: [token("▁go", 1.44, 1.52), token("▁now", 1.52, 1.56), token("▁please", 1.56, 1.75)]
+            ],
+            checkpointCompletedDuration: 13.6
+        )
+    ]
+
+    @Test("A join keeps each word once and whole")
+    func joinKeepsEachWordOnceAndWhole() async throws {
+        let run = try await transcribe(seconds: 27, tokensByWindow: [
+            0: [
+                Self.token("▁so", 11, 11.25),
+                Self.token("▁we", 12.5, 12.75),
+                Self.token("▁hear", 13.5, 13.75),
+                Self.token("▁every", 14.75, 15)
+            ],
+            1: [
+                Self.token("▁we", 0.625, 0.875),
+                Self.token("▁hear", 1.625, 1.875),
+                Self.token("▁every", 2.75, 3),
+                Self.token("thing", 3, 3.25),
+                Self.token("▁now", 4, 4.25)
+            ]
+        ])
+
+        let words = run.result.segments.flatMap { $0.words ?? [] }
+        #expect(words.map(\.text) == ["so", "we", "hear", "everything", "now"])
+        #expect(words.map(\.start) == [11, 12.5, 13.5, 14.75, 16])
+    }
+
+    @Test(
+        "A join pairs the overlap's words in order and cuts at the pair nearest the middle, so each word comes out once",
+        arguments: [
+            (
+                [token("▁go", 13.375, 13.5), token("▁go", 13.5, 13.625)],
+                [token("▁go", 1.375, 1.5), token("▁go", 1.5, 1.625), token("▁on", 2, 2.25)],
+                ["go", "go", "on"]
+            ),
+            (
+                [token("▁we", 12.5, 12.75), token("▁go", 13.52, 13.6), token("▁go", 13.68, 13.76)],
+                [token("▁we", 0.5, 0.75), token("▁go", 1.36, 1.44), token("▁go", 1.52, 1.6), token("▁on", 2, 2.25)],
+                ["we", "go", "go", "on"]
+            ),
+            (
+                [token("▁go", 13.52, 13.6), token("▁go", 13.68, 13.76)],
+                [token("▁go", 1.36, 1.44), token("▁go", 1.52, 1.6), token("▁on", 2, 2.25)],
+                ["go", "go", "on"]
+            ),
+            (
+                [
+                    token("▁we", 12.48, 12.72), token("▁we", 12.8, 13), token("▁must", 13.04, 13.44),
+                    token("▁go", 13.52, 13.6), token("▁go", 13.68, 13.76)
+                ],
+                [token("▁we", 0.64, 0.76), token("▁we", 0.8, 1), token("▁go", 1.52, 1.6), token("▁go", 1.68, 1.76)],
+                ["we", "we", "must", "go", "go"]
+            ),
+            (
+                [token("▁we", 12.48, 12.56), token("▁must", 13.04, 13.12), token("▁go", 13.44, 13.52), token("▁go", 13.76, 13.84)],
+                [token("▁we", 0.48, 0.56), token("▁go", 1.6, 1.68), token("▁go", 1.76, 1.84)],
+                ["we", "must", "go", "go"]
+            ),
+            (
+                [token("▁go", 12.16, 12.24), token("▁go", 12.32, 12.4)],
+                [token("▁go", 0, 0.08), token("▁go", 0.16, 0.24)],
+                ["go", "go"]
+            ),
+        ] as [([ParakeetToken], [ParakeetToken], [String])]
+    )
+    func joinPairsTheOverlapsWordsInOrder(
+        earlierWindow: [ParakeetToken],
+        laterWindow: [ParakeetToken],
+        texts: [String]
+    ) async throws {
+        let run = try await transcribe(seconds: 27, tokensByWindow: [0: earlierWindow, 1: laterWindow])
+
+        #expect(run.result.segments.flatMap { $0.words ?? [] }.map(\.text) == texts)
+    }
+
+    @Test(
+        "A word the later window times before the join's anchor takes the anchor's start and ends no earlier",
+        arguments: zip(
+            [
+                [token("▁go", 1.44, 1.52), token("▁now", 1.52, 1.75)],
+                [token("▁go", 1.44, 1.52), token("▁now", 1.52, 1.56), token("▁please", 1.56, 1.75)]
+            ],
+            [
+                [word("Stop.", 11.2, 11.5), word("go", 13.6, 13.6), word("now", 13.6, 13.75)],
+                [word("Stop.", 11.2, 11.5), word("go", 13.6, 13.6), word("now", 13.6, 13.6), word("please", 13.6, 13.75)]
+            ]
+        )
+    )
+    func wordTimedBeforeTheAnchorTakesItsStart(laterWindow: [ParakeetToken], words: [OpenCastTranscriptWord]) async throws {
+        let run = try await transcribe(seconds: 27, tokensByWindow: [
+            0: [Self.token("▁Stop.", 11.2, 11.5), Self.token("▁go", 13.6, 13.75)],
+            1: laterWindow
+        ])
+
+        #expect(run.result.segments.flatMap { $0.words ?? [] } == words)
+    }
+
+    @Test("A word ends by the next word's start and keeps its own start")
+    func wordEndsByNextWordStart() async throws {
+        let run = try await transcribe(seconds: 5, tokensByWindow: [
+            0: [
+                Self.token("▁a", 1, 1.25),
+                Self.token("▁cat", 1, 1.5),
+                Self.token("▁the", 3, 3.5),
+                Self.token("▁end", 3.25, 3.75)
+            ]
+        ])
+
+        let words = run.result.segments.flatMap { $0.words ?? [] }
+        #expect(words.map(\.start) == [1, 1, 3, 3.25])
+        #expect(words.map(\.end) == [1, 1.5, 3.25, 3.75])
+    }
+
+    @Test("A run resumed at a checkpoint emits the uninterrupted run's segments from there on", arguments: ParakeetTranscriptionServiceTests.resumeCases)
+    func resumedRunEmitsTheRestOfTheUninterruptedRun(_ resumeCase: ResumeCase) async throws {
+        let uninterrupted = try await transcribe(seconds: 27, tokensByWindow: resumeCase.tokensByWindow)
+        let checkpoint = try #require(uninterrupted.checkpoints.first)
+        try #require(checkpoint.completedDuration == resumeCase.checkpointCompletedDuration)
+
+        let resumed = try await transcribe(
+            seconds: 27,
+            tokensByWindow: resumeCase.tokensByWindow,
+            resumeStart: checkpoint.completedDuration
+        )
+
+        #expect(checkpoint.segments.allSatisfy { $0.end <= checkpoint.completedDuration })
+        #expect(
+            Self.withoutIDs(resumed.result.segments)
+                == Self.withoutIDs(Array(uninterrupted.result.segments.dropFirst(checkpoint.segments.count)))
+        )
+    }
+
+    @Test("Checkpoints hold every closed segment and come at least 60 s of audio apart")
+    func checkpointsAreCumulativeAndSixtySecondsApart() async throws {
+        let run = try await transcribe(seconds: 150, tokensByWindow: Self.windowsHearingASentenceEveryFiveSeconds(seconds: 150))
+
+        #expect(run.checkpoints.map(\.completedDuration) == [5.5, 65.5, 125.5])
+        #expect(run.checkpoints.map(\.segments.count) == [1, 13, 25])
+        #expect(run.checkpoints.allSatisfy { $0.segments == Array(run.result.segments.prefix($0.segments.count)) })
+    }
+
+    @Test(
+        "Parakeet v2 transcribes a show whose language code is English in any form",
+        arguments: zip(["en", "en-US", "EN-gb", "en_AU", "es", "es-US", ""], [true, true, true, true, false, false, false])
+    )
+    func v2TranscribesEnglish(languageCode: String, transcribes: Bool) {
+        #expect(OpenCastParakeetModel.v2.transcribes(languageCode: languageCode) == transcribes)
+    }
+
+    private struct Run {
+        var checkpoints: [OpenCastLongFormTranscriptionCheckpoint]
+        var result: OpenCastTranscriptionResult
+    }
+
+    @Test("A prepare keeps nothing loaded, so the run after it loads the decoder again")
+    func prepareKeepsNothingLoaded() async throws {
+        let loads = ParakeetDecoderLoadRecord()
+        let service = Self.service(decoderLoader: RecordingParakeetWindowDecoderLoader(name: "service", record: loads))
+
+        try await service.prepare()
+        _ = try await transcribe(with: service)
+
+        #expect(loads.started == ["service", "service"])
+    }
+
+    @Test(
+        "Each service's load waits for the load before it to return, and one cancelled while it waits never starts",
+        .timeLimit(.minutes(1))
+    )
+    func loadsWaitForTheLoadBeforeThem() async throws {
+        let loads = ParakeetDecoderLoadRecord(heldName: "first")
+        let first = Self.service(decoderLoader: RecordingParakeetWindowDecoderLoader(name: "first", record: loads))
+        let cancelled = Self.service(decoderLoader: RecordingParakeetWindowDecoderLoader(name: "cancelled", record: loads))
+        let second = Self.service(decoderLoader: RecordingParakeetWindowDecoderLoader(name: "second", record: loads))
+
+        let firstPrepare = Task { try await first.prepare() }
+        for await _ in loads.heldLoadStarted {
+            break
+        }
+        let cancelledPrepare = Task { try await cancelled.prepare() }
+        // Not `cancelledPrepare.value`, which would outwait the time limit's cancellation and keep
+        // the gate held below for the rest of the run.
+        let cancelledPrepareEnding = AsyncStream(Result<Void, any Error>.self) { ending in
+            Task { ending.yield(await cancelledPrepare.result) }
+        }
+        let secondPrepare = Task { try await second.prepare() }
+        for _ in 0..<100 {
+            await Task.yield()
+        }
+        cancelledPrepare.cancel()
+        let cancelledEnding = await cancelledPrepareEnding.first { _ in true }
+        #expect(throws: CancellationError.self) {
+            try cancelledEnding?.get()
+        }
+        #expect(loads.started == ["first"])
+
+        loads.releaseHeldLoad()
+        try await firstPrepare.value
+        try await secondPrepare.value
+        #expect(loads.started == ["first", "second"])
+    }
+
+    private func transcribe(
+        seconds: Int,
+        tokensByWindow: [Int: [ParakeetToken]],
+        resumeStart: TimeInterval? = nil
+    ) async throws -> Run {
+        try await transcribe(
+            with: Self.service(
+                decoderLoader: ScriptedParakeetWindowDecoderLoader(tokensByWindow: tokensByWindow),
+                seconds: seconds
+            ),
+            resumeStart: resumeStart
+        )
+    }
+
+    private func transcribe(with service: ParakeetTranscriptionService, resumeStart: TimeInterval? = nil) async throws -> Run {
+        let audioURL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appendingPathExtension("wav")
+        try Data("not audio".utf8).write(to: audioURL)
+        defer {
+            try? FileManager.default.removeItem(at: audioURL)
+        }
+        let request = OpenCastLongFormTranscriptionRequest(
+            audioFileURL: audioURL,
+            resumeStart: resumeStart,
+            sourceAudioURL: "https://example.com/audio.mp3",
+            sourceFileByteCount: 10,
+            sourceFileSHA256: "source-sha",
+            modelIdentifier: OpenCastParakeetModel.v2.modelIdentifier,
+            modelVersion: OpenCastParakeetModel.v2.version,
+            modelTreeSHA256: "tree-sha"
+        )
+
+        var checkpoints: [OpenCastLongFormTranscriptionCheckpoint] = []
+        var result: OpenCastTranscriptionResult?
+        for try await event in service.transcribe(request) {
+            switch event {
+            case .progress:
+                break
+            case .checkpoint(let checkpoint):
+                checkpoints.append(checkpoint)
+            case .finished(let finished):
+                result = finished
+            }
+        }
+        return Run(checkpoints: checkpoints, result: try #require(result))
+    }
+
+    private static func service(
+        decoderLoader: some ParakeetWindowDecoderLoading,
+        seconds: Int = 5
+    ) -> ParakeetTranscriptionService {
+        ParakeetTranscriptionService(
+            model: .v2,
+            modelLocator: RecordingModelLocator(modelIdentifier: OpenCastParakeetModel.v2.modelIdentifier),
+            computeUnits: .cpuOnly,
+            decoderLoader: decoderLoader,
+            audioLoader: ImmediateAudioLoader(samples: Array(repeating: 0, count: seconds * 16_000))
+        )
+    }
+
+    private static func token(_ piece: String, _ start: TimeInterval, _ end: TimeInterval) -> ParakeetToken {
+        ParakeetToken(piece: piece, start: start, end: end)
+    }
+
+    private static func word(_ text: String, _ start: TimeInterval, _ end: TimeInterval) -> OpenCastTranscriptWord {
+        OpenCastTranscriptWord(start: start, end: end, text: text)
+    }
+
+    private static func withoutIDs(_ segments: [OpenCastTranscriptSegment]) -> [OpenCastTranscriptSegment] {
+        segments.map { segment in
+            var copy = segment
+            copy.id = 0
+            return copy
+        }
+    }
+
+    private static func windowsHearingASentenceEveryFiveSeconds(seconds: Int) -> [Int: [ParakeetToken]] {
+        let words = (0..<(seconds - 1)).map { second in
+            token(second % 5 == 4 ? "▁w." : "▁w", Double(second) + 0.5, Double(second) + 0.75)
+        }
+        return Dictionary(uniqueKeysWithValues: (0...(seconds / 12)).map { window in
+            let start = Double(window * 12)
+            let heard = words
+                .filter { $0.start >= start && $0.end <= start + 15 }
+                .map { token($0.piece, $0.start - start, $0.end - start) }
+            return (window, heard)
+        })
+    }
+}

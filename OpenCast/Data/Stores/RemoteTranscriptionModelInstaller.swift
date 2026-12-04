@@ -1,6 +1,6 @@
 import OpenCastTranscription
 
-struct RemoteTranscriptionModelInstaller: TranscriptionModelInstalling {
+nonisolated struct RemoteTranscriptionModelInstaller: TranscriptionModelInstalling {
     var installer: OpenCastWhisperModelInstaller
     var installStore: OpenCastWhisperModelInstallStore
 
@@ -12,8 +12,8 @@ struct RemoteTranscriptionModelInstaller: TranscriptionModelInstalling {
         self.installStore = installStore
     }
 
-    func installedSummary(model: OpenCastWhisperModel, version: String) throws -> OpenCastWhisperModelInstalledSummary {
-        try installStore.installedSummary(modelIdentifier: model.rawValue, version: version)
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+        try installStore.installedSummary(modelIdentifier: modelIdentifier, version: version)
     }
 
     func fetchManifest() async throws -> RemoteWhisperModelManifest {
@@ -22,20 +22,32 @@ struct RemoteTranscriptionModelInstaller: TranscriptionModelInstalling {
 
     func install(
         manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel,
+        modelIdentifier: String,
         version: String,
         progress: OpenCastWhisperModelInstallProgressHandler?
     ) async throws -> OpenCastWhisperModelInstalledSummary {
         _ = try await installer.install(
             manifest: manifest,
-            model: model,
+            modelIdentifier: modelIdentifier,
             version: version,
             progress: progress
         )
-        return try installedSummary(model: model, version: version)
+        return try installedSummary(modelIdentifier: modelIdentifier, version: version)
     }
 
-    func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws {
-        try installer.deleteInstalledModel(model: model, version: version)
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        try installStore.deleteInstalledModel(modelIdentifier: modelIdentifier, version: version)
+    }
+
+    func deleteInstalledModels(modelIdentifier: String) throws {
+        try installStore.deleteInstalledModels(modelIdentifier: modelIdentifier)
+    }
+
+    func deleteStagingDirectory() throws {
+        try installStore.deleteStagingDirectory()
+    }
+
+    func deleteAllInstalledModels() throws {
+        try installStore.deleteAllInstalledModels()
     }
 }

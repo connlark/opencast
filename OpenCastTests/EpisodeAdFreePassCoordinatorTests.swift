@@ -242,6 +242,51 @@ struct EpisodeAdFreePassCoordinatorTests {
         #expect(terminals == [.awaitingConsent, .drained(completedCount: 2, failedCount: 0)])
     }
 
+    @Test("An item parked on tiny's consent, resumed with Accurate selected and installed, finishes with no consent pending")
+    func staleTinyConsentClearsWhenTheItemResolvesAccurate() async throws {
+        let transcriber = CompletingEpisodeTranscriber()
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            transcriber: transcriber,
+            modelInstalled: false
+        )
+        let episode = makeEpisode(episodeID: "consent-then-accurate")
+        fixture.enqueue(episode)
+        #expect(await waitUntil { fixture.coordinator.pendingModelConsentEpisodeID == episode.episodeID })
+
+        fixture.modelInstaller.isAccurateInstalled = true
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+        fixture.enqueue(episode)
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        #expect(transcriber.lastRequest?.engine == .parakeet)
+        #expect(fixture.coordinator.pendingModelConsentEpisodeID == nil)
+        #expect(fixture.modelInstaller.installCallCount == 0)
+    }
+
+    @Test("A tapped pass's resolution after tiny's consent takes Accurate when it was installed meanwhile")
+    func resolutionAfterTinyConsentTakesAccurate() async throws {
+        let transcriber = CompletingEpisodeTranscriber()
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            transcriber: transcriber,
+            modelInstalled: false
+        )
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+        let episode = makeEpisode(episodeID: "accurate-installed-during-tiny-install")
+        fixture.enqueue(episode)
+        #expect(await waitUntil { fixture.coordinator.pendingModelConsentEpisodeID == episode.episodeID })
+
+        fixture.modelInstaller.installsAccurateDuringTinyInstall = true
+        fixture.enqueue(episode)
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        #expect(fixture.modelInstaller.installCallCount == 1)
+        #expect(transcriber.lastRequest?.engine == .parakeet)
+    }
+
     @Test("Cancel interrupts the active item, pauses the queue, and a re-tap resumes from the front")
     func cancelPausesQueueAndRetapResumes() async throws {
         let downloader = GatedEpisodeAudioDownloader()
@@ -341,8 +386,17 @@ struct EpisodeAdFreePassCoordinatorTests {
         #expect(fixture.adAnalyses.record(for: second.episodeID)?.state == .completed)
     }
 
-    @Test("A cpuOnly fallback inside a protected drain sticks for subsequent whisper items")
-    func stickyDegradedComputeCarriesAcrossProtectedDrain() async throws {
+    @Test(
+        "A cpuOnly fallback inside a protected drain sticks for subsequent items of a checkpointing engine",
+        arguments: [
+            (TranscriptionModelChoice.fastTinyEnglish, "openai_whisper-tiny.en"),
+            (.accurateParakeet, "parakeet-tdt-0.6b-v2"),
+        ]
+    )
+    func stickyDegradedComputeCarriesAcrossProtectedDrain(
+        choice: TranscriptionModelChoice,
+        expectedModelIdentifier: String
+    ) async throws {
         let transcriber = ComputeFailureEpisodeTranscriber(failsDefaultComputeOnly: true)
         let fixture = try await makeFixture(
             downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
@@ -352,6 +406,8 @@ struct EpisodeAdFreePassCoordinatorTests {
                 isProtectedDataAvailable: true
             )
         )
+        fixture.modelInstaller.isAccurateInstalled = true
+        try fixture.transcriptionModels.setSelectedChoice(choice, modelContext: fixture.context)
         fixture.coordinator.isBackgroundProtected = { true }
         let first = makeEpisode(episodeID: "queue-sticky-1")
         let second = makeEpisode(episodeID: "queue-sticky-2")
@@ -364,6 +420,7 @@ struct EpisodeAdFreePassCoordinatorTests {
         })
         #expect(transcriber.requestProfiles(forURLContaining: first.episodeID) == [.backgroundSafe, .cpuOnly])
         #expect(transcriber.requestProfiles(forURLContaining: second.episodeID) == [.cpuOnly])
+        #expect(fixture.transcriptions.record(for: second.episodeID)?.modelIdentifier == expectedModelIdentifier)
     }
 
     @Test("A GPU-less session selects non-GPU compute for the actual transcription request")
@@ -375,7 +432,7 @@ struct EpisodeAdFreePassCoordinatorTests {
         )
         fixture.coordinator.requiresNonGPUCompute = { true }
         let episode = makeEpisode(episodeID: "queue-no-gpu")
-        fixture.enqueue(episode, engine: .selectedWhisperModel)
+        fixture.enqueue(episode, engine: .whisperTiny)
         #expect(await waitUntil {
             fixture.coordinator.queueState == .idle && fixture.coordinator.drainOutcomes.count == 1
         })
@@ -1047,6 +1104,284 @@ struct EpisodeAdFreePassCoordinatorTests {
 
         #expect(transcriber.requestCount == 1)
         #expect(fixture.analysisEnvironment.resolvedRunIDs.count == 1)
+    }
+
+    @Test(
+        "A pass transcribes with Accurate only when the listener tapped it and Accurate is selected, installed and covers the show",
+        arguments: [
+            (TestQueueOrigin.manual, "en-US", true, EpisodeTranscriptionEngine.parakeet, "parakeet-tdt-0.6b-v2"),
+            (.manual, "es-ES", true, .whisper, "openai_whisper-tiny.en"),
+            (.manual, "en-US", false, .whisper, "openai_whisper-tiny.en"),
+            (.auto, "en-US", true, .whisper, "openai_whisper-tiny.en"),
+            (.prepared, "en-US", true, .whisper, "openai_whisper-tiny.en"),
+        ]
+    )
+    func passTranscribesWithAccurateWhenSelectedInstalledAndCovered(
+        origin: TestQueueOrigin,
+        podcastLanguageCode: String,
+        accurateInstalled: Bool,
+        expectedEngine: EpisodeTranscriptionEngine,
+        expectedModelIdentifier: String
+    ) async throws {
+        let transcriber = CompletingEpisodeTranscriber()
+        let fixture = try await makeFixture(
+            downloader: ScriptedEpisodeAudioDownloader(contents: nil),
+            transcriber: transcriber,
+            loadsStores: false
+        )
+        let episode = makeEpisode(episodeID: "accurate-pass-\(origin)-\(podcastLanguageCode)-\(accurateInstalled)")
+        try insertCompletedDownload(
+            for: episode,
+            fileStore: fixture.downloadFileStore,
+            context: fixture.context,
+            isHashed: true
+        )
+        await fixture.loadStores()
+        fixture.modelInstaller.isAccurateInstalled = accurateInstalled
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+
+        fixture.enqueue(episode, origin: origin.origin, podcastLanguageCode: podcastLanguageCode)
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        #expect(transcriber.requestCount == 1)
+        #expect(transcriber.lastRequest?.engine == expectedEngine)
+        #expect(transcriber.lastRequest?.modelIdentifier == expectedModelIdentifier)
+        #expect(fixture.modelInstaller.accurateInstallCallCount == 0)
+    }
+
+    @Test("A pass started by play on an episode with a Parakeet checkpoint starts over on the engine it gets without Accurate")
+    func playStartedPassStartsOverPastAParakeetCheckpoint() async throws {
+        let transcriber = CompletingEpisodeTranscriber()
+        let fixture = try await makeFixture(
+            downloader: ScriptedEpisodeAudioDownloader(contents: nil),
+            transcriber: transcriber,
+            loadsStores: false
+        )
+        let episode = makeEpisode(episodeID: "play-started-past-parakeet-checkpoint")
+        let downloadRecord = try insertCompletedDownload(
+            for: episode,
+            fileStore: fixture.downloadFileStore,
+            context: fixture.context,
+            isHashed: true
+        )
+        try insertInterruptedTranscript(
+            for: episode,
+            downloadRecord: downloadRecord,
+            localFileURL: fixture.downloadFileStore.fileURL(relativePath: try #require(downloadRecord.localRelativePath)),
+            modelSummary: fixture.modelInstaller.accurateSummary,
+            fileStore: fixture.transcriptFileStore,
+            context: fixture.context
+        )
+        await fixture.loadStores()
+        fixture.modelInstaller.isAccurateInstalled = true
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+
+        fixture.enqueue(episode, origin: .auto)
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        #expect(transcriber.lastRequest?.engine == .whisper)
+        #expect(transcriber.lastRequest?.resumeStart == nil)
+    }
+
+    @Test("An active pass started by play shows tiny's install while Accurate is selected and installed")
+    func playStartedItemShowsTinyInstallWithAccurateInstalled() async throws {
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            modelInstalled: false,
+            loadsStores: false
+        )
+        let installRelease = AsyncTestGate()
+        fixture.modelInstaller.tinyInstallRelease = installRelease
+        fixture.modelInstaller.isAccurateInstalled = true
+        await fixture.loadStores()
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+        let episode = makeEpisode(episodeID: "play-started-tiny-install")
+        fixture.enqueue(episode, origin: .auto)
+        #expect(await waitUntil { fixture.coordinator.pendingModelConsentEpisodeID == episode.episodeID })
+
+        fixture.enqueue(episode, origin: .auto)
+
+        #expect(await waitUntil {
+            if case .installingModel(_) = fixture.presentation(for: episode).stage {
+                true
+            } else {
+                false
+            }
+        })
+        await installRelease.release()
+        #expect(await fixture.waitForDrain())
+    }
+
+    @Test("A tapped item whose Accurate run would start in the background with no card ends interrupted and writes no record")
+    func tappedItemRefusedInTheBackgroundEndsInterrupted() async throws {
+        let transcriber = CompletingEpisodeTranscriber()
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            transcriber: transcriber
+        )
+        fixture.modelInstaller.isAccurateInstalled = true
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+        var terminals: [AdFreePassQueueTerminalOutcome] = []
+        fixture.coordinator.onQueueTerminal = { terminals.append($0) }
+        let episode = makeEpisode(episodeID: "tapped-refused-in-background")
+
+        fixture.enqueue(episode)
+        fixture.transcriptions.isInFrontOrUnderCard = { false }
+
+        #expect(await waitUntil { terminals == [.interrupted] })
+        #expect(fixture.coordinator.queueState == .idle)
+        #expect(fixture.coordinator.queueItems.isEmpty)
+        #expect(fixture.coordinator.drainOutcomes.isEmpty)
+        #expect(transcriber.requestCount == 0)
+        #expect(try fixture.transcriptRecordCount(for: episode.episodeID) == 0)
+    }
+
+    @Test("With Accurate selected and installed, a finished transcript of the downloaded bytes is reused without transcribing")
+    func finishedTranscriptIsReusedWithAccurateInstalled() async throws {
+        let transcriber = CompletingEpisodeTranscriber()
+        let fixture = try await makeFixture(
+            downloader: ScriptedEpisodeAudioDownloader(contents: nil),
+            transcriber: transcriber,
+            loadsStores: false
+        )
+        let episode = makeEpisode(episodeID: "accurate-pass-reuse")
+        try seedAttachedTranscript(for: episode, contents: Data("downloaded audio".utf8), fixture: fixture)
+        await fixture.loadStores()
+        fixture.modelInstaller.isAccurateInstalled = true
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+
+        fixture.enqueue(episode)
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        #expect(transcriber.requestCount == 0)
+    }
+
+    @Test("An installed Accurate model a manifest check marks for repair still transcribes, and the item behind it runs")
+    func accurateMarkedForRepairStillTranscribes() async throws {
+        let transcriber = CompletingEpisodeTranscriber()
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            transcriber: transcriber,
+            modelInstalled: false
+        )
+        fixture.modelInstaller.isAccurateInstalled = true
+        fixture.modelInstaller.accurateManifestTreeSHA256 = String(repeating: "f", count: 64)
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+        fixture.transcriptionModels.checkRemoteManifest(.parakeet)
+        #expect(await waitUntil {
+            if case .repairAvailable = fixture.transcriptionModels.state(for: .parakeet) {
+                true
+            } else {
+                false
+            }
+        })
+        let first = makeEpisode(episodeID: "accurate-repair-1")
+        let second = makeEpisode(episodeID: "accurate-repair-2")
+
+        fixture.enqueue(first)
+        fixture.enqueue(second)
+
+        #expect(await fixture.waitForDrain(outcomeCount: 2))
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1), .completed(zoneCount: 1)])
+        #expect(transcriber.requestCount == 2)
+    }
+
+    @Test("An item whose Accurate model an operation is replacing waits for it and transcribes with the model it leaves")
+    func itemWaitsOutAnOperationOnItsModelAndTakesItsNewIdentity() async throws {
+        let transcriber = CompletingEpisodeTranscriber()
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            transcriber: transcriber
+        )
+        let repairRelease = AsyncTestGate()
+        fixture.modelInstaller.isAccurateInstalled = true
+        fixture.modelInstaller.accurateManifestTreeSHA256 = String(repeating: "f", count: 64)
+        fixture.modelInstaller.accurateInstallRelease = repairRelease
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+        #expect(fixture.transcriptionModels.repair(.parakeet))
+        let episode = makeEpisode(episodeID: "accurate-under-repair")
+
+        fixture.enqueue(episode)
+        #expect(await waitUntil { fixture.downloads.completedSourceIdentity(for: episode.episodeID) != nil })
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+        #expect(transcriber.requestCount == 0)
+        await repairRelease.release()
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.completed(zoneCount: 1)])
+        #expect(transcriber.requestCount == 1)
+        #expect(transcriber.lastRequest?.modelTreeSHA256 == String(repeating: "f", count: 64))
+    }
+
+    @Test("A tapped item whose own Accurate run fails while a repair holds the model ends failed without waiting or asking for tiny")
+    func itemWhoseOwnRunFailedEndsFailed() async throws {
+        var ownRun: AsyncThrowingStream<EpisodeTranscriptionRunEvent, Error>.Continuation?
+        let transcriber = EpisodeTranscriptionRequestTestTranscriber { _, _ in
+            AsyncThrowingStream<EpisodeTranscriptionRunEvent, Error> { ownRun = $0 }
+        }
+        let fixture = try await makeFixture(
+            downloader: ImmediateEpisodeAudioDownloader(contents: Data("downloaded audio".utf8)),
+            transcriber: transcriber,
+            modelInstalled: false
+        )
+        let repairRelease = AsyncTestGate()
+        fixture.modelInstaller.isAccurateInstalled = true
+        fixture.modelInstaller.accurateInstallRelease = repairRelease
+        try fixture.transcriptionModels.setSelectedChoice(.accurateParakeet, modelContext: fixture.context)
+        fixture.enqueue(makeEpisode(episodeID: "own-run-failed-under-repair"))
+        #expect(await waitUntil { transcriber.requests.map(\.engine) == [.parakeet] })
+        #expect(fixture.transcriptionModels.repair(.parakeet))
+        try fixture.transcriptionModels.setSelectedChoice(.fastTinyEnglish, modelContext: fixture.context)
+
+        ownRun?.finish(throwing: ReplacementEnding.Failure())
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.coordinator.drainOutcomes.map(\.kind) == [.failed(message: "Deterministic replacement failure")])
+        #expect(fixture.coordinator.pendingModelConsentEpisodeID == nil)
+        #expect(fixture.transcriptionModels.isOperationRunning(for: .parakeet))
+        await repairRelease.release()
+    }
+
+    @Test("An item whose show's language a refresh changes before it resolves transcribes in the language it was queued with")
+    func itemKeepsItsQueuedLanguagePastAccurate() async throws {
+        let downloader = GatedEpisodeAudioDownloader()
+        let fixture = try await makeFixture(downloader: downloader)
+        let episode = makeEpisode(episodeID: "language-refreshed-while-queued")
+        let library = LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        library.podcastCacheByFeedURL[episode.podcastID] = PodcastCacheSnapshot(
+            feedURL: episode.podcastID,
+            title: "Queued Language Show",
+            author: nil,
+            summary: nil,
+            websiteURL: nil,
+            artworkURL: nil,
+            updatedAt: .now,
+            languageCode: "en-US"
+        )
+        fixture.coordinator.enqueue(
+            episode: episode,
+            origin: .manual,
+            downloads: fixture.downloads,
+            transcriptionModels: fixture.transcriptionModels,
+            appleSpeechAssets: fixture.appleSpeechAssets,
+            transcriptions: fixture.transcriptions,
+            adAnalyses: fixture.adAnalyses,
+            modelContext: fixture.context,
+            podcastLanguageCode: { library.podcastCache(for: episode.podcastID)?.languageCode },
+            refreshSkipZones: { 1 }
+        )
+        #expect(await waitUntil { fixture.downloads.record(for: episode.episodeID)?.state == .downloading })
+
+        library.podcastCacheByFeedURL[episode.podcastID]?.languageCode = "fr-FR"
+        downloader.release(urlContaining: episode.episodeID)
+
+        #expect(await fixture.waitForDrain())
+        #expect(fixture.transcriptions.record(for: episode.episodeID)?.languageCode == "en-US")
     }
 
     @Test("A pass resumes a paused download once and completes")
@@ -2356,6 +2691,7 @@ struct EpisodeAdFreePassCoordinatorTests {
             _ episode: EpisodeListItemSnapshot,
             origin: AdFreePassQueueOrigin = .manual,
             engine: AdFreePassTranscriptionEngine = .productDefault,
+            podcastLanguageCode: String = "en-US",
             prepare: @escaping @MainActor () -> Void = {},
             refreshSkipZones: @escaping @MainActor () -> Int = { 1 }
         ) {
@@ -2369,6 +2705,7 @@ struct EpisodeAdFreePassCoordinatorTests {
                 adAnalyses: adAnalyses,
                 modelContext: context,
                 transcriptionEngine: engine,
+                podcastLanguageCode: { podcastLanguageCode },
                 prepareBackgroundSession: prepare,
                 refreshSkipZones: refreshSkipZones
             )
@@ -2384,6 +2721,7 @@ struct EpisodeAdFreePassCoordinatorTests {
                 transcriptions: transcriptions,
                 adAnalyses: adAnalyses,
                 modelContext: context,
+                podcastLanguageCode: { "en-US" },
                 mode: .cloud,
                 remoteRunner: rig.runner,
                 remoteJobStore: rig.store,
@@ -2417,7 +2755,8 @@ struct EpisodeAdFreePassCoordinatorTests {
                 appleSpeechAssets: appleSpeechAssets,
                 transcriptions: transcriptions,
                 adAnalyses: adAnalyses,
-                currentZoneCount: currentZoneCount
+                currentZoneCount: currentZoneCount,
+                podcastLanguageCode: "en-US"
             )
         }
     }
@@ -2957,10 +3296,23 @@ nonisolated private final class GatedEpisodeAudioDownloader: EpisodeAudioDownloa
     }
 }
 
+/// Tiny's flag and count are `isInstalled` and `installCallCount`; Accurate has its own.
 private final class AdFreePassTranscriptionModelInstaller: TranscriptionModelInstalling, @unchecked Sendable {
     var isInstalled: Bool
     let summary: OpenCastWhisperModelInstalledSummary
     var installCallCount = 0
+    var isAccurateInstalled = false
+    var accurateInstallCallCount = 0
+    var installsAccurateDuringTinyInstall = false
+    var tinyInstallRelease: AsyncTestGate?
+    var accurateInstallRelease: AsyncTestGate?
+    var accurateManifestTreeSHA256: String?
+    private(set) var accurateSummary = OpenCastWhisperModelInstalledSummary(
+        modelIdentifier: DownloadableTranscriptionModel.parakeet.modelIdentifier,
+        version: DownloadableTranscriptionModel.parakeet.version,
+        totalByteCount: 464_432_547,
+        treeSHA256: String(repeating: "e", count: 64)
+    )
 
     init(isInstalled: Bool, byteCount: Int64 = 78_900_000) {
         self.isInstalled = isInstalled
@@ -2972,33 +3324,60 @@ private final class AdFreePassTranscriptionModelInstaller: TranscriptionModelIns
         )
     }
 
-    func installedSummary(model: OpenCastWhisperModel, version: String) throws -> OpenCastWhisperModelInstalledSummary {
-        guard isInstalled,
-              model == .tinyEnglish,
-              version == OpenCastWhisperModel.tinyEnglish.defaultRemoteVersion else {
-            throw OpenCastTranscriptionError.modelNotInstalled(
-                modelIdentifier: model.rawValue,
-                version: version
-            )
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+        if isInstalled, modelIdentifier == summary.modelIdentifier, version == summary.version {
+            return summary
         }
-        return summary
+        if isAccurateInstalled, modelIdentifier == accurateSummary.modelIdentifier, version == accurateSummary.version {
+            return accurateSummary
+        }
+        throw OpenCastTranscriptionError.modelNotInstalled(
+            modelIdentifier: modelIdentifier,
+            version: version
+        )
     }
 
     func fetchManifest() async throws -> RemoteWhisperModelManifest {
         RemoteWhisperModelManifest(
             schemaVersion: 1,
             generatedAt: "2026-07-03T00:00:00Z",
-            models: [remoteModel]
+            models: [
+                remoteModel,
+                RemoteWhisperModel(
+                    modelID: accurateSummary.modelIdentifier,
+                    version: accurateSummary.version,
+                    modelFolder: "model",
+                    tokenizerFolder: "tokenizer",
+                    totalByteCount: accurateSummary.totalByteCount,
+                    treeSHA256: accurateManifestTreeSHA256 ?? accurateSummary.treeSHA256,
+                    files: []
+                ),
+            ]
         )
     }
 
     func install(
         manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel,
+        modelIdentifier: String,
         version: String,
         progress: OpenCastWhisperModelInstallProgressHandler?
     ) async throws -> OpenCastWhisperModelInstalledSummary {
+        if modelIdentifier == accurateSummary.modelIdentifier {
+            accurateInstallCallCount += 1
+            await accurateInstallRelease?.wait()
+            accurateSummary = OpenCastWhisperModelInstalledSummary(
+                modelIdentifier: accurateSummary.modelIdentifier,
+                version: accurateSummary.version,
+                totalByteCount: accurateSummary.totalByteCount,
+                treeSHA256: accurateManifestTreeSHA256 ?? accurateSummary.treeSHA256
+            )
+            isAccurateInstalled = true
+            return accurateSummary
+        }
         installCallCount += 1
+        if installsAccurateDuringTinyInstall {
+            isAccurateInstalled = true
+        }
         progress?(OpenCastWhisperModelInstallProgress(
             modelIdentifier: summary.modelIdentifier,
             version: summary.version,
@@ -3008,12 +3387,21 @@ private final class AdFreePassTranscriptionModelInstaller: TranscriptionModelIns
             totalByteCount: summary.totalByteCount,
             currentFilePath: "model.bin"
         ))
+        await tinyInstallRelease?.wait()
         try await Task.sleep(for: .milliseconds(20))
         isInstalled = true
         return summary
     }
 
-    func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws {
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        isInstalled = false
+    }
+
+    nonisolated func deleteInstalledModels(modelIdentifier: String) throws {}
+
+    nonisolated func deleteStagingDirectory() throws {}
+
+    func deleteAllInstalledModels() throws {
         isInstalled = false
     }
 

@@ -74,7 +74,7 @@ final class DataNukeRunner {
             try await transcriptAnalyses.nukeAllAnalyses(modelContext: modelContext)
             try await transcriptions.nukeAllTranscripts(modelContext: modelContext)
             try await downloads.nukeAllDownloads(modelContext: modelContext)
-            try transcriptionModels.deleteInstalledModelImmediately()
+            try await transcriptionModels.deleteAllInstalledModels()
             await deregisterServices()
             let siriPodcastIDs = library.activePodcastIDs
             let siriPlaylistIDs = Set(try modelContext.fetch(FetchDescriptor<PlaylistRecord>()).map(\.playlistID))

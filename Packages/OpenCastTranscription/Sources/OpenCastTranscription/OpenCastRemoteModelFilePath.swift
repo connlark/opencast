@@ -17,7 +17,7 @@ enum OpenCastRemoteModelFilePath {
         }
     }
 
-    private static func isSafePathComponent(_ component: String) -> Bool {
+    static func isSafePathComponent(_ component: String) -> Bool {
         !component.isEmpty
             && component != "."
             && component != ".."

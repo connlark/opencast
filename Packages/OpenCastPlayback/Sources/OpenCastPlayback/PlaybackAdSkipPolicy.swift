@@ -35,11 +35,19 @@ public nonisolated struct PlaybackAdSkipPolicy: Sendable, Equatable {
         duration: TimeInterval?,
         cause: EvaluationCause
     ) -> Command? {
-        guard isEnabled, position.isFinite else {
+        guard position.isFinite else {
             return nil
         }
 
-        refreshDisarm(at: position)
+        // An automatic skip's landing keeps the zone it skipped disarmed, or one break skips twice:
+        //   the skip of 10..<20 settles at 19.97, and its landing is evaluated at 20
+        //   the reading of 19.97 then enters the zone from 20
+        if cause != .seekLanding(.autoSkip) {
+            refreshDisarm(at: position)
+        }
+        guard isEnabled else {
+            return nil
+        }
 
         switch cause {
         case .acceptedTick, .playStart:
@@ -137,7 +145,7 @@ public nonisolated struct PlaybackAdSkipPolicy: Sendable, Equatable {
         return .skip(to: target, zoneID: zone.id)
     }
 
-    private static func normalizedZones(_ zones: [PlaybackSkipZone]) -> [PlaybackSkipZone] {
+    static func normalizedZones(_ zones: [PlaybackSkipZone]) -> [PlaybackSkipZone] {
         let sortedZones = zones
             .filter { $0.startTime.isFinite && $0.endTime.isFinite && $0.endTime > $0.startTime }
             .sorted {

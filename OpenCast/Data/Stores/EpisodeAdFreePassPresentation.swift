@@ -74,7 +74,9 @@ struct EpisodeAdFreePassPresentation: Equatable {
         EpisodeAdFreePassPresentation(
             stage: .transcribing(progress),
             phase: .running,
-            statusText: "Transcribing - \(progress.completedDuration.formattedPlaybackDuration) of \(progress.audioDuration.formattedPlaybackDuration).",
+            statusText: progress.isPreparingModel
+                ? EpisodeTranscriptionProgress.preparingModelText
+                : "Transcribing - \(progress.completedDuration.formattedPlaybackDuration) of \(progress.audioDuration.formattedPlaybackDuration).",
             primaryActionTitle: "Working...",
             isPrimaryActionEnabled: false
         )

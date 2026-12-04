@@ -90,10 +90,12 @@ struct NowPlayingTranscriptionToast: View {
             "Downloading episode"
         case .transcribingAppleSpeech:
             "Transcribing with Apple Speech"
-        case .preparingWhisper:
-            "Preparing Whisper"
+        case .preparingTranscript:
+            "Preparing Transcript"
         case .transcribingWhisper:
             "Transcribing with Whisper"
+        case .transcribingParakeet:
+            "Transcribing with Parakeet"
         case .completed:
             "Transcript ready"
         case .interrupted:
@@ -109,10 +111,10 @@ struct NowPlayingTranscriptionToast: View {
         switch request.phase {
         case .downloading:
             downloadDetail
-        case .transcribingAppleSpeech, .transcribingWhisper:
+        case .transcribingAppleSpeech, .transcribingWhisper, .transcribingParakeet:
             transcriptionDetail
-        case .preparingWhisper:
-            whisperPreparationDetail
+        case .preparingTranscript:
+            preparationDetail
         case .completed:
             completedDetail
         case .interrupted:
@@ -132,13 +134,13 @@ struct NowPlayingTranscriptionToast: View {
         switch request.phase {
         case .downloading:
             return downloadByteProgress?.fractionCompleted
-        case .preparingWhisper:
-            if case .installing(let progress) = appModel.transcriptionModels.state,
+        case .preparingTranscript:
+            if case .installing(let progress) = appModel.transcriptionModels.state(for: .whisperTiny),
                progress.totalByteCount > 0 {
                 return Double(progress.completedByteCount) / Double(progress.totalByteCount)
             }
             return nil
-        case .transcribingAppleSpeech, .transcribingWhisper:
+        case .transcribingAppleSpeech, .transcribingWhisper, .transcribingParakeet:
             return transcriptionProgress?.fractionCompleted
         case .completed, .interrupted, .cancelled, .failed:
             return nil
@@ -166,7 +168,9 @@ struct NowPlayingTranscriptionToast: View {
 
     private var transcriptionDetail: String {
         guard let progress = transcriptionProgress else {
-            return "Starting on-device transcription."
+            return appModel.transcriptions.runningProgress(for: request.episodeID)?.isPreparingModel == true
+                ? EpisodeTranscriptionProgress.preparingModelText
+                : "Starting on-device transcription."
         }
         let duration = "\(progress.completedDuration.formattedPlaybackDuration) of \(progress.audioDuration.formattedPlaybackDuration)"
         guard progress.checkpointCount > 0 else {
@@ -175,8 +179,8 @@ struct NowPlayingTranscriptionToast: View {
         return "\(duration) · \(progress.checkpointCount) checkpoints"
     }
 
-    private var whisperPreparationDetail: String {
-        if case .installing(let progress) = appModel.transcriptionModels.state {
+    private var preparationDetail: String {
+        if case .installing(let progress) = appModel.transcriptionModels.state(for: .whisperTiny) {
             return "\(progress.completedByteCount.formatted(.byteCount(style: .file))) of \(progress.totalByteCount.formatted(.byteCount(style: .file)))"
         }
         return "Loading the background-safe on-device model."

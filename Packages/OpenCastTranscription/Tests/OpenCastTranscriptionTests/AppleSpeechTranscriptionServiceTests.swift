@@ -149,7 +149,7 @@ struct AppleSpeechTranscriptionServiceTests {
 
     @Test("Event throttle strides by audio time and emits the first event immediately")
     func eventThrottleStridesByAudioTime() {
-        var throttle = AppleSpeechEventThrottle()
+        var throttle = OpenCastLongFormEventThrottle()
 
         let progressEmits = [1, 3, 5.9, 6, 10.9, 11].map {
             throttle.shouldEmitProgress(at: $0)

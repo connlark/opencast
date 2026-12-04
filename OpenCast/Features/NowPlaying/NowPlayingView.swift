@@ -20,6 +20,7 @@ struct NowPlayingView: View {
     @State private var remoteTranscriptionStartErrorMessage: String?
     @State private var adDetectionModePromptEpisode: EpisodeListItemSnapshot?
     @State private var noticeGate = AnalysisKeyNoticeGate()
+    @State private var generateGate = GenerateTranscriptGate()
     @State private var naturalContentHeight: CGFloat?
     @State private var contentMeasurements = NowPlayingContentMeasurements()
     /// Measured without an expanded pane.
@@ -70,6 +71,7 @@ struct NowPlayingView: View {
                 .tint(.accentColor)
                 .foregroundStyle(.primary)
                 .adDetectionModeDialog(episode: $adDetectionModePromptEpisode)
+                .generateTranscriptDialog(gate: generateGate)
                 .analysisKeyNotice(gate: noticeGate)
                 .sensoryFeedback(.impact(flexibility: .soft), trigger: playPauseFeedback)
                 .sensoryFeedback(.selection, trigger: skipFeedback)
@@ -766,7 +768,16 @@ struct NowPlayingView: View {
         case .openEpisode:
             openEpisode()
         case .generateTranscript:
-            appModel.requestTranscriptForCurrentEpisode(modelContext: modelContext)
+            generateTranscript()
+        }
+    }
+
+    private func generateTranscript() {
+        guard let episode = appModel.currentPlaybackEpisodeSnapshot else {
+            return
+        }
+        generateGate.run(episode: episode, appModel: appModel) { episode in
+            appModel.requestTranscript(for: episode, modelContext: modelContext)
         }
     }
 
@@ -1023,7 +1034,7 @@ struct NowPlayingView: View {
                     episodeID: currentEpisodeID,
                     modelContext: modelContext
                 )
-                appModel.requestTranscriptForCurrentEpisode(modelContext: modelContext)
+                generateTranscript()
             }
         }
     }
@@ -1200,6 +1211,7 @@ struct NowPlayingView: View {
             remoteEstimateRequest = nil
             remoteTranscriptionStartErrorMessage = nil
             adDetectionModePromptEpisode = nil
+            generateGate.isAsking = false
         }
     }
 

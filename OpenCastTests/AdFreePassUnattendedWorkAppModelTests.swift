@@ -282,7 +282,7 @@ private final class UnattendedWorkModelInstaller: TranscriptionModelInstalling, 
         treeSHA256: String(repeating: "d", count: 64)
     )
 
-    func installedSummary(model: OpenCastWhisperModel, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
         summary
     }
 
@@ -292,13 +292,18 @@ private final class UnattendedWorkModelInstaller: TranscriptionModelInstalling, 
 
     func install(
         manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel,
+        modelIdentifier: String,
         version: String,
         progress: OpenCastWhisperModelInstallProgressHandler?
     ) async throws -> OpenCastWhisperModelInstalledSummary {
         summary
     }
 
-    func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws {
-    }
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {}
+
+    nonisolated func deleteInstalledModels(modelIdentifier: String) throws {}
+
+    nonisolated func deleteStagingDirectory() throws {}
+
+    func deleteAllInstalledModels() throws {}
 }

@@ -998,8 +998,8 @@ struct DataNukeTests {
         }
 
         #expect(appModel.lastDataNukeErrorMessage != nil)
-        guard case .failed = transcriptionModels.state else {
-            Issue.record("Expected failed model state, got \(transcriptionModels.state)")
+        guard case .failed = transcriptionModels.state(for: .whisperTiny) else {
+            Issue.record("Expected failed model state, got \(transcriptionModels.state(for: .whisperTiny))")
             return
         }
         #expect(!appModel.isNukingData)
@@ -1532,9 +1532,9 @@ private final class DataNukeAdFreePassScheduler: AdFreePassContinuedTaskScheduli
 }
 
 private final class ThrowingDeleteTranscriptionModelInstaller: TranscriptionModelInstalling, @unchecked Sendable {
-    func installedSummary(model: OpenCastWhisperModel, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
         OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: model.rawValue,
+            modelIdentifier: modelIdentifier,
             version: version,
             totalByteCount: 10,
             treeSHA256: String(repeating: "a", count: 64)
@@ -1547,14 +1547,26 @@ private final class ThrowingDeleteTranscriptionModelInstaller: TranscriptionMode
 
     func install(
         manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel,
+        modelIdentifier: String,
         version: String,
         progress: OpenCastWhisperModelInstallProgressHandler?
     ) async throws -> OpenCastWhisperModelInstalledSummary {
         throw CocoaError(.featureUnsupported)
     }
 
-    func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws {
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        throw CocoaError(.fileWriteNoPermission)
+    }
+
+    nonisolated func deleteInstalledModels(modelIdentifier: String) throws {
+        throw CocoaError(.fileWriteNoPermission)
+    }
+
+    nonisolated func deleteStagingDirectory() throws {
+        throw CocoaError(.fileWriteNoPermission)
+    }
+
+    func deleteAllInstalledModels() throws {
         throw CocoaError(.fileWriteNoPermission)
     }
 }

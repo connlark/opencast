@@ -12,7 +12,14 @@ struct EpisodeTranscriptionPlan: Equatable {
     /// identity matches exactly.
     var isEngineStrict: Bool
 
-    var requiresInstalledWhisperModel: Bool {
-        runEngine == .whisper
+    var downloadedModel: DownloadableTranscriptionModel? {
+        switch runEngine {
+        case .whisper:
+            .whisperTiny
+        case .parakeet:
+            .parakeet
+        case .appleSpeech:
+            nil
+        }
     }
 }

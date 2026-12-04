@@ -30,6 +30,7 @@ struct EpisodeDetailView: View {
     @State private var sheetDestination: SheetDestination?
     @State private var adDetectionModePromptEpisode: EpisodeListItemSnapshot?
     @State private var noticeGate = AnalysisKeyNoticeGate()
+    @State private var generateGate = GenerateTranscriptGate()
     @State private var episodeActionErrorTitle = "Couldn’t Complete Action"
     @State private var episodeActionErrorMessage = ""
     @State private var isShowingEpisodeActionError = false
@@ -93,8 +94,9 @@ struct EpisodeDetailView: View {
                 }
             }
         }
-        // Outside the toolbar so its Episode Actions menu reads the gate.
+        // Outside the toolbar so its Episode Actions menu reads the gates.
         .environment(noticeGate)
+        .environment(generateGate)
         // On the page, not the toolbar button: a toolbar does not carry every modifier of its
         // items over.
         .sensoryFeedback(.success, trigger: upNextEnqueueFeedback)
@@ -201,8 +203,8 @@ struct EpisodeDetailView: View {
         let transcription = appModel.transcriptions.jobState(
             for: episode.episodeID,
             downloadRecord: downloadRecord,
-            modelState: appModel.transcriptionModels.state,
-            requiresInstalledWhisperModel: !appModel.appleSpeechAssets.isTranscriberAvailable
+            modelState: appModel.transcriptionModels.state(for: .whisperTiny),
+            requiresInstalledWhisperModel: appModel.generateTranscriptRequiresTinyModel(podcastID: episode.podcastID)
         )
         let analysis = adSection.jobState(forKey: adAnalysisKey)
         let hasCurrentAnalysis = adSection.hasCurrentAnalysis(forKey: adAnalysisKey, episodeID: episode.episodeID)
@@ -393,6 +395,7 @@ struct EpisodeDetailView: View {
             .animation(.smooth, value: pipelineState)
         }
         .adDetectionModeDialog(episode: $adDetectionModePromptEpisode)
+        .generateTranscriptDialog(gate: generateGate)
         .analysisKeyNotice(gate: noticeGate)
         .background(alignment: .top) {
             EpisodeArtworkGlowBackground(preview: episode.artworkPreview)
@@ -456,7 +459,7 @@ struct EpisodeDetailView: View {
         case .resumeDownload:
             resumeDownload(episode)
         case .resumeTranscription, .retryTranscription:
-            transcribe(episode)
+            generateGate.run(episode: episode, appModel: appModel, transcribe)
         case .retryPass:
             makeAdFree(episode)
         case .retryDownload:
@@ -517,8 +520,10 @@ struct EpisodeDetailView: View {
     }
 
     private func transcribeLocallyAfterRemote(_ episode: EpisodeListItemSnapshot) {
-        appModel.remoteTranscription.store.dismissTerminalPhase(for: episode.episodeID)
-        transcribe(episode)
+        generateGate.run(episode: episode, appModel: appModel) { episode in
+            appModel.remoteTranscription.store.dismissTerminalPhase(for: episode.episodeID)
+            transcribe(episode)
+        }
     }
 
     private func dismissRemoteOutcome(_ episode: EpisodeListItemSnapshot) {

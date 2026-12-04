@@ -27,7 +27,126 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
         let record = try #require(harness.transcriptions.record(for: harness.episode.episodeID))
         #expect(OpenCastWhisperModel.allCases.contains { $0.rawValue == record.modelIdentifier })
         #expect(harness.transcriptions.document(for: harness.episode.episodeID) != nil)
-        #expect(phases == [.downloading, .preparingWhisper, .transcribingWhisper, .completed])
+        #expect(phases == [.downloading, .preparingTranscript, .transcribingWhisper, .completed])
+    }
+
+    @Test(
+        "Generate transcribes with Accurate only when it is selected, installed with no operation on it and covers the show",
+        arguments: [
+            ("en-US", [.whisperTiny, .parakeet], false, false, .parakeet, "parakeet-tdt-0.6b-v2"),
+            (nil, [.whisperTiny, .parakeet], false, false, .parakeet, "parakeet-tdt-0.6b-v2"),
+            ("es-ES", [.whisperTiny, .parakeet], false, false, .whisper, "openai_whisper-tiny.en"),
+            ("en-US", [.whisperTiny], false, false, .whisper, "openai_whisper-tiny.en"),
+            ("en-US", [.whisperTiny, .parakeet], true, false, .parakeet, "parakeet-tdt-0.6b-v2"),
+            ("en-US", [.whisperTiny, .parakeet], false, true, .whisper, "openai_whisper-tiny.en"),
+        ] as [(String?, Set<DownloadableTranscriptionModel>, Bool, Bool, EpisodeTranscriptionEngine, String)]
+    )
+    func generateWithAccurateSelected(
+        podcastLanguageCode: String?,
+        installedModels: Set<DownloadableTranscriptionModel>,
+        prefersAppleSpeech: Bool,
+        accurateIsRepairing: Bool,
+        expectedEngine: EpisodeTranscriptionEngine,
+        expectedModelIdentifier: String
+    ) async throws {
+        let transcriber = EpisodeTranscriptionRequestTestTranscriber { request, _ in
+            completedStream(for: request)
+        }
+        let installer = ManifestHoldingModelInstaller(installedModels: installedModels)
+        let models = TranscriptionModelStore(installer: installer)
+        models.loadLocalStatus()
+        let harness = try await makeHarness(
+            transcriber: transcriber,
+            prefersAppleSpeech: prefersAppleSpeech,
+            transcriptionModels: models,
+            podcastLanguageCode: podcastLanguageCode
+        )
+        try models.setSelectedChoice(.accurateParakeet, modelContext: harness.context)
+        if accurateIsRepairing {
+            #expect(models.repair(.parakeet))
+        }
+
+        harness.coordinator.start(episode: harness.episode, modelContext: harness.context)
+
+        #expect(await waitUntil { harness.coordinator.request?.phase == .completed })
+        #expect(transcriber.requests.map(\.engine) == [expectedEngine])
+        #expect(transcriber.requests.map(\.modelIdentifier) == [expectedModelIdentifier])
+        await installer.manifestRelease.release()
+    }
+
+    @Test(
+        "An interrupted Accurate run resumes with Parakeet while its model is installed, and starts over without it",
+        arguments: [
+            (AccurateResumeChange.pickFast, EpisodeTranscriptionEngine.parakeet, TimeInterval?.some(12)),
+            (.deleteAccurateModel, .whisper, nil),
+        ]
+    )
+    func interruptedAccurateRunResumes(
+        change: AccurateResumeChange,
+        expectedEngine: EpisodeTranscriptionEngine,
+        expectedResumeStart: TimeInterval?
+    ) async throws {
+        let transcriber = EpisodeTranscriptionRequestTestTranscriber { request, attempt in
+            attempt == 1
+                ? checkpointThenHangStream()
+                : completedStream(for: request)
+        }
+        let models = TranscriptionModelStore(
+            installer: OpenCastUITestTranscriptionModelInstaller(installedModels: [.whisperTiny, .parakeet])
+        )
+        models.loadLocalStatus()
+        let harness = try await makeHarness(
+            transcriber: transcriber,
+            prefersAppleSpeech: false,
+            transcriptionModels: models,
+            podcastLanguageCode: "en-US"
+        )
+        try models.setSelectedChoice(.accurateParakeet, modelContext: harness.context)
+        harness.coordinator.start(episode: harness.episode, modelContext: harness.context)
+        #expect(await waitUntil {
+            harness.transcriptions.record(for: harness.episode.episodeID)?.checkpointCount == 1
+        })
+        harness.coordinator.prepareForLifecycleExit(modelContext: harness.context)
+        #expect(await waitUntil { harness.coordinator.request?.phase == .interrupted })
+
+        switch change {
+        case .pickFast:
+            try models.setSelectedChoice(.fastTinyEnglish, modelContext: harness.context)
+        case .deleteAccurateModel:
+            models.deleteInstalledModel(.parakeet)
+            #expect(await waitUntil { models.state(for: .parakeet) == .notInstalled })
+        }
+        harness.coordinator.start(episode: harness.episode, modelContext: harness.context)
+
+        #expect(await waitUntil { harness.coordinator.request?.phase == .completed })
+        #expect(transcriber.requests.map(\.engine) == [.parakeet, expectedEngine])
+        #expect(transcriber.requests.last?.resumeStart == expectedResumeStart)
+    }
+
+    @Test("A Generate whose Accurate run would start in the background with no card ends interrupted and writes no record")
+    func generateRefusedInTheBackgroundEndsInterrupted() async throws {
+        let transcriber = EpisodeTranscriptionRequestTestTranscriber { request, _ in
+            completedStream(for: request)
+        }
+        let models = TranscriptionModelStore(
+            installer: OpenCastUITestTranscriptionModelInstaller(installedModels: [.whisperTiny, .parakeet])
+        )
+        models.loadLocalStatus()
+        let harness = try await makeHarness(
+            transcriber: transcriber,
+            prefersAppleSpeech: false,
+            transcriptionModels: models,
+            podcastLanguageCode: "en-US"
+        )
+        try models.setSelectedChoice(.accurateParakeet, modelContext: harness.context)
+
+        harness.coordinator.start(episode: harness.episode, modelContext: harness.context)
+        harness.transcriptions.isInFrontOrUnderCard = { false }
+
+        #expect(await waitUntil { harness.coordinator.request?.phase == .interrupted })
+        #expect(harness.coordinator.request?.canResumeFromCheckpoint == false)
+        #expect(transcriber.requests.isEmpty)
+        #expect(harness.transcriptions.record(for: harness.episode.episodeID) == nil)
     }
 
     @Test("Generate installs the Whisper model on demand and completes")
@@ -36,7 +155,7 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
             completedStream(for: request)
         }
         let models = TranscriptionModelStore(
-            installer: OpenCastUITestTranscriptionModelInstaller(isInstalled: false)
+            installer: OpenCastUITestTranscriptionModelInstaller(installedModels: [])
         )
         models.loadLocalStatus()
         let harness = try await makeHarness(
@@ -54,8 +173,8 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
 
         #expect(await waitUntil { harness.coordinator.request?.phase == .completed })
         #expect(transcriber.requests.map(\.engine) == [.whisper])
-        #expect(phases.contains(.preparingWhisper))
-        #expect(models.canStartTranscription)
+        #expect(phases.contains(.preparingTranscript))
+        #expect(models.state(for: .whisperTiny).installedSummary?.modelIdentifier == OpenCastWhisperModel.tinyEnglish.rawValue)
     }
 
     @Test("A completed download whose file is gone fails the request and marks the record missing")
@@ -134,7 +253,7 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
 
         #expect(await waitUntil { harness.coordinator.request?.phase == .completed })
         #expect(transcriber.requests.map(\.engine) == [.appleSpeech])
-        #expect(phases == [.downloading, .preparingWhisper, .transcribingAppleSpeech, .completed])
+        #expect(phases == [.downloading, .preparingTranscript, .transcribingAppleSpeech, .completed])
     }
 
     @Test("Interrupted Apple Speech request reports non-resumable interruption")
@@ -326,9 +445,7 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
 
         #expect(await waitUntil { harness.coordinator.request?.phase == .interrupted })
         #expect(harness.coordinator.request?.canResumeFromCheckpoint == false)
-        #expect(!harness.transcriptions.hasResumableWhisperCheckpoint(
-            for: harness.episode.episodeID
-        ))
+        #expect(harness.transcriptions.resumableCheckpointEngine(for: harness.episode.episodeID) == nil)
     }
 
     @Test("Missing completed document becomes a retryable failure")
@@ -654,7 +771,8 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
     private func makeHarness(
         transcriber: EpisodeTranscriptionRequestTestTranscriber,
         prefersAppleSpeech: Bool,
-        transcriptionModels: TranscriptionModelStore? = nil
+        transcriptionModels: TranscriptionModelStore? = nil,
+        podcastLanguageCode: String? = nil
     ) async throws -> (
         context: ModelContext,
         episode: EpisodeListItemSnapshot,
@@ -700,8 +818,21 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
         if prefersAppleSpeech {
             #expect(engineSettings.setPrefersAppleSpeech(true, modelContext: context))
         }
+        let library = LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        if let podcastLanguageCode {
+            library.podcastCacheByFeedURL[episode.podcastID] = PodcastCacheSnapshot(
+                feedURL: episode.podcastID,
+                title: "Transcription Request Show",
+                author: nil,
+                summary: nil,
+                websiteURL: nil,
+                artworkURL: nil,
+                updatedAt: .now,
+                languageCode: podcastLanguageCode
+            )
+        }
         let coordinator = EpisodeTranscriptionRequestCoordinator(
-            library: LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory()),
+            library: library,
             downloads: downloads,
             transcriptionModels: transcriptionModels ?? installedTranscriptionModelStore(),
             transcriptionEngineSettings: engineSettings,
@@ -747,10 +878,15 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
     }
 }
 
+enum AccurateResumeChange: Sendable {
+    case pickFast
+    case deleteAccurateModel
+}
+
 @MainActor
 private func installedTranscriptionModelStore() -> TranscriptionModelStore {
     let store = TranscriptionModelStore(
-        installer: OpenCastUITestTranscriptionModelInstaller(isInstalled: true)
+        installer: OpenCastUITestTranscriptionModelInstaller(installedModels: [.whisperTiny])
     )
     store.loadLocalStatus()
     return store
@@ -761,12 +897,55 @@ private func installedAppleSpeechAssetStore() -> AppleSpeechAssetStore {
     AppleSpeechAssetStore(provider: FakeAppleSpeechAssetProvider())
 }
 
+private final class ManifestHoldingModelInstaller: TranscriptionModelInstalling, @unchecked Sendable {
+    let manifestRelease = AsyncTestGate()
+    private let models: OpenCastUITestTranscriptionModelInstaller
+
+    init(installedModels: Set<DownloadableTranscriptionModel>) {
+        models = OpenCastUITestTranscriptionModelInstaller(installedModels: installedModels)
+    }
+
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+        try models.installedSummary(modelIdentifier: modelIdentifier, version: version)
+    }
+
+    func fetchManifest() async throws -> RemoteWhisperModelManifest {
+        await manifestRelease.wait()
+        return try await models.fetchManifest()
+    }
+
+    func install(
+        manifest: RemoteWhisperModelManifest,
+        modelIdentifier: String,
+        version: String,
+        progress: OpenCastWhisperModelInstallProgressHandler?
+    ) async throws -> OpenCastWhisperModelInstalledSummary {
+        try await models.install(manifest: manifest, modelIdentifier: modelIdentifier, version: version, progress: progress)
+    }
+
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {
+        try models.deleteInstalledModel(modelIdentifier: modelIdentifier, version: version)
+    }
+
+    nonisolated func deleteInstalledModels(modelIdentifier: String) throws {
+        try models.deleteInstalledModels(modelIdentifier: modelIdentifier)
+    }
+
+    nonisolated func deleteStagingDirectory() throws {
+        try models.deleteStagingDirectory()
+    }
+
+    func deleteAllInstalledModels() throws {
+        try models.deleteAllInstalledModels()
+    }
+}
+
 /// `install` succeeds, so the store reports `.installed`, while
 /// `installedSummary` keeps throwing.
 private struct NeverResolvableModelInstaller: TranscriptionModelInstalling {
-    func installedSummary(model: OpenCastWhisperModel, version: String) throws -> OpenCastWhisperModelInstalledSummary {
+    func installedSummary(modelIdentifier: String, version: String) throws -> OpenCastWhisperModelInstalledSummary {
         throw OpenCastTranscriptionError.modelNotInstalled(
-            modelIdentifier: model.rawValue,
+            modelIdentifier: modelIdentifier,
             version: version
         )
     }
@@ -791,20 +970,25 @@ private struct NeverResolvableModelInstaller: TranscriptionModelInstalling {
 
     func install(
         manifest: RemoteWhisperModelManifest,
-        model: OpenCastWhisperModel,
+        modelIdentifier: String,
         version: String,
         progress: OpenCastWhisperModelInstallProgressHandler?
     ) async throws -> OpenCastWhisperModelInstalledSummary {
         OpenCastWhisperModelInstalledSummary(
-            modelIdentifier: model.rawValue,
-            version: model.defaultRemoteVersion,
+            modelIdentifier: modelIdentifier,
+            version: version,
             totalByteCount: 1000,
             treeSHA256: String(repeating: "c", count: 64)
         )
     }
 
-    func deleteInstalledModel(model: OpenCastWhisperModel, version: String) throws {
-    }
+    func deleteInstalledModel(modelIdentifier: String, version: String) throws {}
+
+    nonisolated func deleteInstalledModels(modelIdentifier: String) throws {}
+
+    nonisolated func deleteStagingDirectory() throws {}
+
+    func deleteAllInstalledModels() throws {}
 }
 
 private func makeEpisode(episodeID: String) -> EpisodeListItemSnapshot {

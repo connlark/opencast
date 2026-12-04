@@ -36,7 +36,7 @@ extension OpenCastAppModel {
                     origin: request.origin,
                     context: enqueueContext,
                     modelContext: modelContext,
-                    podcastLanguageCode: self?.podcastLanguageCode(forPodcastID: request.episode.podcastID),
+                    podcastLanguageCode: { self?.podcastLanguageCode(forPodcastID: request.episode.podcastID) },
                     mode: request.mode,
                     presentsKeyScreen: request.presentsKeyScreen,
                     refreshSkipZones: {

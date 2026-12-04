@@ -175,7 +175,8 @@ struct AdFreePassCloudContinuationTests {
                 appleSpeechAssets: appleSpeechAssets,
                 transcriptions: device.transcriptions,
                 adAnalyses: device.adAnalyses,
-                currentZoneCount: 0
+                currentZoneCount: 0,
+                podcastLanguageCode: nil
             )
         }
     }

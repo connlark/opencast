@@ -11,6 +11,7 @@ const MODEL_BUCKET: &str = "MODEL_BUCKET";
 const MODEL_OBJECT_PREFIX: &str = "MODEL_OBJECT_PREFIX";
 const POLICY_OBJECT_PREFIX: &str = "POLICY_OBJECT_PREFIX";
 const PUBLIC_MODEL_GATEWAY_ENABLED: &str = "PUBLIC_MODEL_GATEWAY_ENABLED";
+const MANIFEST_CACHE_CONTROL: &str = "no-store";
 
 struct GatewayConfig {
     object_prefix: String,
@@ -107,23 +108,31 @@ fn not_modified(headers: Headers) -> Result<Response> {
         .empty())
 }
 
+/// The manifest and its signature only verify as a pair, so neither is kept
+/// by the edge or a client: a held half would meet the other's next version.
 async fn serve_manifest(gateway: &Gateway<'_>, object_key: &str, head: bool) -> Result<Response> {
-    if head {
-        let bucket = gateway.env.bucket(MODEL_BUCKET)?;
-        let Some(object) = bucket.head(object_key).await? else {
-            return json_error(404, OBJECT_NOT_FOUND_JSON);
-        };
-        let headers = object_headers(&object, JSON_CONTENT_TYPE, object.size(), None)?;
-        if gateway.conditional.matches(&object.http_etag()) {
-            return not_modified(headers);
-        }
-        return Ok(Response::builder()
-            .with_status(200)
-            .with_headers(headers)
-            .empty());
+    let bucket = gateway.env.bucket(MODEL_BUCKET)?;
+    let object = if head {
+        bucket.head(object_key).await?
+    } else {
+        bucket.get(object_key).execute().await?
+    };
+    let Some(object) = object else {
+        return json_error(404, OBJECT_NOT_FOUND_JSON);
+    };
+    let headers = object_headers(&object, JSON_CONTENT_TYPE, object.size(), None)?;
+    headers.set("cache-control", MANIFEST_CACHE_CONTROL)?;
+    if gateway.conditional.matches(&object.http_etag()) {
+        return not_modified(headers);
     }
-
-    serve_cached_full_body(gateway, object_key, JSON_CONTENT_TYPE, None).await
+    let response = Response::builder().with_status(200).with_headers(headers);
+    if head {
+        return Ok(response.empty());
+    }
+    let Some(body) = object.body() else {
+        return json_error(404, OBJECT_NOT_FOUND_JSON);
+    };
+    Ok(response.body(body.response_body()?))
 }
 
 /// Policy documents carry their own cache rule. A version's copies are
@@ -264,16 +273,9 @@ async fn serve_asset(
     serve_cached_full_body(gateway, object_key, content_type, None).await
 }
 
-/// GET path for the manifest and whole assets: fronted by the edge Cache API
-/// (keyed on the request URL; the stored response's max-age governs expiry),
-/// with `If-None-Match` evaluated on both hit and miss. On a miss the R2
-/// body is teed: the client branch streams immediately while the cache
-/// write runs under `wait_until`, so a several-hundred-MB weight file is
-/// never withheld until the edge copy lands, and a refused write is logged
-/// rather than turning a servable download into a 500. Objects above the
-/// Cache API size ceiling skip the tee entirely. The range path stays
-/// direct-R2 — caching sliced bodies is complexity without demonstrated
-/// need; revisit if telemetry shows hot ranges.
+/// On a miss the R2 body is teed: the client streams at once while the cache write runs under
+/// `wait_until`, so a large weight file is not held back until the edge copy lands, and a
+/// refused write is logged instead of turning a servable download into a 500.
 async fn serve_cached_full_body(
     gateway: &Gateway<'_>,
     object_key: &str,

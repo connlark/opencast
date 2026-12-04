@@ -1370,6 +1370,154 @@ struct EpisodeTranscriptionStoreTests {
         #expect(resumedDocument.segments.map(\.text) == plainDocument.segments.map(\.text))
     }
 
+    @Test(
+        "In the background with no card a Parakeet start is refused and leaves the earlier run's row as it was, and a tiny start goes ahead",
+        arguments: [
+            (EpisodeTranscriptionEngine.parakeet, DownloadableTranscriptionModel.parakeet, false),
+            (.whisper, .whisperTiny, true),
+        ]
+    )
+    func startWithTheAppInTheBackground(
+        engine: EpisodeTranscriptionEngine,
+        model: DownloadableTranscriptionModel,
+        starts: Bool
+    ) async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let temporaryDirectory = try makeTemporaryDirectory()
+        let audioURL = try writeAudioPlaceholder(in: temporaryDirectory, contents: "admission audio")
+        let transcriber = ManualEpisodeTranscriber()
+        let store = EpisodeTranscriptionStore(
+            transcriber: transcriber,
+            fileStore: EpisodeTranscriptFileStore(baseDirectory: temporaryDirectory),
+            failureEnvironment: { .foreground }
+        )
+        let episode = makeEpisode(episodeID: "admission-\(engine)")
+        let downloadRecord = completedDownloadRecord(episode: episode)
+        context.insert(downloadRecord)
+        store.startTranscription(
+            episode,
+            downloadRecord: downloadRecord,
+            localFileURL: audioURL,
+            engine: .whisper,
+            modelIdentity: tinyModelIdentity(),
+            languageCode: "en-US",
+            modelContext: context
+        )
+        #expect(await waitUntil { transcriber.isStreaming })
+        transcriber.emit(.checkpoint(cumulativeCheckpoint(index: 1, audioDuration: 100)))
+        #expect(await waitUntil { store.record(for: episode.episodeID)?.completedDuration == 10 })
+        transcriber.fail(with: replacementFailure("Tiny failed"))
+        #expect(await waitUntil { store.record(for: episode.episodeID)?.state == .failed && !store.hasActiveJob })
+        store.isInFrontOrUnderCard = { false }
+
+        let started = store.startTranscription(
+            episode,
+            downloadRecord: downloadRecord,
+            localFileURL: audioURL,
+            engine: engine,
+            modelIdentity: EpisodeTranscriptionModelIdentity(
+                modelIdentifier: model.modelIdentifier,
+                version: model.version,
+                treeSHA256: String(repeating: "c", count: 64)
+            ),
+            languageCode: "en-US",
+            modelContext: context
+        )
+
+        #expect(started == starts)
+        #expect(store.hasActiveJob == starts)
+        let record = try #require(store.record(for: episode.episodeID))
+        #expect(record.state == .failed)
+        #expect(record.modelIdentifier == "openai_whisper-tiny.en")
+        #expect(record.checkpointCount == 1)
+        #expect(record.errorMessage == "Tiny failed")
+        #expect(store.resumableCheckpointEngine(for: episode.episodeID) == nil)
+        store.cancelTranscription(episodeID: episode.episodeID, modelContext: context)
+        #expect(await waitUntil { !store.hasActiveJob })
+    }
+
+    @Test("A running Parakeet job is interrupted at its next window once the app is in the background with no card, and keeps its checkpoint")
+    func runningParakeetJobIsInterruptedAtItsNextWindow() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let temporaryDirectory = try makeTemporaryDirectory()
+        let audioURL = try writeAudioPlaceholder(in: temporaryDirectory, contents: "parakeet window audio")
+        let transcriber = ManualEpisodeTranscriber()
+        let store = EpisodeTranscriptionStore(
+            transcriber: transcriber,
+            fileStore: EpisodeTranscriptFileStore(baseDirectory: temporaryDirectory)
+        )
+        let episode = makeEpisode(episodeID: "parakeet-next-window")
+        let downloadRecord = completedDownloadRecord(episode: episode)
+        context.insert(downloadRecord)
+        store.startTranscription(
+            episode,
+            downloadRecord: downloadRecord,
+            localFileURL: audioURL,
+            engine: .parakeet,
+            modelIdentity: EpisodeTranscriptionModelIdentity(
+                modelIdentifier: DownloadableTranscriptionModel.parakeet.modelIdentifier,
+                version: DownloadableTranscriptionModel.parakeet.version,
+                treeSHA256: String(repeating: "e", count: 64)
+            ),
+            languageCode: "en-US",
+            modelContext: context
+        )
+        #expect(await waitUntil { transcriber.isStreaming })
+        transcriber.emit(.checkpoint(cumulativeCheckpoint(index: 1, audioDuration: 100)))
+        #expect(await waitUntil { store.record(for: episode.episodeID)?.completedDuration == 10 })
+
+        store.isInFrontOrUnderCard = { false }
+        transcriber.emit(.progress(EpisodeTranscriptionProgress(
+            audioDuration: 100,
+            completedDuration: 10,
+            checkpointCount: 1,
+            currentWindowIndex: 1,
+            currentText: nil
+        )))
+
+        #expect(await waitUntil { !store.hasActiveJob })
+        #expect(store.record(for: episode.episodeID)?.state == .interrupted)
+        #expect(store.resumableCheckpointEngine(for: episode.episodeID) == .parakeet)
+    }
+
+    @Test("A Parakeet job still in its setup is interrupted at the clock's next tick once the app is in the background with no card")
+    func parakeetJobInItsSetupIsInterruptedOnTheClock() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let temporaryDirectory = try makeTemporaryDirectory()
+        let audioURL = try writeAudioPlaceholder(in: temporaryDirectory, contents: "parakeet setup audio")
+        let transcriber = ManualEpisodeTranscriber()
+        let store = EpisodeTranscriptionStore(
+            transcriber: transcriber,
+            fileStore: EpisodeTranscriptFileStore(baseDirectory: temporaryDirectory),
+            mayRunCheckInterval: .milliseconds(10)
+        )
+        let episode = makeEpisode(episodeID: "parakeet-setup-clock")
+        let downloadRecord = completedDownloadRecord(episode: episode)
+        context.insert(downloadRecord)
+        store.startTranscription(
+            episode,
+            downloadRecord: downloadRecord,
+            localFileURL: audioURL,
+            engine: .parakeet,
+            modelIdentity: EpisodeTranscriptionModelIdentity(
+                modelIdentifier: DownloadableTranscriptionModel.parakeet.modelIdentifier,
+                version: DownloadableTranscriptionModel.parakeet.version,
+                treeSHA256: String(repeating: "e", count: 64)
+            ),
+            languageCode: "en-US",
+            modelContext: context
+        )
+        #expect(await waitUntil { transcriber.isStreaming })
+
+        store.isInFrontOrUnderCard = { false }
+
+        #expect(await waitUntil { !store.hasActiveJob })
+        #expect(store.record(for: episode.episodeID)?.state == .interrupted)
+    }
+
     private func tenSecondSegment(index: Int) -> OpenCastTranscriptSegment {
         OpenCastTranscriptSegment(
             id: index,
@@ -2121,7 +2269,7 @@ struct EpisodeTranscriptionStoreTests {
         )
         // The record reads the restored transcript; only the note knows.
         #expect(!harness.store.hasEnvironmentalInterruptionPending(for: harness.episodeID))
-        #expect(!harness.store.hasResumableWhisperCheckpoint(for: harness.episodeID))
+        #expect(harness.store.resumableCheckpointEngine(for: harness.episodeID) == nil)
 
         try await expectReplacementResumesAndCompletes(harness)
     }

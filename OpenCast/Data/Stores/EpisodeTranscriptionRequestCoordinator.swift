@@ -155,10 +155,7 @@ final class EpisodeTranscriptionRequestCoordinator {
             if let activeEngine = transcriptions.activeEngine(for: episode.episodeID) {
                 // An ad-free pass may already be transcribing this episode,
                 // possibly with Apple Speech; attach instead of competing.
-                updatePhase(
-                    activeEngine == .appleSpeech ? .transcribingAppleSpeech : .transcribingWhisper,
-                    requestID: requestID
-                )
+                updatePhase(.transcribing(with: activeEngine), requestID: requestID)
                 try await waitForTranscriptionToStop(episodeID: episode.episodeID)
             } else if transcriptions.hasActiveJob {
                 throw EpisodeTranscriptionRequestError.operationFailed(
@@ -172,16 +169,9 @@ final class EpisodeTranscriptionRequestCoordinator {
                 updatePhase(.completed, requestID: requestID)
                 return
             } else {
-                let plan = try await resolvePlan(
-                    for: episode,
-                    requestID: requestID,
-                    modelContext: modelContext
-                )
+                let plan = try await resolvePlan(for: episode, requestID: requestID)
                 try ensureCurrentRequest(id: requestID)
-                updatePhase(
-                    plan.runEngine == .appleSpeech ? .transcribingAppleSpeech : .transcribingWhisper,
-                    requestID: requestID
-                )
+                updatePhase(.transcribing(with: plan.runEngine), requestID: requestID)
                 guard let localFileURL = downloads.localFileURL(for: downloadRecord),
                       downloads.downloadedFileExists(for: downloadRecord)
                 else {
@@ -198,6 +188,10 @@ final class EpisodeTranscriptionRequestCoordinator {
                     localReservation: localReservation,
                     modelContext: modelContext
                 ) else {
+                    if transcriptions.refusedStartEpisodeID == episode.episodeID {
+                        updateInterruptedPhase(episodeID: episode.episodeID, requestID: requestID)
+                        return
+                    }
                     throw EpisodeTranscriptionRequestError.operationFailed(
                         transcriptions.lastErrorMessage(for: episode.episodeID)
                             ?? "Unable to start transcription."
@@ -281,22 +275,20 @@ final class EpisodeTranscriptionRequestCoordinator {
         }
     }
 
-    /// A resumable Whisper record stays on Whisper even when Apple Speech is preferred, so Resume
-    /// keeps its checkpoint.
     private func resolvePlan(
         for episode: EpisodeListItemSnapshot,
-        requestID: UUID,
-        modelContext: ModelContext
+        requestID: UUID
     ) async throws -> EpisodeTranscriptionPlan {
         var didEnsureTinyModel = false
         while true {
             try ensureCurrentRequest(id: requestID)
-            updatePhase(.preparingWhisper, requestID: requestID)
-            let resolver = EpisodeTranscriptionPlanResolver(
+            updatePhase(.preparingTranscript, requestID: requestID)
+            let resolver = EpisodeTranscriptionPlanResolver.forGenerate(
+                episodeID: episode.episodeID,
                 transcriptionModels: transcriptionModels,
                 appleSpeechAssets: appleSpeechAssets,
-                prefersRevocationDurableEngine: !transcriptionEngineSettings.prefersAppleSpeech
-                    || transcriptions.hasResumableWhisperCheckpoint(for: episode.episodeID)
+                transcriptionEngineSettings: transcriptionEngineSettings,
+                transcriptions: transcriptions
             )
 
             do {
@@ -315,46 +307,36 @@ final class EpisodeTranscriptionRequestCoordinator {
                         "The Whisper model install did not produce a usable model."
                     )
                 }
-                try await ensureTinyWhisperModel(requestID: requestID, modelContext: modelContext)
+                try await ensureTinyWhisperModel(requestID: requestID)
                 didEnsureTinyModel = true
             }
         }
     }
 
-    private func ensureTinyWhisperModel(
-        requestID: UUID,
-        modelContext: ModelContext
-    ) async throws {
+    private func ensureTinyWhisperModel(requestID: UUID) async throws {
         try ensureCurrentRequest(id: requestID)
-        updatePhase(.preparingWhisper, requestID: requestID)
-        if transcriptionModels.selectedChoice != .fastTinyEnglish {
-            guard transcriptionModels.setSelectedChoice(.fastTinyEnglish, modelContext: modelContext) else {
-                throw EpisodeTranscriptionRequestError.operationFailed(
-                    "Unable to select the Whisper model."
-                )
-            }
-        }
+        updatePhase(.preparingTranscript, requestID: requestID)
 
         var didStartInstall = false
         while true {
             try ensureCurrentRequest(id: requestID)
             let sequence = transcriptionModels.changeSequence
-            switch transcriptionModels.state {
-            case .installed:
+            switch transcriptionModels.state(for: .whisperTiny) {
+            case .installed where !transcriptionModels.isOperationRunning(for: .whisperTiny):
                 return
             case .notInstalled, .unknown, .repairAvailable:
-                guard !didStartInstall, transcriptionModels.installPinnedModel() else {
+                guard !didStartInstall, transcriptionModels.install(.whisperTiny) else {
                     throw EpisodeTranscriptionRequestError.operationFailed(
                         "Unable to install the Whisper model."
                     )
                 }
                 didStartInstall = true
             case .failed(let message):
-                guard !didStartInstall, transcriptionModels.installPinnedModel() else {
+                guard !didStartInstall, transcriptionModels.install(.whisperTiny) else {
                     throw EpisodeTranscriptionRequestError.operationFailed(message)
                 }
                 didStartInstall = true
-            case .checking, .installing, .deleting:
+            case .installed, .checking, .installing, .deleting:
                 break
             }
             try await transcriptionModels.waitForChange(after: sequence)
@@ -422,7 +404,7 @@ final class EpisodeTranscriptionRequestCoordinator {
         guard let engine = transcriptions.activeEngine(for: episodeID) else {
             return .downloading
         }
-        return engine == .appleSpeech ? .transcribingAppleSpeech : .transcribingWhisper
+        return .transcribing(with: engine)
     }
 
     private func failRequest(episode: EpisodeListItemSnapshot, message: String) {
@@ -460,9 +442,7 @@ final class EpisodeTranscriptionRequestCoordinator {
         else {
             return
         }
-        request.canResumeFromCheckpoint = transcriptions.hasResumableWhisperCheckpoint(
-            for: episodeID
-        )
+        request.canResumeFromCheckpoint = transcriptions.resumableCheckpointEngine(for: episodeID) != nil
         request.phase = .interrupted
         self.request = request
         onPhaseChange?(.interrupted)

@@ -7,10 +7,12 @@ struct SettingsWhisperModelSection: View {
     @Environment(\.modelContext) private var modelContext
 
     @State private var selectedChoice = TranscriptionModelChoice.defaultChoice
+    @State private var installDialogChoice = TranscriptionModelChoice.defaultChoice
     @State private var isConfirmingInstall = false
     @State private var isConfirmingRepair = false
     @State private var isConfirmingDelete = false
     @State private var loadedModelState = TranscriptionModelState.unknown
+    @State private var choiceFailureMessage: String?
 
     var body: some View {
         Section {
@@ -30,17 +32,7 @@ struct SettingsWhisperModelSection: View {
 
             switch modelState {
             case .unknown, .notInstalled, .failed:
-                Button(installButtonTitle, systemImage: "arrow.down.circle", action: confirmInstall)
-                    .confirmationDialog(
-                        installConfirmationTitle,
-                        isPresented: $isConfirmingInstall,
-                        titleVisibility: .visible
-                    ) {
-                        Button(installButtonTitle, action: installModel)
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text(installConfirmationMessage)
-                    }
+                Button(installButtonTitle(for: selectedChoice), systemImage: "arrow.down.circle", action: confirmInstall)
             case .checking:
                 ProgressView("Checking Model")
             case .installing(let progress):
@@ -66,10 +58,28 @@ struct SettingsWhisperModelSection: View {
                 ProgressView("Deleting Model")
             }
         } header: {
-            Text("Whisper Model")
+            Text("Speech Model")
+        }
+        .confirmationDialog(
+            installConfirmationTitle,
+            isPresented: $isConfirmingInstall,
+            titleVisibility: .visible
+        ) {
+            Button(installButtonTitle(for: installDialogChoice), action: installModel)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(installConfirmationMessage)
+        }
+        .alert(choiceFailureMessage ?? "", item: $choiceFailureMessage) { _ in
         }
         .onChange(of: selectedChoice) { _, newChoice in
-            updateSelectedChoice(newChoice)
+            pick(newChoice)
+        }
+        .onChange(of: isConfirmingInstall) { _, isPresented in
+            guard !isPresented else {
+                return
+            }
+            selectedChoice = appModel.transcriptionModels.selectedChoice
         }
         .onChange(of: appModel.transcriptionModels.selectedChoice) { _, storeChoice in
             guard selectedChoice != storeChoice else {
@@ -79,13 +89,13 @@ struct SettingsWhisperModelSection: View {
         }
         .task {
             selectedChoice = appModel.transcriptionModels.selectedChoice
-            let choice = selectedChoice
-            let loadedState = await Self.loadModelState(
-                modelIdentifier: choice.model.rawValue,
-                version: choice.defaultVersion
-            )
-            guard !Task.isCancelled,
-                  choice == appModel.transcriptionModels.selectedChoice else {
+        }
+        .task(id: selectedChoice) {
+            guard case .unknown = appModel.transcriptionModels.state(for: selectedChoice.model) else {
+                return
+            }
+            let loadedState = await Self.loadModelState(selectedChoice.model)
+            guard !Task.isCancelled else {
                 return
             }
             loadedModelState = loadedState
@@ -115,11 +125,11 @@ struct SettingsWhisperModelSection: View {
     }
 
     private var modelState: TranscriptionModelState {
-        if case .unknown = appModel.transcriptionModels.state {
-            loadedModelState
-        } else {
-            appModel.transcriptionModels.state
+        let storeState = appModel.transcriptionModels.state(for: selectedChoice.model)
+        if case .unknown = storeState {
+            return loadedModelState
         }
+        return storeState
     }
 
     private var statusText: String {
@@ -156,18 +166,41 @@ struct SettingsWhisperModelSection: View {
         }
     }
 
-    private func updateSelectedChoice(_ choice: TranscriptionModelChoice) {
+    private func pick(_ choice: TranscriptionModelChoice) {
         guard choice != appModel.transcriptionModels.selectedChoice else {
             return
         }
-
-        guard appModel.setTranscriptionModelChoice(choice, modelContext: modelContext) else {
-            selectedChoice = appModel.transcriptionModels.selectedChoice
+        if choice == .accurateParakeet, needsInstall(choice.model) {
+            installDialogChoice = choice
+            isConfirmingInstall = true
             return
+        }
+        storeChoice(choice)
+    }
+
+    private func needsInstall(_ model: DownloadableTranscriptionModel) -> Bool {
+        switch appModel.transcriptionModels.state(for: model) {
+        case .checking, .installing, .deleting:
+            false
+        case .unknown, .notInstalled, .installed, .repairAvailable, .failed:
+            (try? appModel.transcriptionModels.installedSummary(for: model)) == nil
+        }
+    }
+
+    private func storeChoice(_ choice: TranscriptionModelChoice) {
+        guard choice != appModel.transcriptionModels.selectedChoice else {
+            return
+        }
+        do {
+            try appModel.transcriptionModels.setSelectedChoice(choice, modelContext: modelContext)
+        } catch {
+            choiceFailureMessage = "Unable to update transcript model: \(error.localizedDescription)"
+            selectedChoice = appModel.transcriptionModels.selectedChoice
         }
     }
 
     private func confirmInstall() {
+        installDialogChoice = selectedChoice
         isConfirmingInstall = true
     }
 
@@ -180,35 +213,40 @@ struct SettingsWhisperModelSection: View {
     }
 
     private func installModel() {
-        appModel.installTranscriptionModel()
+        let choice = installDialogChoice
+        guard appModel.installTranscriptionModel(choice.model) else {
+            if choice != appModel.transcriptionModels.selectedChoice,
+               case .failed(let message) = appModel.transcriptionModels.state(for: choice.model) {
+                choiceFailureMessage = message
+            }
+            return
+        }
+        storeChoice(choice)
     }
 
     private func repairModel() {
-        appModel.repairTranscriptionModel()
+        appModel.repairTranscriptionModel(selectedChoice.model)
     }
 
     private func deleteModel() {
-        appModel.deleteTranscriptionModel()
+        appModel.deleteTranscriptionModel(selectedChoice.model)
     }
 
     private func cancelInstall() {
-        appModel.cancelTranscriptionModelInstall()
+        appModel.cancelTranscriptionModelInstall(selectedChoice.model)
     }
 
     private func checkModel() {
-        appModel.checkTranscriptionModel()
+        appModel.checkTranscriptionModel(selectedChoice.model)
     }
 
     @concurrent
-    private static func loadModelState(
-        modelIdentifier: String,
-        version: String
-    ) async -> TranscriptionModelState {
+    private static func loadModelState(_ model: DownloadableTranscriptionModel) async -> TranscriptionModelState {
         let installStore = OpenCastWhisperModelInstallStore()
         do {
             let summary = try installStore.installedSummary(
-                modelIdentifier: modelIdentifier,
-                version: version
+                modelIdentifier: model.modelIdentifier,
+                version: model.version
             )
             return .installed(summary)
         } catch let error as OpenCastTranscriptionError {
@@ -221,8 +259,8 @@ struct SettingsWhisperModelSection: View {
         }
     }
 
-    private var installButtonTitle: String {
-        "Install \(selectedChoice.title) Model"
+    private func installButtonTitle(for choice: TranscriptionModelChoice) -> String {
+        "Install \(choice.title) Model"
     }
 
     private var deleteButtonTitle: String {
@@ -230,7 +268,7 @@ struct SettingsWhisperModelSection: View {
     }
 
     private var installConfirmationTitle: String {
-        "Install \(selectedChoice.title.lowercased()) speech model?"
+        "Install \(installDialogChoice.title.lowercased()) speech model?"
     }
 
     private var deleteConfirmationTitle: String {
@@ -238,11 +276,11 @@ struct SettingsWhisperModelSection: View {
     }
 
     private var installConfirmationMessage: String {
-        switch selectedChoice {
+        switch installDialogChoice {
         case .fastTinyEnglish:
             "The tiny English model is about 50 MB and keeps transcription fastest."
-        case .accurateLargeV3:
-            "The large-v3 model is about 600 MB and improves transcript accuracy."
+        case .accurateParakeet:
+            "The Parakeet model is about 465 MB and improves transcript accuracy for shows in English. Keep opencast open until it finishes."
         }
     }
 

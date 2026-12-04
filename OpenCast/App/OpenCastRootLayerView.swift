@@ -49,6 +49,9 @@ struct OpenCastRootLayerView<Content: View>: View {
                 .zIndex(1)
             }
 
+            ParakeetPrepareToastHost()
+                .zIndex(2)
+
             if appModel.exposesVoiceBoostDiagnosticsStatus,
                let voiceBoostDiagnostics = appModel.voiceBoostDiagnostics {
                 VoiceBoostDiagnosticsStatusView(

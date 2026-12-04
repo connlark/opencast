@@ -3,7 +3,6 @@ import Foundation
 /// The explicit cases are a DEBUG benchmark surface and stay engine-strict, with no fallback.
 enum AdFreePassTranscriptionEngine: String, Sendable, Equatable {
     case productDefault
-    case selectedWhisperModel
     case whisperTiny
     case appleSpeech
 
@@ -25,8 +24,6 @@ enum AdFreePassTranscriptionEngine: String, Sendable, Equatable {
             return .appleSpeech
         case "tiny", "whisper-tiny", "whispertiny", "whisper_tiny":
             return .whisperTiny
-        case "selected", "selected-whisper", "selectedwhispermodel":
-            return .selectedWhisperModel
         default:
             return nil
         }
