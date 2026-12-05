@@ -1,8 +1,8 @@
 import CoreML
 
-protocol ParakeetWindowDecoding {
+protocol ParakeetWindowDecoding: Sendable {
     /// Token times are seconds from the window's first sample.
-    func tokens(in window: ParakeetAudioWindow) throws -> [ParakeetToken]
+    @concurrent func tokens(in window: ParakeetAudioWindow) async throws -> [ParakeetToken]
 }
 
 protocol ParakeetWindowDecoderLoading: Sendable {

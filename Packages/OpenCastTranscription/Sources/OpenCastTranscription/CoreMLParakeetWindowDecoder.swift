@@ -8,10 +8,12 @@ final class CoreMLParakeetWindowDecoder: ParakeetWindowDecoding {
 
     private let windowSampleCount: Int
     private let blankTokenID: Int
-    private let preprocessor: MLModel
-    private let encoder: MLModel
-    private let decoder: MLModel
-    private let joint: MLModel
+    // Only the asynchronous prediction is made on these: Core ML makes it safe from several tasks at
+    // once on one model, and the synchronous one is not.
+    private nonisolated(unsafe) let preprocessor: MLModel
+    private nonisolated(unsafe) let encoder: MLModel
+    private nonisolated(unsafe) let decoder: MLModel
+    private nonisolated(unsafe) let joint: MLModel
     private let encoderStep: [Int]
     private let hiddenState: [Int]
     private let cellState: [Int]
@@ -57,23 +59,20 @@ final class CoreMLParakeetWindowDecoder: ParakeetWindowDecoding {
         vocabulary = try Self.vocabulary(at: location.tokenizerFolder.appending(path: Self.vocabularyFileName))
     }
 
-    func tokens(in window: ParakeetAudioWindow) throws -> [ParakeetToken] {
-        try autoreleasepool {
-            try decode(window)
-        }
-    }
-
-    private func decode(_ window: ParakeetAudioWindow) throws -> [ParakeetToken] {
+    @concurrent func tokens(in window: ParakeetAudioWindow) async throws -> [ParakeetToken] {
         let signal = try Self.tensor([1, windowSampleCount])
-        signal.dataPointer.copyMemory(
-            from: window.samples.dataPointer,
-            byteCount: window.sampleCount * MemoryLayout<Float>.stride
-        )
-        let features = try predict(preprocessor, [
+        signal.withUnsafeMutableBytes { signalBytes, _ in
+            window.samples.withUnsafeBytes { sampleBytes in
+                signalBytes.copyMemory(from: UnsafeRawBufferPointer(
+                    rebasing: sampleBytes.prefix(window.sampleCount * MemoryLayout<Float>.stride)
+                ))
+            }
+        }
+        let features = try await predict(preprocessor, [
             "audio_signal": signal,
             "audio_length": Self.integer(window.sampleCount)
         ])
-        let encoding = try predict(encoder, [
+        let encoding = try await predict(encoder, [
             "mel": features.parakeetArray("mel"),
             "mel_length": features.parakeetArray("mel_length")
         ])
@@ -86,12 +85,10 @@ final class CoreMLParakeetWindowDecoder: ParakeetWindowDecoding {
         }
         let frameCount = min(try encoding.parakeetArray("encoder_length")[0].intValue, encoded.shape[2].intValue)
         let acoustic = try Self.tensor(encoderStep)
-        let frameValues = acoustic.dataPointer.assumingMemoryBound(to: Float.self)
-        let encodedValues = encoded.dataPointer.assumingMemoryBound(to: Float.self)
         let channelStride = encoded.strides[1].intValue
         let timeStride = encoded.strides[2].intValue
         let targetLength = try Self.integer(1)
-        var predictor = try predict(decoder, [
+        var predictor = try await predict(decoder, [
             "targets": Self.integer(blankTokenID, shape: [1, 1]),
             "target_length": targetLength,
             "h_in": Self.tensor(hiddenState),
@@ -102,10 +99,15 @@ final class CoreMLParakeetWindowDecoder: ParakeetWindowDecoding {
         var emissions = 0
         var tokens: [ParakeetToken] = []
         while frame < frameCount {
-            for channel in 0..<encoderStep[1] {
-                frameValues[channel] = encodedValues[channel * channelStride + frame * timeStride]
+            try Task.checkCancellation()
+            encoded.withUnsafeBufferPointer(ofType: Float.self) { encodedValues in
+                acoustic.withUnsafeMutableBufferPointer(ofType: Float.self) { frameValues, frameStrides in
+                    for channel in 0..<encoderStep[1] {
+                        frameValues[channel * frameStrides[1]] = encodedValues[channel * channelStride + frame * timeStride]
+                    }
+                }
             }
-            let decision = try predict(joint, [
+            let decision = try await predict(joint, [
                 "encoder_step": acoustic,
                 "decoder_step": predictor.parakeetArray("decoder")
             ])
@@ -120,7 +122,7 @@ final class CoreMLParakeetWindowDecoder: ParakeetWindowDecoding {
                     start: min(seconds, Double(frame) * Self.frameSeconds),
                     end: min(seconds, Double(frame + max(1, advance)) * Self.frameSeconds)
                 ))
-                predictor = try predict(decoder, [
+                predictor = try await predict(decoder, [
                     "targets": Self.integer(id, shape: [1, 1]),
                     "target_length": targetLength,
                     "h_in": predictor.parakeetArray("h_out"),
@@ -139,13 +141,15 @@ final class CoreMLParakeetWindowDecoder: ParakeetWindowDecoding {
         return tokens
     }
 
-    private func predict(_ model: MLModel, _ inputs: [String: MLMultiArray]) throws -> MLFeatureProvider {
-        try model.prediction(from: MLDictionaryFeatureProvider(dictionary: inputs))
+    @concurrent private func predict(_ model: MLModel, _ inputs: [String: MLMultiArray]) async throws -> MLFeatureProvider {
+        try await model.prediction(from: MLDictionaryFeatureProvider(dictionary: inputs), options: MLPredictionOptions())
     }
 
     private static func tensor(_ shape: [Int], type: MLMultiArrayDataType = .float32) throws -> MLMultiArray {
         let array = try MLMultiArray(shape: shape.map { NSNumber(value: $0) }, dataType: type)
-        memset(array.dataPointer, 0, array.count * 4)
+        array.withUnsafeMutableBytes { bytes, _ in
+            _ = bytes.initializeMemory(as: UInt8.self, repeating: 0)
+        }
         return array
     }
 
@@ -192,7 +196,7 @@ struct CoreMLParakeetWindowDecoderLoader: ParakeetWindowDecoderLoading {
         model: OpenCastParakeetModel,
         location: OpenCastWhisperModelLocation,
         computeUnits: MLComputeUnits
-    ) async throws -> sending CoreMLParakeetWindowDecoder {
+    ) async throws -> CoreMLParakeetWindowDecoder {
         try CoreMLParakeetWindowDecoder(model: model, location: location, computeUnits: computeUnits)
     }
 }

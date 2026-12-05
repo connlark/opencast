@@ -1,5 +1,7 @@
+import CoreML
 import Foundation
 @testable import OpenCastTranscription
+import Synchronization
 import Testing
 
 @Suite("Parakeet transcription service")
@@ -211,6 +213,7 @@ struct ParakeetTranscriptionServiceTests {
     }
 
     private struct Run {
+        var events: [OpenCastLongFormTranscriptionEvent]
         var checkpoints: [OpenCastLongFormTranscriptionCheckpoint]
         var result: OpenCastTranscriptionResult
     }
@@ -263,6 +266,141 @@ struct ParakeetTranscriptionServiceTests {
         #expect(loads.started == ["first", "second"])
     }
 
+    @Test(
+        "Windows that finish out of order give the progress, checkpoints and transcript of windows recognised one at a time",
+        .timeLimit(.minutes(1))
+    )
+    func windowsFinishingOutOfOrderGiveTheSameRun() async throws {
+        let tokensByWindow = Self.windowsHearingASentenceEveryFiveSeconds(seconds: 150)
+        let oneAtATime = try await transcribe(seconds: 150, tokensByWindow: tokensByWindow)
+        let hold = ParakeetWindowHold(windowCount: 13)
+        let service = Self.service(
+            decoderLoader: ScriptedParakeetWindowDecoderLoader(tokensByWindow: tokensByWindow, hold: hold),
+            seconds: 150,
+            computeUnits: .all
+        )
+
+        async let run = transcribe(with: service)
+        var started = hold.started.makeAsyncIterator()
+        var ended = hold.ended.makeAsyncIterator()
+        for windows in [[3, 2, 1, 0], [7, 6, 5, 4], [11, 10, 9, 8], [12]] {
+            for _ in windows {
+                _ = await started.next()
+            }
+            for window in windows {
+                hold.finish(window)
+                _ = await ended.next()
+            }
+        }
+
+        let atOnce = try await run
+        #expect(atOnce.events == oneAtATime.events)
+        #expect(atOnce.result.segments == oneAtATime.result.segments)
+    }
+
+    @Test("With the first window held and the three after it finished, the decoder is not asked for a fifth", .timeLimit(.minutes(1)))
+    func fifthWindowWaitsForTheFirstToBeJoined() async throws {
+        let hold = ParakeetWindowHold(windowCount: 13)
+        let service = Self.service(
+            decoderLoader: ScriptedParakeetWindowDecoderLoader(tokensByWindow: [:], hold: hold),
+            seconds: 150,
+            computeUnits: .all
+        )
+
+        async let run = transcribe(with: service)
+        var started = hold.started.makeAsyncIterator()
+        var ended = hold.ended.makeAsyncIterator()
+        for _ in 0..<4 {
+            _ = await started.next()
+        }
+        for window in [1, 2, 3] {
+            hold.finish(window)
+            _ = await ended.next()
+        }
+        for _ in 0..<100 {
+            await Task.yield()
+        }
+
+        #expect(hold.windowsDecoding == [0])
+        for window in 0..<13 {
+            hold.finish(window)
+        }
+        _ = try await run
+    }
+
+    @Test("A later window fails, then an earlier one: the run ends with the earlier one's error after the windows before it are joined", .timeLimit(.minutes(1)))
+    func earlierWindowsErrorEndsTheRun() async throws {
+        let hold = ParakeetWindowHold(windowCount: 13)
+        let service = Self.service(
+            decoderLoader: ScriptedParakeetWindowDecoderLoader(
+                tokensByWindow: Self.windowsHearingASentenceEveryFiveSeconds(seconds: 150),
+                hold: hold
+            ),
+            seconds: 150,
+            computeUnits: .all
+        )
+
+        async let failing: Void = {
+            var started = hold.started.makeAsyncIterator()
+            var ended = hold.ended.makeAsyncIterator()
+            for _ in 0..<4 {
+                _ = await started.next()
+            }
+            hold.fail(3, with: ParakeetTranscriptionError.modelMismatch("window 3"))
+            _ = await ended.next()
+            hold.fail(2, with: ParakeetTranscriptionError.modelMismatch("window 2"))
+            _ = await ended.next()
+            hold.finish(1)
+            hold.finish(0)
+        }()
+        var checkpoints: [TimeInterval] = []
+        await #expect(throws: ParakeetTranscriptionError.modelMismatch("window 2")) {
+            try await Self.forEachEvent(of: service) { event in
+                if case .checkpoint(let checkpoint) = event {
+                    checkpoints.append(checkpoint.completedDuration)
+                }
+            }
+        }
+        await failing
+
+        #expect(checkpoints == [5.5])
+    }
+
+    @Test("An unload during a run returns only after the run's windows have ended", .timeLimit(.minutes(1)))
+    func unloadWaitsForTheRunsWindows() async throws {
+        let hold = ParakeetWindowHold(windowCount: 4)
+        let service = Self.service(
+            decoderLoader: ScriptedParakeetWindowDecoderLoader(tokensByWindow: [:], hold: hold),
+            seconds: 51,
+            computeUnits: .all
+        )
+        let decodingWhenUnloaded = Mutex<Set<Int>?>(nil)
+        let (unloaded, unloadedContinuation) = AsyncStream.makeStream(of: Void.self)
+
+        async let run = transcribe(with: service)
+        var started = hold.started.makeAsyncIterator()
+        for _ in 0..<4 {
+            _ = await started.next()
+        }
+        // Not a child the test awaits: an unload that never returns would then outwait the time limit.
+        Task {
+            await service.unload()
+            decodingWhenUnloaded.withLock { $0 = hold.windowsDecoding }
+            unloadedContinuation.finish()
+        }
+        for _ in 0..<100 {
+            await Task.yield()
+        }
+        #expect(decodingWhenUnloaded.withLock { $0 } == nil)
+        for window in 0..<4 {
+            hold.finish(window)
+        }
+        _ = try await run
+        for await _ in unloaded {}
+
+        #expect(decodingWhenUnloaded.withLock { $0 } == [])
+    }
+
     private func transcribe(
         seconds: Int,
         tokensByWindow: [Int: [ParakeetToken]],
@@ -278,6 +416,28 @@ struct ParakeetTranscriptionServiceTests {
     }
 
     private func transcribe(with service: ParakeetTranscriptionService, resumeStart: TimeInterval? = nil) async throws -> Run {
+        var events: [OpenCastLongFormTranscriptionEvent] = []
+        var checkpoints: [OpenCastLongFormTranscriptionCheckpoint] = []
+        var result: OpenCastTranscriptionResult?
+        try await Self.forEachEvent(of: service, resumeStart: resumeStart) { event in
+            switch event {
+            case .progress:
+                events.append(event)
+            case .checkpoint(let checkpoint):
+                events.append(event)
+                checkpoints.append(checkpoint)
+            case .finished(let finished):
+                result = finished
+            }
+        }
+        return Run(events: events, checkpoints: checkpoints, result: try #require(result))
+    }
+
+    private static func forEachEvent(
+        of service: ParakeetTranscriptionService,
+        resumeStart: TimeInterval? = nil,
+        _ body: (OpenCastLongFormTranscriptionEvent) -> Void
+    ) async throws {
         let audioURL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appendingPathExtension("wav")
         try Data("not audio".utf8).write(to: audioURL)
         defer {
@@ -293,30 +453,20 @@ struct ParakeetTranscriptionServiceTests {
             modelVersion: OpenCastParakeetModel.v2.version,
             modelTreeSHA256: "tree-sha"
         )
-
-        var checkpoints: [OpenCastLongFormTranscriptionCheckpoint] = []
-        var result: OpenCastTranscriptionResult?
         for try await event in service.transcribe(request) {
-            switch event {
-            case .progress:
-                break
-            case .checkpoint(let checkpoint):
-                checkpoints.append(checkpoint)
-            case .finished(let finished):
-                result = finished
-            }
+            body(event)
         }
-        return Run(checkpoints: checkpoints, result: try #require(result))
     }
 
     private static func service(
         decoderLoader: some ParakeetWindowDecoderLoading,
-        seconds: Int = 5
+        seconds: Int = 5,
+        computeUnits: MLComputeUnits = .cpuOnly
     ) -> ParakeetTranscriptionService {
         ParakeetTranscriptionService(
             model: .v2,
             modelLocator: RecordingModelLocator(modelIdentifier: OpenCastParakeetModel.v2.modelIdentifier),
-            computeUnits: .cpuOnly,
+            computeUnits: computeUnits,
             decoderLoader: decoderLoader,
             audioLoader: ImmediateAudioLoader(samples: Array(repeating: 0, count: seconds * 16_000))
         )

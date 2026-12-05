@@ -2,8 +2,10 @@
 
 struct ScriptedParakeetWindowDecoder: ParakeetWindowDecoding {
     var tokensByWindow: [Int: [ParakeetToken]]
+    var hold: ParakeetWindowHold?
 
-    func tokens(in window: ParakeetAudioWindow) throws -> [ParakeetToken] {
-        tokensByWindow[window.index] ?? []
+    @concurrent func tokens(in window: ParakeetAudioWindow) async throws -> [ParakeetToken] {
+        try await hold?.wait(for: window.index)
+        return tokensByWindow[window.index] ?? []
     }
 }

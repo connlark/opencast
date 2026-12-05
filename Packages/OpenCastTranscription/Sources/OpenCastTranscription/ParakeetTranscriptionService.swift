@@ -5,6 +5,7 @@ import Foundation
 public actor ParakeetTranscriptionService {
     static let sampleRate = 16_000
     private static let overlapSampleCount = 3 * sampleRate
+    private static let maximumWindowsInHand = 4
 
     private let model: OpenCastParakeetModel
     private let modelLocator: any OpenCastWhisperModelLocating
@@ -13,6 +14,8 @@ public actor ParakeetTranscriptionService {
     private let audioLoader: any OpenCastTranscriptionAudioLoading
     private var loadedDecoder: (modelFolder: URL, decoder: any ParakeetWindowDecoding)?
     private var unloadCount = 0
+    private var recognitionsInFlight = 0
+    private var recognitionEndWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(
         model: OpenCastParakeetModel,
@@ -61,9 +64,13 @@ public actor ParakeetTranscriptionService {
         }
     }
 
-    public func unload() {
+    /// Returns once no window of a recognition under way is left in a prediction.
+    public func unload() async {
         loadedDecoder = nil
         unloadCount += 1
+        if recognitionsInFlight > 0 {
+            await withCheckedContinuation { recognitionEndWaiters.append($0) }
+        }
     }
 
     /// Loads the decoder as a run in front would and keeps nothing, so that Core ML's compile is
@@ -113,12 +120,14 @@ public actor ParakeetTranscriptionService {
         guard resumeStart < audioDuration else {
             throw OpenCastTranscriptionError.invalidResumeStart(resumeStart)
         }
-        var sampleCount = spilledSampleCount
+        let sampleCount: Int
         if let clipEnd = request.clipEnd {
             guard clipEnd.isFinite, clipEnd > resumeStart else {
                 throw OpenCastTranscriptionError.invalidClipDuration(clipEnd - resumeStart)
             }
-            sampleCount = min(sampleCount, Int((min(clipEnd, audioDuration) * rate).rounded(.up)))
+            sampleCount = min(spilledSampleCount, Int((min(clipEnd, audioDuration) * rate).rounded(.up)))
+        } else {
+            sampleCount = spilledSampleCount
         }
 
         continuation.yield(.progress(OpenCastLongFormTranscriptionProgress(
@@ -131,69 +140,112 @@ public actor ParakeetTranscriptionService {
         let hop = model.windowSampleCount - Self.overlapSampleCount
         let overlapSeconds = Double(Self.overlapSampleCount) / rate
         let firstWindowIndex = Self.firstWindowIndex(resumingAt: resumeStart, hopSeconds: Double(hop) / rate)
-        var assembler = ParakeetTranscriptAssembler(resumeStart: resumeStart, wordStartMarker: model.wordStartMarker)
-        var checkpointCount = 0
-        func collect(_ words: some Sequence<[ParakeetToken]>) {
-            for word in words {
-                guard let completedDuration = assembler.append(word) else {
-                    continue
+        recognitionsInFlight += 1
+        defer { endRecognition() }
+        let (segments, lastWindowIndex) = try await withThrowingTaskGroup(
+            of: (index: Int, tokens: Result<[ParakeetToken], any Error>).self
+        ) { windows in
+            var assembler = ParakeetTranscriptAssembler(resumeStart: resumeStart, wordStartMarker: model.wordStartMarker)
+            var checkpointCount = 0
+            func collect(_ words: some Sequence<[ParakeetToken]>) {
+                for word in words {
+                    guard let completedDuration = assembler.append(word) else {
+                        continue
+                    }
+                    checkpointCount += 1
+                    continuation.yield(.checkpoint(OpenCastLongFormTranscriptionCheckpoint(
+                        index: checkpointCount,
+                        audioDuration: audioDuration,
+                        completedDuration: completedDuration,
+                        segments: assembler.segments,
+                        text: Self.joinedText(assembler.segments)
+                    )))
                 }
-                checkpointCount += 1
-                continuation.yield(.checkpoint(OpenCastLongFormTranscriptionCheckpoint(
-                    index: checkpointCount,
+            }
+
+            var windowIndex = firstWindowIndex
+            var pending: [[ParakeetToken]] = []
+            var nextWindowIndex = firstWindowIndex
+            var lastWindowIndex: Int?
+            var hasFailedWindow = false
+            var finished: [Int: Result<[ParakeetToken], any Error>] = [:]
+            func announceWindow() throws {
+                try Task.checkCancellation()
+                continuation.yield(.progress(OpenCastLongFormTranscriptionProgress(
                     audioDuration: audioDuration,
-                    completedDuration: completedDuration,
-                    segments: assembler.segments,
-                    text: Self.joinedText(assembler.segments)
+                    completedDuration: max(resumeStart, Double(windowIndex * hop) / rate),
+                    checkpointCount: checkpointCount,
+                    currentWindowIndex: windowIndex
                 )))
             }
-        }
+            func startWindows() throws {
+                while lastWindowIndex == nil, !hasFailedWindow, nextWindowIndex < windowIndex + windowsInHandLimit {
+                    try Task.checkCancellation()
+                    let index = nextWindowIndex
+                    let origin = index * hop
+                    let window = Self.window(
+                        index: index,
+                        origin: origin,
+                        sampleCount: min(model.windowSampleCount, sampleCount - origin),
+                        windowSampleCount: model.windowSampleCount,
+                        source: audioSource
+                    )
+                    windows.addTask { @concurrent in
+                        do {
+                            return (index, .success(try await decoder.tokens(in: window.get())))
+                        } catch {
+                            return (index, .failure(error))
+                        }
+                    }
+                    if sampleCount - origin <= model.windowSampleCount {
+                        lastWindowIndex = index
+                    }
+                    nextWindowIndex += 1
+                }
+            }
 
-        var windowIndex = firstWindowIndex
-        var pending: [[ParakeetToken]] = []
-        while true {
-            try Task.checkCancellation()
-            let origin = windowIndex * hop
-            let offset = Double(origin) / rate
-            continuation.yield(.progress(OpenCastLongFormTranscriptionProgress(
-                audioDuration: audioDuration,
-                completedDuration: max(resumeStart, offset),
-                checkpointCount: checkpointCount,
-                currentWindowIndex: windowIndex
-            )))
-            let window = try Self.window(
-                index: windowIndex,
-                origin: origin,
-                sampleCount: min(model.windowSampleCount, sampleCount - origin),
-                windowSampleCount: model.windowSampleCount,
-                source: audioSource
-            )
-            let tokens = try decoder.tokens(in: window).map {
-                ParakeetToken(piece: $0.piece, start: $0.start + offset, end: $0.end + offset)
+            try announceWindow()
+            try startWindows()
+            while let (index, tokens) = try await windows.next() {
+                finished[index] = tokens
+                if case .failure = tokens {
+                    hasFailedWindow = true
+                }
+                while let tokens = finished.removeValue(forKey: windowIndex) {
+                    let offset = Double(windowIndex * hop) / rate
+                    let words = ParakeetWindowJoin.words(
+                        from: try tokens.get().map {
+                            ParakeetToken(piece: $0.piece, start: $0.start + offset, end: $0.end + offset)
+                        },
+                        wordStartMarker: model.wordStartMarker
+                    )
+                    if windowIndex == firstWindowIndex {
+                        pending = words
+                    } else {
+                        let joined = ParakeetWindowJoin.join(pending, words, overlap: offset...(offset + overlapSeconds))
+                        collect(joined.earlier)
+                        pending = joined.later
+                    }
+                    guard windowIndex != lastWindowIndex else {
+                        break
+                    }
+                    windowIndex += 1
+                    try announceWindow()
+                }
+                try startWindows()
             }
-            let words = ParakeetWindowJoin.words(from: tokens, wordStartMarker: model.wordStartMarker)
-            if windowIndex == firstWindowIndex {
-                pending = words
-            } else {
-                let joined = ParakeetWindowJoin.join(pending, words, overlap: offset...(offset + overlapSeconds))
-                collect(joined.earlier)
-                pending = joined.later
-            }
-            if sampleCount - origin <= model.windowSampleCount {
-                break
-            }
-            windowIndex += 1
+            collect(pending)
+            assembler.finish()
+            return (assembler.segments, windowIndex)
         }
-        collect(pending)
-        assembler.finish()
 
         let transcription = transcriptionStart.duration(to: clock.now).timeInterval
         let processedAudioDuration = Double(sampleCount) / rate - resumeStart
         continuation.yield(.finished(OpenCastTranscriptionResult(
             modelIdentifier: model.modelIdentifier,
             languageCode: request.languageCode,
-            text: Self.joinedText(assembler.segments),
-            segments: assembler.segments,
+            text: Self.joinedText(segments),
+            segments: segments,
             timings: OpenCastTranscriptionTimings(
                 audioDuration: audioDuration,
                 processedAudioDuration: processedAudioDuration,
@@ -202,9 +254,31 @@ public actor ParakeetTranscriptionService {
                 transcription: transcription,
                 fullPipeline: pipelineStart.duration(to: clock.now).timeInterval,
                 realTimeFactor: transcription / processedAudioDuration,
-                decodingWindowCount: windowIndex - firstWindowIndex + 1
+                decodingWindowCount: lastWindowIndex - firstWindowIndex + 1
             )
         )))
+    }
+
+    // Read each time a window could start, so a run falls to one window while the device is hot and returns to four.
+    private nonisolated var windowsInHandLimit: Int {
+        switch ProcessInfo.processInfo.thermalState {
+        case .serious, .critical:
+            1
+        default:
+            computeUnits == .cpuOnly ? 1 : Self.maximumWindowsInHand
+        }
+    }
+
+    private func endRecognition() {
+        recognitionsInFlight -= 1
+        guard recognitionsInFlight == 0 else {
+            return
+        }
+        let waiters = recognitionEndWaiters
+        recognitionEndWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     private func decoder(for location: OpenCastWhisperModelLocation) async throws -> any ParakeetWindowDecoding {
@@ -240,24 +314,27 @@ public actor ParakeetTranscriptionService {
         return max(0, Int(index.rounded(.down)))
     }
 
+    /// A failed read is the window's failure, taken in window order like a failed prediction.
     private static func window(
         index: Int,
         origin: Int,
         sampleCount: Int,
         windowSampleCount: Int,
         source: PCMFileAudioSampleSource
-    ) throws -> ParakeetAudioWindow {
-        guard let samples = try source.windowSamples(
-            startAt: origin,
-            availableLength: sampleCount,
-            toLength: windowSampleCount
-        ) as? MLMultiArray else {
-            throw OpenCastTranscriptionError.emptyAudioClip(
-                clipStart: Double(origin) / Double(Self.sampleRate),
-                clipDuration: Double(sampleCount) / Double(Self.sampleRate)
-            )
+    ) -> Result<ParakeetAudioWindow, any Error> {
+        Result {
+            guard let samples = try source.windowSamples(
+                startAt: origin,
+                availableLength: sampleCount,
+                toLength: windowSampleCount
+            ) as? MLMultiArray else {
+                throw OpenCastTranscriptionError.emptyAudioClip(
+                    clipStart: Double(origin) / Double(Self.sampleRate),
+                    clipDuration: Double(sampleCount) / Double(Self.sampleRate)
+                )
+            }
+            return ParakeetAudioWindow(index: index, samples: samples, sampleCount: sampleCount)
         }
-        return ParakeetAudioWindow(index: index, samples: samples, sampleCount: sampleCount)
     }
 
     private static func joinedText(_ segments: [OpenCastTranscriptSegment]) -> String {
