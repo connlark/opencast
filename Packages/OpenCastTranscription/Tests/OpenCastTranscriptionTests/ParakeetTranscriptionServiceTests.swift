@@ -3,6 +3,7 @@ import Foundation
 @testable import OpenCastTranscription
 import Synchronization
 import Testing
+@preconcurrency import WhisperKit
 
 @Suite("Parakeet transcription service")
 struct ParakeetTranscriptionServiceTests {
@@ -66,6 +67,8 @@ struct ParakeetTranscriptionServiceTests {
             checkpointCompletedDuration: 13.6
         )
     ]
+
+    static let audio = (0..<600_000).map(Float.init)
 
     @Test("A join keeps each word once and whole")
     func joinKeepsEachWordOnceAndWhole() async throws {
@@ -401,6 +404,120 @@ struct ParakeetTranscriptionServiceTests {
         #expect(decodingWhenUnloaded.withLock { $0 } == [])
     }
 
+    @Test(
+        "Each window is given its samples of the audio wherever the chunks end",
+        arguments: [
+            ([0..<300_000, 300_000..<300_000, 300_000..<600_000], nil, [0..<240_000, 192_000..<432_000, 384_000..<600_000]),
+            ([0..<432_000, 432_000..<600_000], nil, [0..<240_000, 192_000..<432_000, 384_000..<600_000]),
+            ([0..<0, 0..<500_000, 500_000..<600_000], nil, [0..<240_000, 192_000..<432_000, 384_000..<600_000]),
+            ([0..<600_000], nil, [0..<240_000, 192_000..<432_000, 384_000..<600_000]),
+            ([0..<200_000, 200_000..<600_000], 30, [384_000..<600_000])
+        ] as [([Range<Int>], TimeInterval?, [Range<Int>])]
+    )
+    func windowsAreGivenTheirSamplesWhereverTheChunksEnd(
+        chunks: [Range<Int>],
+        resumeStart: TimeInterval?,
+        windows: [Range<Int>]
+    ) async throws {
+        let heard = ParakeetHeardAudio()
+        let service = Self.service(
+            decoderLoader: ScriptedParakeetWindowDecoderLoader(tokensByWindow: [:], heard: heard),
+            audioLoader: ChunkedAudioLoader(chunks: chunks.map { .success(Array(Self.audio[$0])) })
+        )
+
+        _ = try await transcribe(with: service, resumeStart: resumeStart)
+
+        #expect(heard.windows.map(\.sampleCount) == windows.map(\.count))
+        #expect(heard.windows.allSatisfy { $0.samples.count == 240_000 })
+        #expect(zip(heard.windows, windows).allSatisfy { window, place in
+            window.samples.prefix(place.count).elementsEqual(Self.audio[place])
+                && window.samples.dropFirst(place.count).allSatisfy { $0 == 0 }
+        })
+    }
+
+    @Test("The first window is recognised before the loader is asked for a second chunk")
+    func firstWindowIsRecognisedBeforeTheSecondChunk() async throws {
+        let heard = ParakeetHeardAudio()
+        let service = Self.service(
+            decoderLoader: ScriptedParakeetWindowDecoderLoader(tokensByWindow: [:], heard: heard),
+            audioLoader: ChunkedAudioLoader(
+                chunks: [.success(Array(Self.audio[0..<256_000])), .success(Array(Self.audio[256_000..<432_000]))],
+                heard: heard
+            )
+        )
+
+        _ = try await transcribe(with: service)
+
+        #expect(heard.events.prefix(3) == ["chunk", "window 0", "chunk"])
+    }
+
+    @Test("A chunk that fails after the first ends the run with its error, after the checkpoints of the windows joined before it")
+    func chunkFailingAfterTheFirstEndsTheRun() async throws {
+        let service = Self.service(
+            decoderLoader: ScriptedParakeetWindowDecoderLoader(
+                tokensByWindow: Self.windowsHearingASentenceEveryFiveSeconds(seconds: 150)
+            ),
+            audioLoader: ChunkedAudioLoader(chunks: [
+                .success(Array(repeating: 0, count: 1_600_000)),
+                .failure(WhisperError.loadAudioFailed("chunk 2"))
+            ])
+        )
+
+        var checkpoints: [TimeInterval] = []
+        await #expect(throws: WhisperError.loadAudioFailed("chunk 2")) {
+            try await Self.forEachEvent(of: service) { event in
+                if case .checkpoint(let checkpoint) = event {
+                    checkpoints.append(checkpoint.completedDuration)
+                }
+            }
+        }
+
+        #expect(checkpoints == [5.5, 65.5])
+    }
+
+    @Test("An unload while the run waits for its first chunk returns only after the run has ended", .timeLimit(.minutes(1)))
+    func unloadDuringTheFirstChunkWaitsForTheRun() async throws {
+        let hold = ParakeetWindowHold(windowCount: 2)
+        let service = Self.service(
+            decoderLoader: ScriptedParakeetWindowDecoderLoader(tokensByWindow: [:]),
+            audioLoader: ChunkedAudioLoader(chunks: [.success(Array(repeating: 0, count: 80_000))], hold: hold)
+        )
+        let decodingWhenUnloaded = Mutex<Set<Int>?>(nil)
+        let (unloaded, unloadedContinuation) = AsyncStream.makeStream(of: Void.self)
+
+        async let run = transcribe(with: service)
+        var started = hold.started.makeAsyncIterator()
+        _ = await started.next()
+        // Not a child the test awaits: an unload that never returns would then outwait the time limit.
+        Task {
+            await service.unload()
+            decodingWhenUnloaded.withLock { $0 = hold.windowsDecoding }
+            unloadedContinuation.finish()
+        }
+        for _ in 0..<100 {
+            await Task.yield()
+        }
+        #expect(decodingWhenUnloaded.withLock { $0 } == nil)
+        hold.finish(0)
+        hold.finish(1)
+        _ = try await run
+        for await _ in unloaded {}
+
+        #expect(decodingWhenUnloaded.withLock { $0 } == [])
+    }
+
+    @Test("An audio whose chunks are all empty ends with an empty clip")
+    func audioWhoseChunksAreAllEmptyIsAnEmptyClip() async throws {
+        let service = Self.service(
+            decoderLoader: ScriptedParakeetWindowDecoderLoader(tokensByWindow: [:]),
+            audioLoader: ChunkedAudioLoader(chunks: [.success([]), .success([])])
+        )
+
+        await #expect(throws: OpenCastTranscriptionError.emptyAudioClip(clipStart: 0, clipDuration: 0)) {
+            try await Self.forEachEvent(of: service) { _ in }
+        }
+    }
+
     private func transcribe(
         seconds: Int,
         tokensByWindow: [Int: [ParakeetToken]],
@@ -463,12 +580,24 @@ struct ParakeetTranscriptionServiceTests {
         seconds: Int = 5,
         computeUnits: MLComputeUnits = .cpuOnly
     ) -> ParakeetTranscriptionService {
+        service(
+            decoderLoader: decoderLoader,
+            audioLoader: ImmediateAudioLoader(samples: Array(repeating: 0, count: seconds * 16_000)),
+            computeUnits: computeUnits
+        )
+    }
+
+    private static func service(
+        decoderLoader: some ParakeetWindowDecoderLoading,
+        audioLoader: some OpenCastTranscriptionAudioLoading,
+        computeUnits: MLComputeUnits = .cpuOnly
+    ) -> ParakeetTranscriptionService {
         ParakeetTranscriptionService(
             model: .v2,
             modelLocator: RecordingModelLocator(modelIdentifier: OpenCastParakeetModel.v2.modelIdentifier),
             computeUnits: computeUnits,
             decoderLoader: decoderLoader,
-            audioLoader: ImmediateAudioLoader(samples: Array(repeating: 0, count: seconds * 16_000))
+            audioLoader: audioLoader
         )
     }
 

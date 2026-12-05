@@ -24,6 +24,15 @@ struct AudioProcessorTranscriptionAudioLoader: OpenCastTranscriptionAudioLoading
         )
     }
 
+    @concurrent func audioChunks(from audioFileURL: URL) async throws -> any OpenCastTranscriptionAudioChunks {
+        AudioProcessorTranscriptionAudioChunks(chunks: try AudioFileChunks(
+            fromPath: audioFileURL.path,
+            channelMode: .sumChannels(nil),
+            startTime: 0,
+            endTime: nil
+        ))
+    }
+
     @concurrent
     private nonisolated static func loadSamples(
         from audioFileURL: URL,

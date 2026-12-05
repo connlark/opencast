@@ -431,46 +431,14 @@ open class AudioProcessor: NSObject, AudioProcessing {
         prepare: (_ expectedSampleCount: Int?) throws -> Void,
         handleChunk: (AVAudioPCMBuffer) throws -> Void
     ) throws {
-        guard FileManager.default.fileExists(atPath: audioFilePath) else {
-            throw WhisperError.loadAudioFailed("Resource path does not exist \(audioFilePath)")
-        }
-        let audioFileURL = URL(fileURLWithPath: audioFilePath)
-        let audioFile = try AVAudioFile(forReading: audioFileURL, commonFormat: .pcmFormatFloat32, interleaved: false)
-        let inputSampleRate = audioFile.fileFormat.sampleRate
-        let inputFrameCount = AVAudioFrameCount(audioFile.length)
-        let inputDuration = Double(inputFrameCount) / inputSampleRate
-
-        let start = startTime ?? 0
-        let end = min(endTime ?? inputDuration, inputDuration)
-
-        let expectedSampleCount = (end - start) * Double(WhisperKit.sampleRate)
-        if expectedSampleCount.isFinite, expectedSampleCount > 0,
-           let capacity = Int(exactly: expectedSampleCount.rounded(.up)) {
-            try prepare(capacity)
-        } else {
-            try prepare(nil)
-        }
-
-        // Load 10m of audio at a time to reduce peak memory while converting
-        // Particularly impactful for large audio files
-        let chunkDuration: Double = 60 * 10
-        var currentTime = start
-
-        while currentTime < end {
-            let chunkEnd = min(currentTime + chunkDuration, end)
-
-            try autoreleasepool {
-                let buffer = try loadAudio(
-                    fromFile: audioFile,
-                    channelMode: channelMode,
-                    startTime: currentTime,
-                    endTime: chunkEnd
-                )
-                try handleChunk(buffer)
-            }
-
-            currentTime = chunkEnd
-        }
+        var chunks = try AudioFileChunks(
+            fromPath: audioFilePath,
+            channelMode: channelMode,
+            startTime: startTime,
+            endTime: endTime
+        )
+        try prepare(chunks.expectedSampleCount)
+        while try chunks.next(handleChunk) != nil {}
     }
 
     public static func loadAudio(at audioPaths: [String], channelMode: ChannelMode = .sumChannels(nil)) async -> [Result<[Float], Swift.Error>] {
