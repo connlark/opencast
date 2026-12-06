@@ -28,7 +28,7 @@ futures-util = "0.3"
 getrandom = { version = "0.2", features = ["js"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-rusqlite = "0.40.1"
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [profile.release]
 lto = true

@@ -19,7 +19,7 @@ worker = { version = "0.8", features = ["d1"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 hex = "0.4"
-rusqlite = "0.40.1"
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [profile.release]
 lto = true

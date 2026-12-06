@@ -26,16 +26,16 @@
     "preact-render-to-string": "6.8.3"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.70.1",
+    "@cloudflare/vite-plugin": "1.70.2",
     "@cloudflare/vitest-plugin": "catalog:",
-    "@playwright/test": "1.63.0",
+    "@playwright/test": "1.64.1",
     "@tailwindcss/vite": "4.3.5",
     "@types/node": "^26",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "tailwindcss": "4.3.5",
     "typescript": "catalog:",
-    "vite": "8.3.8",
+    "vite": "8.4.0",
     "vitest": "catalog:",
     "wrangler": "catalog:"
   }

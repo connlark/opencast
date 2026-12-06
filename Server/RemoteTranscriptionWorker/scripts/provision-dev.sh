@@ -53,8 +53,10 @@ done
 echo "  (Optional exact-upload probe: set scoped R2_S3_ACCESS_KEY_ID / R2_S3_SECRET_ACCESS_KEY secrets.)"
 
 echo "== Dry runs"
-yarn wrangler deploy --dry-run --outdir dist >/dev/null && echo "  gateway dry-run OK"
-(cd "$MEDIA_DIR" && yarn wrangler deploy --dry-run --outdir dist >/dev/null && echo "  media dry-run OK")
+yarn wrangler deploy --dry-run --outdir dist >/dev/null
+echo "  gateway dry-run OK"
+(cd "$MEDIA_DIR" && yarn wrangler deploy --dry-run --outdir dist >/dev/null)
+echo "  media dry-run OK"
 
 cat <<'NEXT'
 == Provisioned. Deploy order (explicit, not automated here):

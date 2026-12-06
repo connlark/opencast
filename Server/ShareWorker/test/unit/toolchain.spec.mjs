@@ -1,6 +1,6 @@
-// Both plugins pin wrangler and miniflare exactly, and wrangler pins workerd:
-// each must be what the catalog installs, or a second workerd splits the
-// compatibility-date ceiling (docs/build.md). Bump them together.
+// The vitest plugin pins miniflare, the vite plugin wrangler and miniflare, and
+// wrangler workerd, all exactly: each must be what the catalog installs, or a
+// second workerd splits the compatibility-date ceiling (docs/build.md).
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,8 +23,12 @@ function manifest(name) {
 describe("vitest plugin toolchain pins", () => {
   const plugin = manifest("@cloudflare/vitest-plugin");
 
-  it.each(["wrangler", "miniflare"])("pins the installed %s", (name) => {
-    expect(plugin.dependencies[name]).toBe(manifest(name).version);
+  it("pins the installed miniflare", () => {
+    expect(plugin.dependencies.miniflare).toBe(manifest("miniflare").version);
+  });
+
+  it("pins the installed wrangler when it declares one", () => {
+    expect([undefined, manifest("wrangler").version]).toContain(plugin.dependencies.wrangler);
   });
 
   it("is the version the catalog declares", () => {
