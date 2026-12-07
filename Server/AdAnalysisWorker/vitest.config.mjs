@@ -4,6 +4,7 @@ import {
   readD1Migrations,
 } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { plainWasmImport } from "../vitest-plain-wasm-import.mjs";
 
 export default defineConfig(async () => {
   const v3 = process.env.OPENCAST_TEST_AD_POLICY === "v3";
@@ -13,6 +14,7 @@ export default defineConfig(async () => {
 
   return {
     plugins: [
+      plainWasmImport(),
       cloudflareTest({
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {

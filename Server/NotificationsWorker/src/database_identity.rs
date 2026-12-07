@@ -52,7 +52,7 @@ pub(crate) const POSTGRES_SCHEMA: &str =
 /// SHA-256 of the shipped PostgreSQL migration files, concatenated in order.
 #[cfg(test)]
 pub(crate) const POSTGRES_MIGRATIONS: &str =
-    "0198620a2258f563ded71e6954fc0ebfe9966f22314f12d7e49ef90c0f05e3f0";
+    "1574eac050e16d10a56474b1a62da3baa2fba771db51cf18742bd31b6893d1b6";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Database {
@@ -496,6 +496,7 @@ mod tests {
             "0005_retire_five_minute_polling.sql",
             "0006_retire_legacy_bridge_hydration.sql",
             "0007_drop_legacy_bridge.sql",
+            "0008_index_snapshot_feed.sql",
         ] {
             postgres.update(std::fs::read(root.join("postgres/migrations").join(name)).unwrap());
         }
@@ -503,14 +504,12 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        // A new migration re-pins POSTGRES_MIGRATIONS, and POSTGRES_SCHEMA only
-        // when it changes the hashed catalog text of APPLICATION_TABLES (0005
-        // deletes a seed row: data only; 0006 replaces a trigger function's
-        // body, which that text omits; 0007 drops n_legacy_bridge, which the
-        // list no longer names).
+        // A new migration re-pins POSTGRES_MIGRATIONS, and POSTGRES_SCHEMA only when it
+        // changes the hashed catalog text of APPLICATION_TABLES: their columns, types,
+        // primary keys and triggers, never rows, function bodies or secondary indexes.
         assert_eq!(
             shipped.len(),
-            7,
+            8,
             "a new PostgreSQL migration re-pins POSTGRES_MIGRATIONS (and POSTGRES_SCHEMA when it changes the catalog)"
         );
         // Editing a migration changes this digest: regenerate POSTGRES_SCHEMA

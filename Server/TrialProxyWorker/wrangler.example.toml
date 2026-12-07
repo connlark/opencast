@@ -1,6 +1,6 @@
 name = "your-trial-proxy-worker"
 main = "build/index.js"
-compatibility_date = "2026-11-16"
+compatibility_date = "2026-11-23"
 workers_dev = true
 
 [observability]
@@ -20,7 +20,7 @@ invocation_logs = false
 enabled = false
 
 [build]
-command = "cargo install -q --locked \"worker-build@0.8.7\" && \"$HOME/.cargo/bin/worker-build\" --release"
+command = "cargo install -q --locked \"worker-build@0.9.0\" && \"$HOME/.cargo/bin/worker-build\" --release"
 
 # Vars are not inherited by named environments: every lane sets every one.
 # TRIAL_PROXY_ENABLED stays "false" until the lane's D1 database, secrets and

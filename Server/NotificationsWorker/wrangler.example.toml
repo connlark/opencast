@@ -1,6 +1,6 @@
 name = "your-notifications-worker"
 main = "adapter/index.js"
-compatibility_date = "2026-11-16"
+compatibility_date = "2026-11-23"
 compatibility_flags = ["enable_request_signal"]
 
 [observability]
@@ -21,7 +21,7 @@ enabled = false
 crons = []
 
 [build]
-command = "cargo install -q --locked \"worker-build@0.8.7\" && \"$HOME/.cargo/bin/worker-build\" --release"
+command = "cargo install -q --locked \"worker-build@0.9.0\" && \"$HOME/.cargo/bin/worker-build\" --release"
 
 [vars]
 NOTIFICATION_ENVIRONMENT = "development"
@@ -64,7 +64,7 @@ name = "your-notifications-worker-prod-staging"
 workers_dev = true
 
 [env.prod-staging.build]
-command = "cargo install -q --locked \"worker-build@0.8.7\" && \"$HOME/.cargo/bin/worker-build\" --release"
+command = "cargo install -q --locked \"worker-build@0.9.0\" && \"$HOME/.cargo/bin/worker-build\" --release"
 
 [env.prod-staging.vars]
 NOTIFICATION_ENVIRONMENT = "prod-staging"
@@ -113,7 +113,7 @@ pattern = "notifications.example.com"
 custom_domain = true
 
 [env.production.build]
-command = "cargo install -q --locked \"worker-build@0.8.7\" && \"$HOME/.cargo/bin/worker-build\" --release"
+command = "cargo install -q --locked \"worker-build@0.9.0\" && \"$HOME/.cargo/bin/worker-build\" --release"
 
 [env.production.vars]
 NOTIFICATION_ENVIRONMENT = "production"

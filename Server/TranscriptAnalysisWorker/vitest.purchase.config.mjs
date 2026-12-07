@@ -14,6 +14,7 @@ import {
 } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { mintFixtures } from "../PurchaseWorker/test/fixtures/mint.mjs";
+import { plainWasmImport } from "../vitest-plain-wasm-import.mjs";
 
 const PURCHASE_TEST_DB_ID = "purchase-test-db";
 
@@ -57,6 +58,7 @@ export default defineConfig(async () => {
 
   return {
     plugins: [
+      plainWasmImport(),
       cloudflareTest({
         remoteBindings: false,
         wrangler: { configPath: "./wrangler.toml" },
@@ -87,7 +89,7 @@ export default defineConfig(async () => {
             {
               name: "opencast-purchase",
               modules: [purchaseWorkerModule()],
-              compatibilityDate: "2026-11-16",
+              compatibilityDate: "2026-11-23",
               compatibilityFlags: ["nodejs_compat"],
               d1Databases: { PURCHASE_DB: PURCHASE_TEST_DB_ID },
               durableObjects: {

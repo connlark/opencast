@@ -11,7 +11,7 @@ Shared invocation-owned PostgreSQL transport. This crate has no Worker entrypoin
 Default features are empty: a consumer that does not enable `postgres` resolves
 no PostgreSQL driver. `postgres` pins the already-reviewed
 `tokio-postgres =0.7.18` with default features disabled and `js` enabled. The
-wasm `worker =0.8.7` and Tokio I/O traits are optional. No thread runtime or ORM.
+wasm `worker =0.9.0` and Tokio I/O traits are optional. No thread runtime or ORM.
 NotificationsWorker's dependency enables `postgres`, and FeedPollingWorker
 reaches the crate through NotificationsWorker; host tests and clippy of both
 therefore compile the driver.

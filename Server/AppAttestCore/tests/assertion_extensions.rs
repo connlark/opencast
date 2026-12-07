@@ -47,10 +47,7 @@ fn signed_assertion(auth_data: &[u8]) -> (String, Vec<u8>, [u8; 32]) {
     cbor_string(&mut cbor, 2, signature.to_der().as_bytes());
     (
         STANDARD.encode(cbor),
-        key.verifying_key()
-            .to_encoded_point(false)
-            .as_bytes()
-            .to_vec(),
+        key.verifying_key().to_sec1_point(false).as_bytes().to_vec(),
         hash,
     )
 }

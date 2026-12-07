@@ -29,23 +29,35 @@ acknowledgement, balance inspection, R2 cleanup verification, and the JSON
 row are always attempted. The row carries `failed_gates`; the exit status
 reflects them only after the evidence is written.
 
+`--job exact-upload` runs a separate job instead: it takes the exact-device
+upload path, PUTs the enclosure's first part to the `UploadPart` URL the
+Worker presigned, records R2's answer, then cancels the job (which aborts the
+multipart upload) and checks that nothing was spent or left in R2. Its row
+carries `"job_kind": "exact_upload"`.
+
 Usage:
   python3 scripts/remote-transcription-benchmark/run_benchmark.py \
       --label ep15-c1 --url https://example.com/episode.mp3 \
       [--out /private/tmp/remote-transcription-benchmark-runs] \
       [--note "concurrency=1 cold"] [--stability-check] \
       [--require-probing-eta]
+  python3 scripts/remote-transcription-benchmark/run_benchmark.py \
+      --job exact-upload --label seed-upload --url https://example.com/episode.mp3
 """
 
 import argparse
 import hashlib
+import http.client
 import json
 import math
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -62,7 +74,20 @@ CACHE_DIR = Path("/private/tmp/remote-transcription-benchmark-cache")
 # parity or upload-success gate.
 MEDIA_PROFILE = 2
 USER_AGENT = "OpenCast-Media/2"
+BENCHMARK_USER_AGENT = "OpenCast-Benchmark/0.5"
 SCHEMA_VERSION = 1
+EXACT_UPLOAD_JOB_KIND = "exact_upload"
+R2_S3_HOST_SUFFIX = ".r2.cloudflarestorage.com"
+# Set only by the offline harness: a checked grant URL's path and query go to
+# its local fake of R2 instead of the grant's host.
+TEST_R2_ENDPOINT_ENV = "OPENCAST_BENCHMARK_TEST_R2_ENDPOINT"
+CREATE_ATTEMPTS = 3
+MAX_REQUEST_ID_BYTES = 64
+# The Worker's job ids: "job-" and 16 random bytes in unpadded base64url.
+JOB_ID = re.compile(r"job-[A-Za-z0-9_-]{22}")
+API_ERROR_CODE = re.compile(r"[a-z]+(?:_[a-z]+)*")
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+WRANGLER_MISSING_KEY = "✘ [ERROR] The specified key does not exist."
 TERMINAL_STATES = {"acknowledged", "cancelled", "failed"}
 MICRO_USD_PER_AUDIO_MINUTE = 0.0005  # published whisper-large-v3-turbo rate
 
@@ -81,20 +106,75 @@ def read_bearer() -> str:
     sys.exit("OPENCAST_REMOTE_TRANSCRIPTION_CLIENT_TOKEN is required")
 
 
-def api(bearer: str, path: str, body: dict) -> dict:
-    request = urllib.request.Request(
+def api_request(bearer: str, path: str, body: dict) -> urllib.request.Request:
+    return urllib.request.Request(
         f"{BASE_URL}{path}",
         data=json.dumps(body).encode(),
         headers={
             "authorization": f"Bearer {bearer}",
             "content-type": "application/json",
             # Cloudflare's edge 403s the default Python-urllib user agent.
-            "user-agent": "OpenCast-Benchmark/0.5",
+            "user-agent": BENCHMARK_USER_AGENT,
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=120) as response:
+
+
+class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+# urllib would carry the bearer header to whatever host a redirect names.
+API_OPENER = urllib.request.build_opener(RefuseRedirect)
+
+
+def api(bearer: str, path: str, body: dict) -> dict:
+    with API_OPENER.open(api_request(bearer, path, body), timeout=120) as response:
         return json.loads(response.read())
+
+
+def error_code_of(body):
+    code = body.get("error") if isinstance(body, dict) else None
+    if isinstance(code, str) and len(code) <= 64 and API_ERROR_CODE.fullmatch(code):
+        return code
+    return None
+
+
+def api_call(bearer: str, path: str, body: dict) -> tuple:
+    """(status, JSON body). Never raises: an error answer comes back as its
+    error code alone, and an unreachable or unreadable answer as None."""
+    status = None
+    try:
+        with API_OPENER.open(api_request(bearer, path, body), timeout=120) as response:
+            status = response.status
+            return status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        try:
+            return error.code, {"error": error_code_of(json.loads(error.read()))}
+        except (OSError, http.client.HTTPException, ValueError):
+            return error.code, None
+    except (OSError, http.client.HTTPException, ValueError):
+        return status, None
+
+
+def api_failure(status, body) -> dict:
+    """A failed answer's body can hold a presigned URL: only these two leave it."""
+    return {"status": status, "error": error_code_of(body)}
+
+
+def object_at(body, key: str) -> dict:
+    value = body.get(key) if isinstance(body, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def answered_state(status, body, job_id: str):
+    """A job answer counts only as a 200 naming this job and a state."""
+    job = object_at(body, "job")
+    state = job.get("state")
+    if status == 200 and job.get("job_id") == job_id and isinstance(state, str) and state:
+        return state
+    return None
 
 
 def fetch_enclosure(url: str) -> Path:
@@ -185,35 +265,47 @@ def stability_check(url: str) -> bool:
     return hashes[0] == hashes[1]
 
 
+def dev_r2_s3_host():
+    """R2_S3_HOST from the development lane's [vars] in the Worker's wrangler.toml."""
+    section = None
+    for line in (WORKER_DIR / "wrangler.toml").read_text().splitlines():
+        if line.startswith("["):
+            section = line.strip()
+        match = re.match(r'R2_S3_HOST\s*=\s*"([0-9a-f]{32}\.r2\.cloudflarestorage\.com)"', line)
+        if section == "[vars]" and match:
+            return match.group(1)
+    return None
+
+
 def wrangler_object_status(key: str) -> str:
-    """'present', 'absent', or 'error: …'. Fail closed: only an explicit
-    object-not-found from wrangler counts as deleted — auth, config,
-    network, or executable failures must not read as clean R2."""
+    """'present', 'absent', or 'error: …'. Wrangler reports every remote 404,
+    a wrong account's or bucket's included, as its missing-key error: the
+    lookup names the dev account, and nothing else counts as absent."""
+    host = dev_r2_s3_host()
+    if host is None:
+        return "error: no development R2_S3_HOST in wrangler.toml to name the account"
     try:
         result = subprocess.run(
             [
                 str(REPO_ROOT / "node_modules" / ".bin" / "wrangler"),
-                "r2", "object", "get", f"{R2_BUCKET}/{key}", "--pipe",
+                "r2", "object", "get", f"{R2_BUCKET}/{key}", "--remote", "--pipe",
             ],
             cwd=WORKER_DIR,
+            env={**os.environ, "CLOUDFLARE_ACCOUNT_ID": host.split(".")[0]},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except FileNotFoundError:
         return "error: root wrangler binary missing; run `yarn install` at the repo root"
     if result.returncode == 0:
         return "present"
-    stderr = sanitized_stderr(result.stderr)
-    lowered = stderr.lower()
-    if (
-        "does not exist" in lowered
-        or "not found" in lowered
-        or "10007" in lowered
-        or "404" in lowered
-    ):
+    stderr = ANSI_ESCAPE.sub("", result.stderr or "")
+    errors = [line.strip() for line in stderr.splitlines() if "[ERROR]" in line]
+    if result.returncode == 1 and errors == [WRANGLER_MISSING_KEY]:
         return "absent"
-    return f"error: exit {result.returncode}: {stderr}"
+    return f"error: exit {result.returncode}: {sanitized_stderr(stderr)}"
 
 
 def verify_r2_cleanup(job_id: str, chunk_count: int) -> dict:
@@ -572,6 +664,268 @@ def run(args: argparse.Namespace) -> dict:
     }
 
 
+def r2_error_code(body: bytes):
+    match = re.search(rb"<Code>([^<]{1,64})</Code>", body or b"")
+    return match.group(1).decode(errors="replace") if match else None
+
+
+def put_part(url: str, body: bytes) -> dict:
+    """The dev bearer never goes to R2: the URL's query carries the signature."""
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "content-type": "application/octet-stream",
+            "user-agent": BENCHMARK_USER_AGENT,
+        },
+        method="PUT",
+    )
+    answer = {"at": time.time(), "bytes": len(body)}
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            answer.update(
+                status=response.status,
+                etag_present=bool(response.headers.get("etag")),
+                r2_error_code=None,
+            )
+    except urllib.error.HTTPError as error:
+        try:
+            body = error.read()
+        except (OSError, http.client.HTTPException):
+            body = b""
+        answer.update(status=error.code, etag_present=False, r2_error_code=r2_error_code(body))
+    except (OSError, http.client.HTTPException) as error:
+        reason = error.reason if isinstance(error, urllib.error.URLError) else type(error).__name__
+        answer.update(
+            status=None,
+            etag_present=False,
+            r2_error_code=None,
+            transport_error=str(reason)[:200],
+        )
+    return answer
+
+
+def presigned_url_summary(url: str) -> dict:
+    """The URL is a bearer credential: record its shape, never the URL."""
+    parsed = urllib.parse.urlsplit(url)
+    query = dict(urllib.parse.parse_qsl(parsed.query))
+    return {
+        "scheme": parsed.scheme,
+        "host_is_r2_s3": (parsed.hostname or "").endswith(R2_S3_HOST_SUFFIX),
+        "algorithm": query.get("X-Amz-Algorithm"),
+        "amz_date": query.get("X-Amz-Date"),
+        "expires_seconds": query.get("X-Amz-Expires"),
+        "signed_headers": query.get("X-Amz-SignedHeaders"),
+        "part_number": query.get("partNumber"),
+        "signature_present": bool(query.get("X-Amz-Signature")),
+    }
+
+
+def grant_mismatches(url: str, upload_id, part_size, job_id: str, r2_host) -> list:
+    """The parts of a grant that do not name part 1 of this job's upload in
+    the dev bucket with a positive part size."""
+    parsed = urllib.parse.urlsplit(url)
+    query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+    checks = {
+        "scheme": parsed.scheme == "https",
+        "host": parsed.netloc == r2_host,
+        "bucket": parsed.path.split("/")[1:2] == [R2_BUCKET],
+        "key": parsed.path.split("/", 2)[2:] == [f"uploads/{job_id}/source"],
+        "part_number": query.get("partNumber") == ["1"],
+        "upload_id": bool(upload_id) and query.get("uploadId") == [upload_id],
+        "part_size_bytes": type(part_size) is int and part_size > 0,
+    }
+    return [name for name, matched in checks.items() if not matched]
+
+
+def run_exact_upload(args: argparse.Namespace) -> dict:
+    bearer = read_bearer()
+    started_wall = time.time()
+    test_r2_endpoint = os.environ.get(TEST_R2_ENDPOINT_ENV)
+    if test_r2_endpoint and any(
+        urllib.parse.urlsplit(origin).hostname != "127.0.0.1" for origin in (test_r2_endpoint, BASE_URL)
+    ):
+        sys.exit(f"{TEST_R2_ENDPOINT_ENV} needs it and the Worker API at 127.0.0.1")
+
+    local_path = fetch_enclosure(args.url)
+    identity = {
+        "sha256": sha256_of(local_path),
+        "byte_count": local_path.stat().st_size,
+        "duration_seconds": duration_of(local_path),
+    }
+    declared_url = "http://" + args.url.split("://", 1)[-1]
+    print(f"[{args.label}] exact upload of {identity['byte_count']} bytes")
+
+    failures = []
+    left_behind = []
+    states = {}
+    path = "/v1/remote-transcription/jobs"
+    schema = {"schema_version": SCHEMA_VERSION}
+
+    status, bootstrap = api_call(bearer, "/v1/remote-transcription/account/bootstrap", schema)
+    if status != 200:
+        sys.exit(f"[{args.label}] bootstrap failed: {api_failure(status, bootstrap)}")
+    balance_before = bootstrap["balance"]
+    if balance_before.get("reserved_seconds"):
+        failures.append(
+            {
+                "gate": "isolated_account_precondition",
+                "detail": {"reserved_seconds_at_start": balance_before["reserved_seconds"]},
+            }
+        )
+
+    suffix = f"-{int(started_wall)}-{secrets.token_hex(4)}"
+    label_share = args.label.encode()[: MAX_REQUEST_ID_BYTES - len("bench-" + suffix)]
+    request_id = f"bench-{label_share.decode(errors='ignore')}{suffix}"
+    row = {
+        "job_kind": EXACT_UPLOAD_JOB_KIND,
+        "label": args.label,
+        "note": args.note,
+        "enclosure_url": args.url,
+        "declared_enclosure_url": declared_url,
+        "source_identity": identity,
+        "client_request_id": request_id,
+        "job_id": None,
+        "states": states,
+        "upload_start": None,
+        "upload_part_put": None,
+        "abort_probe": None,
+        "balance": None,
+        "r2_cleanup": {"skipped": True},
+        "left_behind": left_behind,
+        "failed_gates": failures,
+        "test_r2_endpoint": test_r2_endpoint,
+        "wall_started_at": started_wall,
+    }
+
+    create = {
+        **schema,
+        "client_request_id": request_id,
+        "episode_id": f"bench-{identity['sha256'][:16]}",
+        "enclosure_url": declared_url,
+        "declared_duration_seconds": identity["duration_seconds"],
+        "media_profile": MEDIA_PROFILE,
+    }
+    # A lost answer may still have made the job; the same request id attaches to it.
+    for attempt in range(1, CREATE_ATTEMPTS + 1):
+        status, created = api_call(bearer, path, create)
+        job_id = object_at(created, "job").get("job_id") if status == 200 else None
+        refused = status is not None and 400 <= status < 500
+        if job_id is not None or refused:
+            break
+    if not (isinstance(job_id, str) and JOB_ID.fullmatch(job_id)):
+        detail = {**api_failure(status, created), "attempts": attempt}
+        if job_id is not None:
+            detail["mismatched"] = ["job_id"]
+        failures.append({"gate": "job_created", "detail": detail})
+        if attempt > 1 or not refused:
+            left_behind.append(f"job for client request {request_id}: state unknown")
+        row["wall_ended_at"] = time.time()
+        return row
+    row["job_id"] = job_id
+    states["created"] = object_at(created, "job").get("state")
+    print(f"[{args.label}] job {job_id} created in {states['created']}")
+    if states["created"] != "exact_upload_required":
+        failures.append({"gate": "created_exact_upload_required", "detail": states["created"]})
+
+    target = body = None
+    try:
+        status, source = api_call(bearer, f"{path}/{job_id}/source", {**schema, "source_identity": identity})
+        states["after_source"] = answered_state(status, source, job_id)
+        if states["after_source"] is None:
+            failures.append({"gate": "source_reported", "detail": api_failure(status, source)})
+
+        status, grant = api_call(bearer, f"{path}/{job_id}/upload/start", schema)
+        parts = grant.get("parts") if status == 200 and isinstance(grant, dict) else None
+        if not parts:
+            row["upload_start"] = api_failure(status, grant)
+            failures.append({"gate": "upload_start_granted", "detail": row["upload_start"]})
+        else:
+            part = parts[0]
+            mismatched = grant_mismatches(
+                part["url"], grant["upload_key_id"], grant["part_size_bytes"], job_id, dev_r2_s3_host()
+            )
+            if mismatched:
+                row["upload_start"] = {"status": status, "mismatched": mismatched}
+                failures.append({"gate": "grant_url_matched", "detail": {"mismatched": mismatched}})
+            else:
+                row["upload_start"] = {
+                    "status": status,
+                    "part_size_bytes": grant["part_size_bytes"],
+                    "part_count": grant["part_count"],
+                    "parts_granted": len(parts),
+                    "first_part_url": presigned_url_summary(part["url"]),
+                }
+                target = part["url"]
+                if test_r2_endpoint:
+                    target = urllib.parse.urlunsplit(
+                        urllib.parse.urlsplit(test_r2_endpoint)[:2] + urllib.parse.urlsplit(target)[2:]
+                    )
+                with open(local_path, "rb") as handle:
+                    body = handle.read(grant["part_size_bytes"])
+                put = put_part(target, body)
+                put["part_number"] = 1
+                row["upload_part_put"] = put
+                if put["status"] != 200 or not put["etag_present"]:
+                    failures.append({"gate": "r2_accepted_presigned_put", "detail": put})
+    except Exception as error:
+        failures.append({"gate": "exact_upload_steps", "detail": type(error).__name__})
+
+    status, cancelled = api_call(bearer, f"{path}/{job_id}/cancel", schema)
+    states["after_cancel"] = answered_state(status, cancelled, job_id)
+    if states["after_cancel"] is None:
+        failures.append({"gate": "cancel_request", "detail": api_failure(status, cancelled)})
+
+    try:
+        # Whatever /upload/start answered, an upload may be open, and a part URL
+        # outlives the cancel: only R2's NoSuchUpload shows the upload is gone.
+        accepted = (row["upload_part_put"] or {}).get("status") == 200
+        probe = put_part(target, body) if accepted else None
+        row["abort_probe"] = probe
+        if not (probe and probe["status"] == 404 and probe["r2_error_code"] == "NoSuchUpload"):
+            still_open = probe is not None and 200 <= (probe["status"] or 0) < 300
+            left_behind.append(
+                f"multipart upload of uploads/{job_id}/source {'still' if still_open else 'possibly'} open"
+            )
+            failures.append({"gate": "multipart_upload_aborted", "detail": probe or "not probed"})
+
+        status, final = api_call(bearer, f"{path}/{job_id}/poll", schema)
+        states["final"] = answered_state(status, final, job_id)
+        if states["final"] != "cancelled":
+            left_behind.append(f"job {job_id} in state {states['final']}")
+            failures.append(
+                {"gate": "final_state_cancelled", "detail": {**api_failure(status, final), "state": states["final"]}}
+            )
+
+        status, after = api_call(bearer, "/v1/remote-transcription/account/bootstrap", schema)
+        balance_after = object_at(after, "balance")
+        row["balance"] = {
+            "available_before": balance_before.get("available_seconds"),
+            "available_after": balance_after.get("available_seconds"),
+            "reserved_after": balance_after.get("reserved_seconds"),
+        }
+        if (
+            status != 200
+            or not all(type(value) in (int, float) for value in row["balance"].values())
+            or row["balance"]["available_after"] != row["balance"]["available_before"]
+            or row["balance"]["reserved_after"] != 0
+        ):
+            failures.append({"gate": "no_spend", "detail": {"status": status, **row["balance"]}})
+
+        cleanup = verify_r2_cleanup(job_id, 0)
+        row["r2_cleanup"] = cleanup
+        if cleanup["leftover_keys"]:
+            left_behind.extend(cleanup["leftover_keys"])
+            failures.append({"gate": "r2_cleanup_empty", "detail": cleanup["leftover_keys"]})
+        if cleanup["verification_errors"]:
+            failures.append({"gate": "r2_cleanup_verification", "detail": cleanup["verification_errors"]})
+    except Exception as error:
+        failures.append({"gate": "after_cancel_steps", "detail": type(error).__name__})
+
+    row["wall_ended_at"] = time.time()
+    return row
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -597,23 +951,46 @@ def main() -> None:
         default="/private/tmp/remote-transcription-benchmark-runs",
         help="directory for per-run JSON rows",
     )
+    parser.add_argument(
+        "--job",
+        choices=("source-matched", "exact-upload"),
+        default="source-matched",
+        help="source-matched (default) transcribes the enclosure; exact-upload "
+        "PUTs its first part to a URL the Worker presigned, then cancels",
+    )
     args = parser.parse_args()
+    if args.job == "exact-upload" and (
+        args.save_result or args.stability_check or args.require_probing_eta
+    ):
+        parser.error(
+            "--save-result, --stability-check and --require-probing-eta "
+            "apply to the source-matched job only"
+        )
 
-    row = run(args)
+    row = run_exact_upload(args) if args.job == "exact-upload" else run(args)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{args.label}.json"
     out_path.write_text(json.dumps(row, indent=2) + "\n")
 
-    states = row["phase_timestamps"]
-    if states:
-        ordered = sorted(states.items(), key=lambda item: item[1])
-        phases = " -> ".join(f"{name}@{ts - ordered[0][1]}s" for name, ts in ordered)
-        print(f"[{args.label}] phases: {phases}")
-    print(
-        f"[{args.label}] state={row['final_state']} settled={row['settled_seconds']}s "
-        f"cost~${row['estimated_workers_ai_cost_usd']} cleanup_leftovers={row['r2_cleanup'].get('leftover_keys', 'n/a')} -> {out_path}"
-    )
+    if args.job == "exact-upload":
+        put = row["upload_part_put"] or {}
+        probe = row["abort_probe"] or {}
+        print(
+            f"[{args.label}] put={put.get('status')} etag={put.get('etag_present')} "
+            f"abort_probe={probe.get('status')} final={row['states'].get('final')} "
+            f"left_behind={row['left_behind']} -> {out_path}"
+        )
+    else:
+        states = row["phase_timestamps"]
+        if states:
+            ordered = sorted(states.items(), key=lambda item: item[1])
+            phases = " -> ".join(f"{name}@{ts - ordered[0][1]}s" for name, ts in ordered)
+            print(f"[{args.label}] phases: {phases}")
+        print(
+            f"[{args.label}] state={row['final_state']} settled={row['settled_seconds']}s "
+            f"cost~${row['estimated_workers_ai_cost_usd']} cleanup_leftovers={row['r2_cleanup'].get('leftover_keys', 'n/a')} -> {out_path}"
+        )
     if row["failed_gates"]:
         for failure in row["failed_gates"]:
             print(f"[{args.label}] FAILED GATE {failure['gate']}: {json.dumps(failure['detail'], default=str)}")

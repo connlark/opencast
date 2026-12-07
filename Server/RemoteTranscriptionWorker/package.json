@@ -11,7 +11,7 @@
     "login": "wrangler login",
     "test": "cargo test",
     "typecheck": "cargo check --target wasm32-unknown-unknown",
-    "build:worker": "cargo install -q --locked \"worker-build@0.8.7\" && \"$HOME/.cargo/bin/worker-build\" --release",
+    "build:worker": "cargo install -q --locked \"worker-build@0.9.0\" && \"$HOME/.cargo/bin/worker-build\" --release",
     "test:integration": "yarn run build:worker && vitest run && vitest run -c vitest.gap-repair.config.mjs && vitest run -c vitest.gap-disabled.config.mjs",
     "test:production": "yarn run build:worker && vitest run -c vitest.production.config.mjs",
     "test:purchase": "yarn run build:worker && yarn workspace opencast-purchase-worker build:test-bundle && vitest run -c vitest.purchase.config.mjs && vitest run -c vitest.killswitch.config.mjs",
@@ -22,6 +22,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "jsonwebtoken": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"
   }

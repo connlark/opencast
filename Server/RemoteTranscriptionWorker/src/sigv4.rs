@@ -83,9 +83,8 @@ fn signing_key(secret: &str, date: &str, region: &str, string_to_sign: &str) -> 
 }
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
-    use hmac::Mac;
-    let mut mac =
-        <HmacSha256 as hmac::Mac>::new_from_slice(key).expect("hmac accepts any key size");
+    use hmac::{KeyInit, Mac};
+    let mut mac = HmacSha256::new_from_slice(key).expect("hmac accepts any key size");
     mac.update(message);
     mac.finalize().into_bytes().to_vec()
 }

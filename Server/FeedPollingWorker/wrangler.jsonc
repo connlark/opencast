@@ -6,7 +6,7 @@
   // rejects anything else.
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "main": "adapter/index.js",
-  "compatibility_date": "2026-11-16",
+  "compatibility_date": "2026-11-23",
   "compatibility_flags": [
     "enable_request_signal"
   ],
@@ -26,7 +26,7 @@
     }
   },
   "build": {
-    "command": "cargo install -q --locked \"worker-build@0.8.7\" && \"$HOME/.cargo/bin/worker-build\" --release"
+    "command": "cargo install -q --locked \"worker-build@0.9.0\" && \"$HOME/.cargo/bin/worker-build\" --release"
   },
   "name": "your-feed-polling-worker",
   "workers_dev": false,
@@ -111,7 +111,7 @@
       "workers_dev": false,
       "preview_urls": false,
       "build": {
-        "command": "cargo install -q --locked \"worker-build@0.8.7\" && \"$HOME/.cargo/bin/worker-build\" --release"
+        "command": "cargo install -q --locked \"worker-build@0.9.0\" && \"$HOME/.cargo/bin/worker-build\" --release"
       },
       "vars": {
         "NOTIFICATION_ENVIRONMENT": "prod-staging",
@@ -199,7 +199,7 @@
       "workers_dev": false,
       "preview_urls": false,
       "build": {
-        "command": "cargo install -q --locked \"worker-build@0.8.7\" && \"$HOME/.cargo/bin/worker-build\" --release"
+        "command": "cargo install -q --locked \"worker-build@0.9.0\" && \"$HOME/.cargo/bin/worker-build\" --release"
       },
       "vars": {
         "NOTIFICATION_ENVIRONMENT": "production",

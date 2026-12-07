@@ -6,7 +6,10 @@
 {
   "name": "your-transcription-media-worker",
   "main": "src/index.ts",
-  "compatibility_date": "2026-11-16",
+  "compatibility_date": "2026-11-23",
+  // @cloudflare/containers waits for the container's start on the request's signal,
+  // so a caller that gives up would fail the requests that joined that start.
+  "compatibility_flags": ["disable_request_signal"],
   "workers_dev": false,
   "observability": { "enabled": true },
   // Build and push your image, then replace every marker and pin its digest.

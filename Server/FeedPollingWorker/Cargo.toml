@@ -16,7 +16,7 @@ storage-fixture = ["opencast-notifications-worker/fixture-hooks"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 opencast-notifications-worker = { path = "../NotificationsWorker", default-features = false }
-worker = { version = "0.8", features = ["queue"] }
+worker = { version = "0.9", features = ["queue"] }
 
 [profile.release]
 lto = true

@@ -100,6 +100,16 @@ mod tests {
     }
 
     #[test]
+    fn seals_the_earlier_builds_envelope_byte_for_byte() {
+        let key = resolve_key(None, true).expect("dev fallback key");
+        assert_eq!(
+            encrypt_string("https://example.com/feed.mp3?tok=s3cret", &key, &[7u8; 12])
+                .expect("encrypts"),
+            "BwcHBwcHBwcHBwcHe5Wz5LZ8WRFEifSuPP7M9tWxT1Oq+RDy4n7h/6wx3pUpQgdcN2U+EbPpR1I0bsUFkUer5va2Bg=="
+        );
+    }
+
+    #[test]
     fn key_resolution_fails_closed_outside_development() {
         assert_eq!(resolve_key(None, false), Err(CryptoError::InvalidKey));
         assert!(resolve_key(Some("zz"), false).is_err());

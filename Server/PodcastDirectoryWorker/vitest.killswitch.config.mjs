@@ -3,9 +3,11 @@
 // need them.
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { plainWasmImport } from "../vitest-plain-wasm-import.mjs";
 
 export default defineConfig({
   plugins: [
+    plainWasmImport(),
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },
       miniflare: {

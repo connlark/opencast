@@ -1,6 +1,6 @@
 name = "your-exercise-feed-worker"
 main = "src/index.js"
-compatibility_date = "2026-11-16"
+compatibility_date = "2026-11-23"
 workers_dev = false
 
 routes = [

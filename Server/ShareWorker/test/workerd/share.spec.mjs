@@ -4,7 +4,7 @@
 // global `fetch` intercepts the download proxy's upstream request. Binding
 // traffic (SELF, the assets binding, the rate limiter) does not use it.
 import { env, SELF } from "cloudflare:test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import vectorFixture from "../../../../Packages/OpenCastCore/Tests/OpenCastCoreTests/Fixtures/EpisodeShareTokenVectors.json";
 import hostile from "../fixtures/hostile-tokens.json";
 
@@ -325,6 +325,44 @@ describe("download proxy", () => {
       () => "errored",
     );
     expect(received === "errored" || received <= 4096).toBe(true);
+  });
+
+  const capError = new Error("download exceeded the size cap");
+  it.each([
+    [
+      "the reader cancels",
+      { start: (controller) => controller.enqueue(new Uint8Array(100)) },
+      async (body, wasCancelled) => {
+        const reader = body.getReader();
+        expect(await reader.read()).toEqual({ done: false, value: new Uint8Array(100) });
+        expect(wasCancelled()).toBe(false);
+        await reader.cancel();
+      },
+      undefined,
+    ],
+    [
+      "the cap cuts it off",
+      { pull: (controller) => controller.enqueue(new Uint8Array(100)) },
+      (body) => expect(new Response(body).arrayBuffer()).rejects.toThrow(capError.message),
+      capError,
+    ],
+  ])("cancels an undeclared-length upstream when %s", async (_, source, consume, reason) => {
+    // The upstream's cancel runs in the download's request: resolving a promise
+    // this test owns from there wedges the next SELF request, so poll a flag.
+    let cancelled = false;
+    let cancelReason;
+    stubUpstream(
+      () =>
+        new Response(
+          new ReadableStream({ ...source, cancel: (given) => void ((cancelled = true), (cancelReason = given)) }),
+          { headers: { "content-type": "audio/mpeg" } },
+        ),
+    );
+    const response = await download(almanac.token);
+    expect(response.status).toBe(200);
+    await consume(response.body, () => cancelled);
+    await vi.waitFor(() => expect(cancelled).toBe(true), { timeout: 20_000 });
+    expect(cancelReason).toEqual(reason);
   });
 
   it("streams an undeclared length under the cap in full", async () => {

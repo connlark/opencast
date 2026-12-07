@@ -23,6 +23,7 @@
     "@cloudflare/workers-types": "catalog:",
     "jsonwebtoken": "catalog:",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"
   }

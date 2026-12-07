@@ -413,7 +413,7 @@ impl TranscriptionJob {
             )
             .map_err(|_| worker::Error::RustError("url encryption key unavailable".to_string()))?;
             let mut nonce = [0u8; 12];
-            getrandom::getrandom(&mut nonce)
+            getrandom::fill(&mut nonce)
                 .map_err(|error| worker::Error::RustError(error.to_string()))?;
             Some(
                 crate::crypto::encrypt_string(&message.enclosure_url, &key, &nonce)
@@ -1947,7 +1947,7 @@ impl TranscriptionJob {
         concurrency: u32,
     ) -> Result<OverlapReport> {
         use std::cell::RefCell;
-        use std::collections::{BTreeMap, BTreeSet};
+        use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
         let canonical = record.canonical_duration_seconds.unwrap_or_default();
         let expected_chunks = ((canonical / job::STEP_SECONDS).ceil() as u32).max(1);
@@ -1985,6 +1985,7 @@ impl TranscriptionJob {
             let mut budgeted = record.requested_audio_seconds;
             let mut in_flight_count: u32 = 0;
             let mut in_flight = futures_util::stream::FuturesUnordered::new();
+            let mut yielded = VecDeque::new();
             let mut fatal: Option<&'static str> = None;
             let mut defer_seconds: Option<u64> = None;
             let mut halted = false;
@@ -1993,7 +1994,9 @@ impl TranscriptionJob {
                 let media_done = media_slot.borrow().is_some();
                 if !halted {
                     // A route handler may have ended the job mid-overlap.
-                    if let Ok(Some(current)) = self.read_record().await {
+                    if let Ok(Some(current)) =
+                        await_polling_set(self.read_record(), &mut in_flight, &mut yielded).await
+                    {
                         if job::is_terminal(&current.state)
                             || current.state == job::STATE_CANCELLING
                         {
@@ -2006,7 +2009,13 @@ impl TranscriptionJob {
                         if let Some(Ok(response)) = media_slot.borrow().as_ref() {
                             discovered.extend(response.chunks.iter().map(|chunk| chunk.index));
                         }
-                    } else if let Ok(listed) = self.list_indices(&chunk_prefix, ".mp3").await {
+                    } else if let Ok(listed) = await_polling_set(
+                        self.list_indices(&chunk_prefix, ".mp3"),
+                        &mut in_flight,
+                        &mut yielded,
+                    )
+                    .await
+                    {
                         discovered.extend(listed);
                     }
                     // A wave is admitted once, before any of its AI calls.
@@ -2088,19 +2097,26 @@ impl TranscriptionJob {
                 if in_flight_count > 0 {
                     // Progress the AI calls, but wake at least every 750 ms
                     // so freshly written chunks are discovered promptly.
-                    let outcome = {
-                        let completion = in_flight.select_next_some();
-                        let tick = worker::Delay::from(Duration::from_millis(750));
-                        futures_util::pin_mut!(completion, tick);
-                        match futures_util::future::select(completion, tick).await {
-                            futures_util::future::Either::Left((outcome, _)) => Some(outcome),
-                            futures_util::future::Either::Right(_) => None,
+                    let outcome = match yielded.pop_front() {
+                        Some(outcome) => Some(outcome),
+                        None => {
+                            let completion = in_flight.select_next_some();
+                            let tick = worker::Delay::from(Duration::from_millis(750));
+                            futures_util::pin_mut!(completion, tick);
+                            match futures_util::future::select(completion, tick).await {
+                                futures_util::future::Either::Left((outcome, _)) => Some(outcome),
+                                futures_util::future::Either::Right(_) => None,
+                            }
                         }
                     };
                     if let Some(outcome) = outcome {
                         in_flight_count -= 1;
-                        self.apply_overlap_outcome(outcome, config, &mut completed, &mut fatal)
-                            .await?;
+                        await_polling_set(
+                            self.apply_overlap_outcome(outcome, config, &mut completed, &mut fatal),
+                            &mut in_flight,
+                            &mut yielded,
+                        )
+                        .await?;
                     }
                 } else {
                     worker::Delay::from(Duration::from_millis(750)).await;
@@ -5134,6 +5150,26 @@ where
         futures_util::future::Either::Left((value, _)) => Some(value),
         futures_util::future::Either::Right(_) => None,
     }
+}
+
+/// A chunk that holds `record_mutation` runs only while its set is polled.
+async fn await_polling_set<F, C>(
+    future: F,
+    set: &mut futures_util::stream::FuturesUnordered<C>,
+    yielded: &mut std::collections::VecDeque<C::Output>,
+) -> F::Output
+where
+    F: std::future::Future,
+    C: std::future::Future,
+{
+    futures_util::pin_mut!(future);
+    std::future::poll_fn(|cx| {
+        while let std::task::Poll::Ready(Some(output)) = set.poll_next_unpin(cx) {
+            yielded.push_back(output);
+        }
+        std::future::Future::poll(future.as_mut(), cx)
+    })
+    .await
 }
 
 /// Guard for `TranscriptionJob::alarm_started_at`: set on construction,

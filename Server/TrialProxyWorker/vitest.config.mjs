@@ -5,6 +5,7 @@ import {
   readD1Migrations,
 } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { plainWasmImport } from "../vitest-plain-wasm-import.mjs";
 
 // The bundle build.rs embeds: the highest checked-in vN.json (the isolate has
 // no filesystem, so the suite gets its version as a binding).
@@ -27,6 +28,7 @@ export default defineConfig(async () => {
 
   return {
     plugins: [
+      plainWasmImport(),
       cloudflareTest({
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {

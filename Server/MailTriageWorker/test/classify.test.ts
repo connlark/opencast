@@ -80,7 +80,7 @@ describe("classify", () => {
     [{ answers: { category: { probabilities: { support: 2 } } } }, "malformed"],
     [{ answers: { category: { probabilities: { support: 0.1 } } } }, "malformed"],
     ["not an object", "malformed"],
-  ])("falls back on %s", async (result, reason) => {
+  ])("falls back on %j as %s", async (result, reason) => {
     const mail = await parseMail(fixture("support.eml"));
     const { ai } = stubAi(result);
     expect(await classify(ai, mail, options)).toMatchObject({

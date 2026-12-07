@@ -15,6 +15,7 @@ import {
   readD1Migrations,
 } from "@cloudflare/vitest-plugin";
 import { mintFixtures } from "../PurchaseWorker/test/fixtures/mint.mjs";
+import { plainWasmImport } from "../vitest-plain-wasm-import.mjs";
 
 const PURCHASE_TEST_DB_ID = "purchase-test-db";
 
@@ -58,6 +59,7 @@ export async function makePurchaseConfig({ include, extraBindings = {} }) {
 
   return {
     plugins: [
+      plainWasmImport(),
       cloudflareTest({
         // The gateway's Workers AI binding is unused under FAKE_AI. Disable
         // remote proxies so these contract suites require no Cloudflare auth.
@@ -115,7 +117,7 @@ export async function makePurchaseConfig({ include, extraBindings = {} }) {
             {
               name: "opencast-purchase",
               modules: [purchaseWorkerModule()],
-              compatibilityDate: "2026-11-16",
+              compatibilityDate: "2026-11-23",
               compatibilityFlags: ["nodejs_compat"],
               d1Databases: { PURCHASE_DB: PURCHASE_TEST_DB_ID },
               durableObjects: {

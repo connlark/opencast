@@ -9,7 +9,7 @@ import {
   runDurableObjectAlarm,
   runInDurableObject,
 } from "cloudflare:test";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import fixture from "../tests/fixtures/ad_analysis_app_attest_development_fixture.json";
 
 const ANALYZE_PATH = "/v1/ad-analysis/transcript";
@@ -754,6 +754,74 @@ describe("register", () => {
     });
     expect(response.status).toBe(401);
     expect((await response.json()).error).toBe("invalid_challenge");
+  });
+
+  async function registerAtCaptureTime(installID, challengeID, attestationObject) {
+    await env.AD_ANALYSIS_DB.prepare(
+      "INSERT INTO app_attest_challenges \
+       (challenge_id, challenge_hash, purpose, install_id, created_at, expires_at) \
+       VALUES (?1, ?2, 'register', ?3, ?4, ?5)",
+    )
+      .bind(
+        challengeID,
+        bytesToHex(await sha256Bytes(fixture.challenge)),
+        installID,
+        fixture.captured_at_seconds - 60,
+        fixture.captured_at_seconds + 240,
+      )
+      .run();
+
+    // The leaf certificate expires three days after issue: verify at capture.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(fixture.captured_at_seconds * 1000);
+    try {
+      return await SELF.fetch(`${BASE}/v1/app-attest/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          install_id: installID,
+          key_id: fixture.key_id,
+          challenge_id: challengeID,
+          challenge: fixture.challenge,
+          attestation_object: attestationObject,
+        }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("registers the real fixture attestation at its capture time", async () => {
+    const installID = "attestation-fixture-install";
+    const response = await registerAtCaptureTime(
+      installID,
+      fixture.challenge_id,
+      fixture.attestation_object,
+    );
+    expect(response.status).toBe(200);
+    const stored = await env.AD_ANALYSIS_DB.prepare(
+      "SELECT lower(hex(public_key)) AS public_key FROM app_attest_keys WHERE install_id = ?1",
+    )
+      .bind(installID)
+      .first();
+    expect(stored.public_key).toBe(fixture.public_key_sec1_hex);
+  });
+
+  it("refuses the fixture attestation when CA 1's signature from the Apple root is altered", async () => {
+    const binary = atob(fixture.attestation_object);
+    // CA 1 is the last x5c entry, right before the receipt key: its last byte
+    // is the low byte of the s of its signature, which stays in range.
+    const ca1End = binary.indexOf("\x67receipt");
+    const tampered = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    tampered[ca1End - 1] ^= 0x01;
+
+    const response = await registerAtCaptureTime(
+      "tampered-attestation-install",
+      "tampered-ca1-challenge",
+      bytesToBase64(tampered),
+    );
+    expect(response.status).toBe(401);
+    expect((await response.json()).error).toBe("invalid_certificate");
   });
 });
 

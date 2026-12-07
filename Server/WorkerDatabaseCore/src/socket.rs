@@ -105,7 +105,7 @@ impl TlsConnect<OwnedSocket> for OwnedTls {
             .borrow_mut()
             .take()
             .expect("TLS owns an open socket");
-        // Pinned worker 0.8.7 returns Ready, and performs start_tls synchronously.
+        // Pinned worker 0.9.0 returns Ready, and performs start_tls synchronously.
         let result = PassthroughTls
             .connect(socket)
             .now_or_never()

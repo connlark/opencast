@@ -4,6 +4,7 @@ import {
   readD1Migrations,
 } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { plainWasmImport } from "../vitest-plain-wasm-import.mjs";
 
 export async function workerTestConfig(overrides = {}) {
   const migrations = await readD1Migrations(
@@ -12,6 +13,7 @@ export async function workerTestConfig(overrides = {}) {
 
   return {
     plugins: [
+      plainWasmImport(),
       cloudflareTest({
         // The Wrangler config contains a Workers AI binding, which defaults
         // to a remote proxy. Tests short-circuit AI through FAKE_AI, so keep

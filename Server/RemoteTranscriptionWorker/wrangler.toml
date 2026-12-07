@@ -2,7 +2,7 @@
 # prod-staging and production must use isolated storage and credentials.
 name = "your-remote-transcription-worker"
 main = "build/index.js"
-compatibility_date = "2026-11-16"
+compatibility_date = "2026-11-23"
 workers_dev = true
 
 [observability]
@@ -27,7 +27,7 @@ cpu_ms = 120_000
 crons = []
 
 [build]
-command = "cargo install -q --locked \"worker-build@0.8.7\" && \"$HOME/.cargo/bin/worker-build\" --release"
+command = "cargo install -q --locked \"worker-build@0.9.0\" && \"$HOME/.cargo/bin/worker-build\" --release"
 
 [vars]
 APPLE_TEAM_ID = "REPLACE_WITH_APPLE_TEAM_ID"

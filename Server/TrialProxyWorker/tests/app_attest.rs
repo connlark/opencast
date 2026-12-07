@@ -47,10 +47,7 @@ fn assertion(key: &SigningKey, counter: u32, method: &str, path: &str, payload: 
 }
 
 fn public_key(key: &SigningKey) -> Vec<u8> {
-    key.verifying_key()
-        .to_encoded_point(false)
-        .as_bytes()
-        .to_vec()
+    key.verifying_key().to_sec1_point(false).as_bytes().to_vec()
 }
 
 fn migrated() -> Connection {

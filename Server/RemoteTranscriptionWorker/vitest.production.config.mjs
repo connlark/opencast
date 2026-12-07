@@ -4,6 +4,7 @@ import {
   readD1Migrations,
 } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { plainWasmImport } from "../vitest-plain-wasm-import.mjs";
 
 export default defineConfig(async () => {
   const migrations = await readD1Migrations(
@@ -12,6 +13,7 @@ export default defineConfig(async () => {
 
   return {
     plugins: [
+      plainWasmImport(),
       cloudflareTest({
         // Production-posture tests must remain local and credential-free;
         // none of their assertions require the configured Workers AI binding.

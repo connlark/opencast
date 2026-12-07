@@ -14,7 +14,7 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from "cloudflare:test";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import RemoteTranscriptionWorker from "../build/index.js";
 
 const BASE = "https://remote-transcription.integration.test";
@@ -53,6 +53,10 @@ const FAILING_ORIGIN_URL = `${ORIGIN_HOST}/blocked.mp3`;
 // from the test context would wake a continuation holding the job DO's I/O
 // objects and trip workerd's cross-Durable-Object I/O check.
 const GATED_ORIGIN_URL = `${ORIGIN_HOST}/gated.mp3`;
+// 109 bytes: past four AES blocks, the wasm build's multi-block path, and
+// not a whole number of blocks.
+const GATED_LONG_ORIGIN_URL =
+  `${GATED_ORIGIN_URL}?episode=0042&via=dts.podtrac.com%2Fredirect.mp3%2Fchrt.fm%2Ftrack%2F7E1D`;
 const stagingGate = { released: false };
 // Fake S3 endpoint for presigned UploadPart PUTs (must match R2_S3_HOST /
 // R2_S3_BUCKET in vitest.config.mjs); the fetch mock below maps PUTs onto
@@ -157,7 +161,7 @@ globalThis.fetch = async (input, init) => {
       },
     });
   }
-  if (url === GATED_ORIGIN_URL) {
+  if (url === GATED_ORIGIN_URL || url === GATED_LONG_ORIGIN_URL) {
     let sentFirst = false;
     const stream = new ReadableStream({
       async pull(controller) {
@@ -1009,6 +1013,71 @@ describe("remote transcription dev lane", () => {
     await post(`/v1/remote-transcription/jobs/${job.job_id}/cancel`, {
       schema_version: 1,
     });
+  });
+
+  it("presigns an UploadPart URL that matches a fixed SigV4 vector", async () => {
+    const created = await (
+      await post("/v1/remote-transcription/jobs", {
+        schema_version: 1,
+        client_request_id: "e2e-sigv4-vector-1",
+        episode_id: "ep-sigv4-vector-1",
+        enclosure_url: "http://origin.example.com/audio.mp3",
+        declared_duration_seconds: 300,
+      })
+    ).json();
+    const jobId = created.job.job_id;
+    createdJobIds.push(jobId);
+    await reportSource(jobId, {
+      sha256: "ab".repeat(32),
+      byte_count: 1024,
+      duration_seconds: 300,
+    });
+    const startResponse = await post(
+      `/v1/remote-transcription/jobs/${jobId}/upload/start`,
+      { schema_version: 1 },
+    );
+    expect(startResponse.status).toBe(200);
+
+    // The signature covers the job's object key and the R2 upload id, both
+    // random: pin them for one refresh, then restore them for the cancel.
+    const swapIds = (jobIdValue, uploadIdValue) =>
+      runInDurableObject(jobStub(jobId), async (_, durable) => {
+        const record = JSON.parse(await durable.storage.get("job"));
+        const previous = { job_id: record.job_id, upload_id: record.upload_id };
+        record.job_id = jobIdValue;
+        record.upload_id = uploadIdValue;
+        await durable.storage.put("job", JSON.stringify(record));
+        return previous;
+      });
+    const real = await swapIds("sigv4-vector-job", "sigv4-vector-upload");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 11, 1));
+    let refreshResponse;
+    try {
+      refreshResponse = await post(
+        `/v1/remote-transcription/jobs/${jobId}/upload/parts`,
+        { schema_version: 1, part_numbers: [1] },
+      );
+    } finally {
+      vi.useRealTimers();
+      await swapIds(real.job_id, real.upload_id);
+    }
+    expect(refreshResponse.status).toBe(200);
+    expect((await refreshResponse.json()).parts[0].url).toBe(
+      "https://r2-sim.test/test-bucket/uploads/sigv4-vector-job/source" +
+        "?X-Amz-Algorithm=AWS4-HMAC-SHA256" +
+        "&X-Amz-Credential=test-access-key-id%2F20261201%2Fauto%2Fs3%2Faws4_request" +
+        "&X-Amz-Date=20261201T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host" +
+        "&partNumber=1&uploadId=sigv4-vector-upload" +
+        "&X-Amz-Signature=3144f573902bf3c0cf6eed69ba354b7ebc19ac2e1a390778528f14b42ccfb780",
+    );
+
+    const cancelResponse = await post(
+      `/v1/remote-transcription/jobs/${jobId}/cancel`,
+      { schema_version: 1 },
+    );
+    expect((await cancelResponse.json()).job.state).toBe("cancelled");
+    await expectJobStorageEmpty(jobId);
   });
 
   it("fetches the origin with the current media profile, declared or not", async () => {
@@ -1916,6 +1985,47 @@ describe("remote transcription dev lane", () => {
     expect(after.reserved_seconds).toBe(0);
   });
 
+  it("seals the enclosure URL as AES-256-GCM that WebCrypto opens", async () => {
+    const enclosureUrl = GATED_LONG_ORIGIN_URL;
+    stagingGate.released = false;
+    const job = await createJob({
+      clientRequestId: "e2e-envelope-1",
+      episodeId: "ep-envelope-1",
+      durationSeconds: 300,
+      enclosureUrl,
+    });
+    await waitForState(job.job_id, ["staging_origin"]);
+    const sealed = await runInDurableObject(jobStub(job.job_id), async (_, durable) =>
+      JSON.parse(await durable.storage.get("job")).enclosure_url_ciphertext,
+    );
+    const envelope = Uint8Array.from(atob(sealed), (char) => char.charCodeAt(0));
+    // The development lane's built-in key: the suite binds no URL_ENCRYPTION_KEY.
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode("opencast-dev-url-encryption-key!"),
+      "AES-GCM",
+      false,
+      ["decrypt"],
+    );
+    const opened = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: envelope.subarray(0, 12) },
+      key,
+      envelope.subarray(12),
+    );
+    expect(new TextDecoder().decode(opened)).toBe(enclosureUrl);
+
+    stagingGate.released = true;
+    await waitForState(job.job_id, ["waiting_for_device_source"]);
+    expect(originRequests.at(-1).url).toBe(enclosureUrl);
+
+    const cancelResponse = await post(
+      `/v1/remote-transcription/jobs/${job.job_id}/cancel`,
+      { schema_version: 1 },
+    );
+    expect((await cancelResponse.json()).job.state).toBe("cancelled");
+    await waitForJobStorageEmpty(job.job_id);
+  });
+
   it("cancels cleanly out of a parked ad-analysis submit", async () => {
     const before = (await bootstrapBalance()).balance;
     const job = await runDetectJob({
@@ -2297,14 +2407,16 @@ describe("remote transcription dev lane", () => {
     }
   }
 
-  // The repair re-arms a zero-delay alarm, which fires at once — and
-  // getAlarm() is null while that turn runs — so "armed again" is only
-  // observable once the turn has scheduled its successor.
+  // Only the successor is later than the wait's start:
+  //   repair: arms a zero-delay alarm; getAlarm() reads that time
+  //   its turn runs; getAlarm() is null
+  //   the turn arms the successor; this returns it
   async function waitForAlarm(jobId, timeoutMs = 5_000) {
-    const deadline = Date.now() + timeoutMs;
+    const startedAt = Date.now();
+    const deadline = startedAt + timeoutMs;
     for (;;) {
       const at = await jobAlarm(jobId);
-      if (at !== null) {
+      if (at !== null && at > startedAt) {
         return at;
       }
       if (Date.now() > deadline) {

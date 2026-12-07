@@ -35,6 +35,8 @@ After owner-only role creation, apply in this order:
    `n_legacy_bridge` inserts.
 10. `migrations/0007_drop_legacy_bridge.sql` drops `n_legacy_bridge`, refusing
     while the trigger function still writes it or any row is unexpired.
+11. `migrations/0008_index_snapshot_feed.sql` adds `n_snapshot_feed`, an index
+    on `n_snapshot(feed_id)`.
 
 The local comparison roles are `opencast_slice_a` and `opencast_slice_b`.
 Give them the fixture search path
@@ -59,8 +61,9 @@ singleton and the retention deletes; no schema change). Then
 read-only role schema usage and SELECT on every application table, which the
 cutover tool's `manifest-target` requires. After the grant files come the
 later owner migrations, in order: `migrations/0005_retire_five_minute_polling.sql`,
-`migrations/0006_retire_legacy_bridge_hydration.sql`, then
-`migrations/0007_drop_legacy_bridge.sql`. Objects are created
+`migrations/0006_retire_legacy_bridge_hydration.sql`,
+`migrations/0007_drop_legacy_bridge.sql`, then
+`migrations/0008_index_snapshot_feed.sql`. Objects are created
 as the owner; any default privileges the host grants to the runtime role are
 re-established only after this sequence, so the installed tables carry
 exactly these grants.
@@ -84,8 +87,17 @@ the table; its name and enabled state, and so the identity digest, stay), then
 or any row is unexpired, then drops it). A build listing 32 tables binds only
 while the table exists; rolling back to one after 0007 needs the empty table
 and its grants re-created first (0007's header). Both take the maintenance
-gate below before any application object and are idempotent. A fresh install
-applies all of them in the order above; so does the local topology's template.
+gate below before any application object and are idempotent.
+`migrations/0008_index_snapshot_feed.sql` changes no table, key or trigger, so
+no identity digest moves. On a live database the index is built instead as
+`CREATE INDEX CONCURRENTLY n_snapshot_feed ON opencast.n_snapshot(feed_id)`,
+outside a transaction and so outside the gate: it takes no row lock and blocks
+no writer, while the file's plain build would hold a SHARE lock on
+`n_snapshot` that every writer waits on. A concurrent build that fails leaves
+an invalid index of that name (`pg_index.indisvalid` false), which is dropped
+with `DROP INDEX CONCURRENTLY` before another try; the same statement undoes a
+valid one. A fresh install applies all of them in the order above; so does the
+local topology's template.
 
 Local topology: `local/local-postgres.sh up` runs one PostgreSQL 18.7 container
 on 127.0.0.1:55432 (Podman first; Docker Desktop through
@@ -134,7 +146,8 @@ projection triggers. Integer values are BIGINT, binary values are BYTEA, flags r
 integer CHECKs, JSON stays exact text with `IS JSON` only where the frozen
 schema requires validity, and nullable lease-pair checks remain. Primary keys
 are non-null logical identities in PostgreSQL; callers already supply them. No sequences or new interest/feed FK.
-The 44 explicit indexes preserve access-path intent, including partial uniqueness.
+The 44 explicit indexes preserve access-path intent, including partial uniqueness;
+0008 adds a 45th, `n_snapshot_feed`, which D1 never had.
 
 Every runtime write must lock the singleton `n_poll_dispatch` row first, before
 application rows; dependent statements follow with a fresh statement snapshot.
