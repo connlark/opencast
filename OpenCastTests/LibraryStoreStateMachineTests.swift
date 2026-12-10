@@ -216,6 +216,26 @@ struct LibraryStoreStateMachineTests {
         #expect(store.lastErrorMessage == nil)
     }
 
+    @Test("The launch's repair with nothing to repair keeps a failed library load failed")
+    func launchRepairKeepsFailedLoad() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(SubscriptionRecord(feedURL: "https://example.com/failed-load.xml", title: "Failed Load Show"))
+        try context.save()
+        let appModel = OpenCastAppModel(
+            localLibraryCacheStore: LoadFailingCacheStore(),
+            allowsAutomaticFeedRefresh: false
+        )
+
+        await appModel.ensurePlaybackSurfaceLoaded(modelContext: context)
+        try #require(appModel.library.state == .failed("Simulated library load failure"))
+        let didRepair = await appModel.repairSyncDuplicatesReportingActivity(modelContext: context)
+
+        #expect(didRepair)
+        #expect(appModel.library.state == .failed("Simulated library load failure"))
+        #expect(appModel.library.lastErrorMessage == "Simulated library load failure")
+    }
+
     // MARK: - Busy-marker balance under overlap
 
     @Test("Overlapping single-feed and bulk refresh markers balance on success")

@@ -42,12 +42,15 @@ struct ResumeWidgetSnapshotTests {
     }
 
     @Test(
-        "The time left counts down only while playing, and a stale or run-out tile offers Play",
+        "The time left counts down only while playing, and a stale, run-out or overdue tile offers Play",
         arguments: [
             (ResumeWidgetSnapshot.Playback(isPlaying: false, position: 600, duration: 3_600, advanceRate: 0), 120.0, ResumeWidgetSnapshot.Tile(isPlaying: false, timeLeft: 3_000)),
             (.init(isPlaying: true, position: 600, duration: 3_600, advanceRate: 1.5), 120, .init(isPlaying: true, timeLeft: 2_820)),
-            (.init(isPlaying: true, position: 3_500, duration: 3_600, advanceRate: 1), 120, .init(isPlaying: false, timeLeft: nil)),
-            (.init(isPlaying: false, position: 600, duration: 3_600, advanceRate: 0), 86_401, .init(isPlaying: false, timeLeft: nil)),
+            (.init(isPlaying: true, position: 599.5, duration: 3_600, advanceRate: 1.5), 202.75, .init(isPlaying: true, timeLeft: 2_696.375)),
+            (.init(isPlaying: true, position: 599.5, duration: 3_600, advanceRate: 1.5), 203, .init(isPlaying: false, timeLeft: 3_000.5)),
+            (.init(isPlaying: true, position: 599.5, duration: 3_600, advanceRate: 1.5), 3_000, .init(isPlaying: false, timeLeft: 3_000.5)),
+            (.init(isPlaying: true, position: 3_500, duration: 3_600, advanceRate: 1), 600, .init(isPlaying: false, timeLeft: nil)),
+            (.init(isPlaying: true, position: 600, duration: 3_600, advanceRate: 0), 86_401, .init(isPlaying: false, timeLeft: nil)),
         ]
     )
     func tileAtDate(playback: ResumeWidgetSnapshot.Playback, secondsLater: TimeInterval, expected: ResumeWidgetSnapshot.Tile) {
@@ -56,11 +59,18 @@ struct ResumeWidgetSnapshotTests {
     }
 
     @Test(
-        "A playing tile changes after each minute of time left, after zero, and when it goes stale",
-        arguments: zip([1.0, 2.0], [[31.0, 91, 151, 86_401], [16.0, 46, 76, 86_401]])
+        "A playing tile changes after each minute of time left until it stops playing, after zero or when its rewrite is overdue",
+        arguments: zip(
+            [
+                ResumeWidgetSnapshot.Playback(isPlaying: true, position: 0, duration: 150, advanceRate: 1),
+                .init(isPlaying: true, position: 0, duration: 150, advanceRate: 2),
+                .init(isPlaying: true, position: 240, duration: 3_600, advanceRate: 2),
+            ],
+            [[31.0, 91, 151], [16.0, 46, 76], [31.0, 61, 91, 121, 151, 181, 182.5]]
+        )
     )
-    func tileChangeDates(advanceRate: Double, expected: [TimeInterval]) {
-        let value = snapshot(playback: .init(isPlaying: true, position: 0, duration: 150, advanceRate: advanceRate))
+    func tileChangeDates(playback: ResumeWidgetSnapshot.Playback, expected: [TimeInterval]) {
+        let value = snapshot(playback: playback)
         let dates = value.tileChangeDates(after: value.updatedAt, limit: 60)
         #expect(dates.map { $0.timeIntervalSince(value.updatedAt) } == expected)
     }

@@ -63,15 +63,15 @@ struct EpisodeMoreMenu: View {
         }
     }
 
+    // Disabled, not removed: an open menu takes a new row in place, which moves the rows below it
+    // under a finger.
     @ViewBuilder
     private var progressActions: some View {
-        if !isPlayed {
-            Button("Mark Played", systemImage: "checkmark.circle", action: markPlayed)
-        }
+        Button("Mark Played", systemImage: "checkmark.circle", action: markPlayed)
+            .disabled(isPlayed)
         EpisodeArchiveButton(episode: episode, isArchived: isArchived)
-        if offersClearProgress {
-            Button("Clear Progress", systemImage: "arrow.counterclockwise", role: .destructive, action: onClearProgress)
-        }
+        Button("Clear Progress", systemImage: "arrow.counterclockwise", role: .destructive, action: onClearProgress)
+            .disabled(!offersClearProgress)
     }
 
     @ViewBuilder

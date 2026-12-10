@@ -1,5 +1,6 @@
 import Foundation
 import OpenCastPlayback
+import UIKit
 
 extension OpenCastAppModel {
     /// Outlives any one scene: a launch for an intent or for CarPlay never builds the phone scene.
@@ -8,6 +9,10 @@ extension OpenCastAppModel {
             return
         }
 
+        // Posted on the main thread, and the process may end as soon as the observer returns.
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            publisher.stopPlaying(at: .now)
+        }
         Task { [weak self] in
             for await publication in Observations({ self?.resumeWidgetPublication }) {
                 guard let publication else {
@@ -28,7 +33,7 @@ extension OpenCastAppModel {
             return
         }
 
-        await resumeWidgetPublisher.publish(candidate)
+        await resumeWidgetPublisher.rewrite(candidate)
     }
 
     private var resumeWidgetPublication: ResumeWidgetPublication {
@@ -51,7 +56,7 @@ extension OpenCastAppModel {
             showTitle: String(episode.podcastTitle.prefix(512)),
             artworkURL: current.artworkURL,
             artworkRevision: library.artworkPreview(for: episode)?.sourceHash,
-            progressBucket: Int(exactly: (position / 300).rounded(.down)) ?? .max,
+            progressBucket: Int(exactly: (position / ResumeWidgetSnapshot.progressBucketLength).rounded(.down)) ?? .max,
             progressBoundaryID: playback.progressBoundaryID,
             itemGeneration: playback.currentItemGeneration,
             isPlaying: state.showsPauseButton,

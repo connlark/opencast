@@ -109,6 +109,7 @@ final class LibraryStore {
     )
     @ObservationIgnored private var reloadGeneration = 0
     @ObservationIgnored private let reloadCompletion = LibraryReloadCompletion()
+    @ObservationIgnored private var hasPublishedLibrary = false
     @ObservationIgnored private var refreshLogReloadGeneration = 0
     @ObservationIgnored private var episodeIndexByID: [String: Int] = [:]
     @ObservationIgnored private var episodeIndicesByPodcastID: [String: [Int]] = [:]
@@ -749,8 +750,12 @@ final class LibraryStore {
         if result.hasIssues {
             try await reloadFromStore(modelContext: modelContext)
         }
-        state = .idle
-        lastErrorMessage = nil
+        // Until a complete library snapshot has published, idle would present the empty library as the
+        // stored one, so a failure stays.
+        if hasPublishedLibrary {
+            state = .idle
+            lastErrorMessage = nil
+        }
         return result
     }
 
@@ -793,6 +798,7 @@ final class LibraryStore {
         newEpisodeCutoffByFeedURL.removeAll()
         rebuildEpisodeIndexes()
         rebuildLatestRefreshLogByFeedURL()
+        hasPublishedLibrary = true
         lastErrorMessage = nil
     }
 
@@ -1337,6 +1343,7 @@ final class LibraryStore {
         newEpisodeReferenceDate = now()
         episodeSearchCorpusRevision &+= 1
         rebuildLatestRefreshLogByFeedURL()
+        hasPublishedLibrary = true
         prepareEpisodeSearchIndexIfNeeded()
     }
 

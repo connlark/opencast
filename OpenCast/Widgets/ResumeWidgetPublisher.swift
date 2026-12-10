@@ -30,6 +30,17 @@ actor ResumeWidgetPublisher {
         if generation == 0 || candidate != newestCandidate {
             await submit(candidate)
         }
+        await settlement()
+    }
+
+    /// Writes an equal candidate too: after a late or failed write the tile can show an overdue
+    /// snapshot that only a fresh clock corrects.
+    func rewrite(_ candidate: ResumeWidgetCandidate?) async {
+        await submit(candidate)
+        await settlement()
+    }
+
+    private func settlement() async {
         while settledGeneration != generation {
             await withCheckedContinuation { settlementWaiters.append($0) }
         }
@@ -66,14 +77,7 @@ actor ResumeWidgetPublisher {
                         duration: candidate.duration, advanceRate: candidate.clock.advanceRate
                     )
                 )
-                try value.validate()
-                let data = try JSONEncoder().encode(value)
-                guard data.count <= ResumeWidgetSnapshot.maximumBytes else { throw CocoaError(.fileWriteOutOfSpace) }
-                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                var snapshotURL = url
-                var resourceValues = URLResourceValues()
-                resourceValues.isExcludedFromBackup = true
-                try snapshotURL.setResourceValues(resourceValues)
+                try Self.store(value, at: url)
             } else {
                 do { try FileManager.default.removeItem(at: url) }
                 catch CocoaError.fileNoSuchFile { }
@@ -82,5 +86,42 @@ actor ResumeWidgetPublisher {
         } catch {
             logger.error("Unable to publish the local Resume widget snapshot.")
         }
+    }
+
+    /// For a process that is ending: synchronous, and never waits for the actor.
+    nonisolated func stopPlaying(at date: Date) {
+        guard let directory,
+              let value = try? ResumeWidgetSnapshot.read(from: directory),
+              let playback = value.playback,
+              value.tile(at: date).isPlaying
+        else {
+            return
+        }
+        let stopped = ResumeWidgetSnapshot(
+            episodeID: value.episodeID, title: value.title, showTitle: value.showTitle, updatedAt: date,
+            progressBucket: value.progressBucket, artwork: value.artwork,
+            playback: ResumeWidgetSnapshot.Playback(
+                isPlaying: false,
+                position: playback.position + playback.advanceRate * max(0, date.timeIntervalSince(value.updatedAt)),
+                duration: playback.duration, advanceRate: 0
+            )
+        )
+        do {
+            try Self.store(stopped, at: directory.appending(path: ResumeWidgetSnapshot.filename))
+            reload()
+        } catch {
+            logger.error("Unable to stop the local Resume widget snapshot.")
+        }
+    }
+
+    private static func store(_ value: ResumeWidgetSnapshot, at url: URL) throws {
+        try value.validate()
+        let data = try JSONEncoder().encode(value)
+        guard data.count <= ResumeWidgetSnapshot.maximumBytes else { throw CocoaError(.fileWriteOutOfSpace) }
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var snapshotURL = url
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try snapshotURL.setResourceValues(resourceValues)
     }
 }

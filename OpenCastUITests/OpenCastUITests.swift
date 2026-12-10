@@ -211,6 +211,34 @@ final class OpenCastUITests: XCTestCase {
         assertExists(pausedShareFrom, named: "Share from the paused time")
     }
 
+    @MainActor
+    func testOpenEpisodeMenuRowsHoldStillWhenTheFirstProgressSaves() throws {
+        let app = makeSeededApp(seedsCompletedDownload: true, seedsTranscriptionModel: true)
+        app.launch()
+
+        openSeededEpisodeDetail(in: app)
+        assertExists(app.buttons["Pause Episode"], named: "episode playing in detail")
+        let actionsButton = app.buttons["Episode Actions"].firstMatch
+        assertHittable(actionsButton, named: "Episode Actions menu")
+        actionsButton.tap()
+        let generate = app.buttons["Generate Transcript"].firstMatch
+        let deleteDownload = app.buttons["Delete Download"].firstMatch
+        let clearProgress = app.buttons["Clear Progress"].firstMatch
+        assertHittable(generate, named: "Generate Transcript menu action")
+        assertExists(deleteDownload, named: "Delete Download menu action")
+        assertExists(clearProgress, named: "Clear Progress menu action")
+        XCTAssertFalse(clearProgress.isEnabled, "The episode has no progress record when its menu opens")
+        XCTAssertTrue(waitForStableFrame(of: deleteDownload), "The menu should finish opening")
+        let deleteDownloadFrame = deleteDownload.frame
+        let generateFrame = generate.frame
+        XCTAssertFalse(clearProgress.isEnabled, "The frames should be taken before the first progress save")
+
+        let firstSave = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: clearProgress)
+        XCTAssertEqual(XCTWaiter.wait(for: [firstSave], timeout: 60), .completed, "The first progress save enables Clear Progress")
+        XCTAssertEqual(deleteDownload.frame, deleteDownloadFrame)
+        XCTAssertEqual(generate.frame, generateFrame)
+    }
+
     /// Expands the open menu's Share submenu, then fails if its "Share from"
     /// entry disappears or relabels across several playhead ticks (a menu
     /// rebuild).
@@ -1277,7 +1305,7 @@ final class OpenCastUITests: XCTestCase {
         episodeActions.tap()
         let menuUnarchive = app.buttons["Unarchive"]
         assertHittable(menuUnarchive, named: "Episode Actions Unarchive")
-        assertDoesNotExist(app.buttons["Clear Progress"], named: "Clear Progress for an archive-only row", timeout: 1)
+        XCTAssertFalse(app.buttons["Clear Progress"].firstMatch.isEnabled, "Clear Progress should be disabled for an archive-only row")
         menuUnarchive.tap()
         assertHittable(episodeActions, named: "Episode Actions menu after Unarchive")
         episodeActions.tap()
@@ -3994,16 +4022,16 @@ final class OpenCastUITests: XCTestCase {
         actionsButton.tap()
         attachSmokeScreenshot(named: "auto_skip_bug_episode_actions_menu")
         let clearProgress = app.descendants(matching: .any)["Clear Progress"].firstMatch
-        if clearProgress.waitForExistence(timeout: 3) {
+        if clearProgress.waitForExistence(timeout: 3), clearProgress.isEnabled {
             clearProgress.tap()
             // The menu action opens a confirmation dialog whose destructive
             // "Clear Progress" button performs the actual reset.
-            let confirmClear = app.buttons["Clear Progress"].firstMatch
+            let confirmClear = app.sheets.buttons["Clear Progress"].firstMatch
             assertExists(confirmClear, named: "Clear Progress confirmation", timeout: 5)
             confirmClear.tap()
             RunLoop.current.run(until: Date.now.addingTimeInterval(1.0))
         } else {
-            XCTFail("Clear Progress menu item not found; cannot start ahead of the intro pod.")
+            XCTFail("Clear Progress menu item not found or disabled; cannot start ahead of the intro pod.")
         }
 
         // With the decoy episode holding the live session, the cleared
@@ -5144,7 +5172,9 @@ final class OpenCastUITests: XCTestCase {
         markPlayedApp.buttons["Episode Actions"].tap()
         let markPlayedButton = markPlayedApp.buttons["Mark Played"]
         assertExists(markPlayedButton, named: "Mark Played action")
+        XCTAssertTrue(markPlayedButton.isEnabled, "Mark Played should be enabled for an unplayed episode")
         markPlayedButton.tap()
+        assertDoesNotExist(markPlayedButton, named: "Mark Played once the menu closes", timeout: 5)
         assertExists(
             elementContaining(label: "Played", in: markPlayedApp),
             named: "Played chip after Mark Played",

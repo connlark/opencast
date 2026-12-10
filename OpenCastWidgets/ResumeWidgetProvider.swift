@@ -18,7 +18,9 @@ struct ResumeWidgetProvider: TimelineProvider {
         let entries = [entry] + dates.prefix(Self.maximumEntries - 1).map {
             ResumeWidgetEntry(date: $0, snapshot: entry.snapshot)
         }
-        completion(Timeline(entries: entries, policy: dates.count < Self.maximumEntries ? .never : .atEnd))
+        // A scheduled entry that stops the tile can leave the Toggle on; a new timeline redraws it.
+        let isPlaying = entry.snapshot?.tile(at: entry.date).isPlaying == true
+        completion(Timeline(entries: entries, policy: isPlaying ? .atEnd : .never))
     }
 
     private func readEntry() -> ResumeWidgetEntry {

@@ -25,4 +25,22 @@ struct ResumeWidgetPublisherTests {
         await pending.value
         #expect(try ResumeWidgetSnapshot.read(from: directory) == nil)
     }
+
+    @Test("A rewrite writes the playing candidate whose write failed")
+    func rewriteWritesACandidateWhoseWriteFailed() async throws {
+        let directory = URL.temporaryDirectory.appending(path: "widget-publisher-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let publisher = ResumeWidgetPublisher(directory: directory, loadArtwork: { _ in nil }, reload: {})
+        let candidate = ResumeWidgetCandidate(
+            episodeID: "episode", title: "Episode", showTitle: "Show", artworkURL: nil, artworkRevision: nil,
+            progressBucket: 0, progressBoundaryID: 0, itemGeneration: 0, isPlaying: true, duration: 600,
+            clock: .init(position: 0, readAt: .now, advanceRate: 1)
+        )
+        await publisher.publish(candidate)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        await publisher.rewrite(candidate)
+
+        #expect(try ResumeWidgetSnapshot.read(from: directory)?.playback?.isPlaying == true)
+    }
 }
