@@ -2775,6 +2775,485 @@ struct EpisodeTranscriptionStoreTests {
         try expectEveryCompletedRecordHasItsDocument(harness)
     }
 
+    @Test(
+        "A transcript regenerated on the device over a cloud transcript names the local engine on its record and in its document",
+        arguments: [
+            (EpisodeTranscriptionEngine.whisper, "openai_whisper-tiny.en", EpisodeTranscriptEngineProvenance.localWhisper),
+            (.parakeet, "parakeet-tdt-0.6b-v2", .localParakeet),
+            (.appleSpeech, "apple-speech-transcriber.en_US", .appleSpeech),
+        ]
+    )
+    func regeneratedCloudTranscriptNamesTheLocalEngine(
+        engine: EpisodeTranscriptionEngine,
+        modelIdentifier: String,
+        provenance: EpisodeTranscriptEngineProvenance
+    ) async throws {
+        let harness = try makeReplacementHarness(episodeID: "regenerated-cloud-\(engine)")
+        try await harness.store.importRemoteTranscript(try remoteTranscript(harness), modelContext: harness.context)
+        try #require(harness.store.record(for: harness.episodeID)?.engineProvenance == .remoteWhisper)
+
+        #expect(startReplacement(
+            harness,
+            engine: engine,
+            modelIdentity: EpisodeTranscriptionModelIdentity(
+                modelIdentifier: modelIdentifier,
+                version: "1",
+                treeSHA256: String(repeating: "c", count: 64)
+            ),
+            policy: .discard
+        ))
+        #expect(await waitUntil { harness.transcriber.requestCount == 1 })
+        harness.transcriber.emit(.finished(manualResult(segmentCount: 6)))
+        harness.transcriber.finish()
+        #expect(await waitUntil {
+            harness.store.record(for: harness.episodeID)?.modelIdentifier == modelIdentifier
+                && harness.store.record(for: harness.episodeID)?.state == .completed
+                && !harness.store.hasActiveJob
+        })
+
+        let record = try #require(harness.store.record(for: harness.episodeID))
+        #expect(record.engineProvenance == provenance)
+        let document = try #require(harness.store.document(for: harness.episodeID))
+        #expect(document.transcriptionEngine == provenance.rawValue)
+    }
+
+    @Test("A Regenerate over a cloud transcript interrupted after its first record write leaves the cloud transcript readable")
+    func interruptedRegenerateOverCloudTranscriptLeavesItReadable() async throws {
+        let harness = try makeReplacementHarness(episodeID: "regenerate-over-cloud-interrupted")
+        var remote = try remoteTranscript(harness)
+        remote.remoteJobProvenanceToken = "cloud-job"
+        try await harness.store.importRemoteTranscript(remote, modelContext: harness.context)
+        let cloudPath = try #require(harness.store.record(for: harness.episodeID)?.transcriptRelativePath)
+
+        #expect(startReplacement(harness, modelIdentity: tinyModelIdentity(), policy: .discard))
+        #expect(await waitUntil { harness.transcriber.requestCount == 1 })
+        harness.transcriber.emit(.checkpoint(cumulativeCheckpoint(index: 1, audioDuration: 60)))
+        #expect(await waitUntil { harness.store.record(for: harness.episodeID)?.completedDuration == 10 })
+        harness.store.interruptActiveJob(modelContext: harness.context)
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+
+        let record = try #require(harness.store.record(for: harness.episodeID))
+        #expect(harness.fileStore.documentExists(relativePath: cloudPath))
+        let readable = try? await harness.store.loadDocument(for: harness.episodeID)
+        #expect(
+            readable?.text == "remote transcript",
+            "The row is \(record.state) at \(record.transcriptRelativePath == cloudPath ? "the cloud path" : "another path") and reads \(readable?.text ?? "nothing")"
+        )
+    }
+
+    @Test(
+        "A Regenerate over a cloud transcript that stops early leaves it the episode's transcript and the ad-free pass no note",
+        arguments: zip(
+            [RegenerateStop.userCancel, .hardFailure, .fullDisk, .downloadDeletion],
+            [false, false, true, false]
+        )
+    )
+    func stoppedRegenerateKeepsCloudTranscript(stop: RegenerateStop, keepsPartial: Bool) async throws {
+        let harness = try makeReplacementHarness(episodeID: "regenerate-stopped-\(stop)")
+        try await importCloudTranscript(harness)
+        #expect(await startReplacementAndCheckpoint(harness, policy: .discard))
+        let partialPath = try replacementPartialRelativePath(harness)
+
+        await stopRegenerate(harness, stop: stop)
+
+        #expect(harness.store.record(for: harness.episodeID)?.state == .completed)
+        #expect(
+            harness.store.importedRemoteDocument(jobID: "cloud-job", for: harness.episodeID)?.text == "remote transcript"
+        )
+        #expect(harness.fileStore.documentExists(relativePath: partialPath) == keepsPartial)
+        #expect(harness.store.interruptedReplacement(for: harness.episodeID) == nil)
+        #expect(!harness.store.consumeCancelledReplacement(for: harness.episodeID))
+    }
+
+    @Test(
+        "A Regenerate over a cloud transcript resumes at the checkpoint its interrupted run kept",
+        arguments: [false, true]
+    )
+    func interruptedRegenerateOverCloudTranscriptResumes(restartsBeforeUnwinding: Bool) async throws {
+        let harness = try makeReplacementHarness(episodeID: "regenerate-resumes-\(restartsBeforeUnwinding)")
+        try await importCloudTranscript(harness)
+        #expect(await startReplacementAndCheckpoint(harness, policy: .discard))
+        harness.store.interruptActiveJob(modelContext: harness.context)
+        if !restartsBeforeUnwinding {
+            #expect(await waitUntil { !harness.store.hasActiveJob })
+            #expect(harness.store.resumableCheckpointEngine(for: harness.episodeID) == .whisper)
+        }
+
+        #expect(startReplacement(harness, policy: .discard))
+        #expect(await waitUntil { harness.transcriber.requestCount == 2 })
+        #expect(harness.transcriber.lastRequest?.resumeStart == 10)
+        harness.store.cancelTranscription(episodeID: harness.episodeID, modelContext: harness.context)
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+    }
+
+    @Test(
+        "A run that writes over the prior transcript's own file and stops early does not read as completed",
+        arguments: [PriorCompletedTranscriptPolicy.discard, .preserve, .preserveKeepingInterruptedPartial]
+    )
+    func stoppedRunOverThePriorFileIsNotCompleted(policy: PriorCompletedTranscriptPolicy) async throws {
+        let harness = try makeReplacementHarness(episodeID: "same-path-\(policy)")
+        try await completeTranscriptAtTheRunsPath(harness)
+
+        #expect(await startReplacementAndCheckpoint(harness, policy: policy))
+        harness.store.interruptActiveJob(modelContext: harness.context)
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+
+        #expect(harness.store.record(for: harness.episodeID)?.state == .interrupted)
+    }
+
+    @Test(
+        "A run cancelled before its first checkpoint leaves the prior transcript in its own file as it was",
+        arguments: [PriorCompletedTranscriptPolicy.discard, .preserve, .preserveKeepingInterruptedPartial]
+    )
+    func runCancelledBeforeACheckpointKeepsThePriorFile(policy: PriorCompletedTranscriptPolicy) async throws {
+        let harness = try makeReplacementHarness(episodeID: "same-path-early-\(policy)")
+        try await completeTranscriptAtTheRunsPath(harness)
+
+        #expect(startReplacement(harness, policy: policy))
+        #expect(await waitUntil { harness.transcriber.requestCount == 2 })
+        harness.store.cancelTranscription(episodeID: harness.episodeID, modelContext: harness.context)
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+
+        #expect(harness.store.record(for: harness.episodeID)?.state == .completed)
+        #expect(
+            harness.store.document(for: harness.episodeID)?.text
+                == "segment 0 segment 1 segment 2 segment 3 segment 4 segment 5"
+        )
+    }
+
+    @Test(
+        "A migration under a running Regenerate ends the run and leaves the surviving cloud transcript readable at once",
+        arguments: [
+            (.episodeMoves, false, "cloud-job"),
+            (.episodeMoves, true, "cloud-job"),
+            (.failedTwinMovesIn, true, "cloud-job"),
+            (.newerTranscriptMovesIn, false, "newer-job")
+        ] as [(RegenerateMigration, Bool, String)]
+    )
+    func migrationUnderRegenerateKeepsCloudTranscript(
+        migration: RegenerateMigration,
+        hasCheckpoint: Bool,
+        survivingJobID: String
+    ) async throws {
+        let readGate = DocumentGate()
+        let harness = try makeReplacementHarness(
+            episodeID: "regenerate-\(migration)-\(hasCheckpoint)",
+            documentReadGate: readGate
+        )
+        try await importCloudTranscript(harness)
+        var other = try remoteTranscript(harness)
+        other.episodeID = "other-\(harness.episodeID)"
+        let departedID: String
+        let survivingID: String
+        switch migration {
+        case .episodeMoves:
+            departedID = harness.episodeID
+            survivingID = other.episodeID
+        case .failedTwinMovesIn:
+            departedID = other.episodeID
+            survivingID = harness.episodeID
+            try await harness.store.importRemoteTranscript(other, modelContext: harness.context)
+            try #require(harness.store.record(for: other.episodeID)).state = .failed
+        case .newerTranscriptMovesIn:
+            departedID = other.episodeID
+            survivingID = harness.episodeID
+            other.remotePipelineVersion = "pass1"
+            other.remoteJobProvenanceToken = "newer-job"
+            try await harness.store.importRemoteTranscript(other, modelContext: harness.context)
+        }
+        if hasCheckpoint {
+            #expect(await startReplacementAndCheckpoint(harness, policy: .discard))
+        } else {
+            // Held after the hash and before the first record write.
+            readGate.arm()
+            #expect(startReplacement(harness, policy: .discard))
+            #expect(await waitUntil { readGate.heldRelativePath != nil })
+        }
+        let requestCount = harness.transcriber.requestCount
+
+        try harness.store.migrateEpisodeSidecars(
+            from: departedID,
+            to: survivingID,
+            canonicalPodcastID: harness.episode.podcastID,
+            modelContext: harness.context
+        )
+
+        #expect(harness.store.record(for: survivingID)?.state == .completed)
+        #expect(harness.store.importedRemoteDocument(jobID: survivingJobID, for: survivingID) != nil)
+        readGate.release()
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+        #expect(harness.transcriber.requestCount == requestCount)
+        #expect(harness.store.record(for: survivingID)?.state == .completed)
+        #expect(harness.store.importedRemoteDocument(jobID: survivingJobID, for: survivingID) != nil)
+    }
+
+    @Test("A cancelled Regenerate puts the cloud transcript back even when its partial cannot be deleted")
+    func cancelledRegenerateRestoresWhenThePartialStays() async throws {
+        let harness = try makeReplacementHarness(episodeID: "partial-undeletable")
+        try await importCloudTranscript(harness)
+        #expect(await startReplacementAndCheckpoint(harness, policy: .discard))
+        let directory = harness.fileStore
+            .fileURL(relativePath: try replacementPartialRelativePath(harness))
+            .deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        }
+
+        harness.store.cancelTranscription(episodeID: harness.episodeID, modelContext: harness.context)
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+
+        #expect(harness.store.record(for: harness.episodeID)?.state == .completed)
+        #expect(harness.store.importedRemoteDocument(jobID: "cloud-job", for: harness.episodeID) != nil)
+    }
+
+    @Test(
+        "A launch puts back the cloud transcript an unfinished local run left without a record",
+        arguments: [
+            (.running, true, false),
+            (.interrupted, true, false),
+            (.cancelled, false, false),
+            (.interrupted, true, true)
+        ] as [(EpisodeTranscriptState, Bool, Bool)]
+    )
+    func launchRestoresStrandedCloudTranscript(
+        state: EpisodeTranscriptState,
+        recordNamesPartial: Bool,
+        embedsDepartedID: Bool
+    ) async throws {
+        let harness = try makeReplacementHarness(episodeID: "stranded-cloud-\(state)-\(embedsDepartedID)")
+        try await importCloudTranscript(harness)
+        if embedsDepartedID {
+            let cloudPath = try #require(harness.store.record(for: harness.episodeID)?.transcriptRelativePath)
+            var cloud = try harness.fileStore.read(relativePath: cloudPath)
+            cloud.episodeID = "departed"
+            cloud.podcastID = "https://example.com/departed.xml"
+            try harness.fileStore.write(cloud, relativePath: cloudPath)
+        }
+        let partialPath = try replacementPartialRelativePath(harness)
+        var partial = try remoteTranscript(harness)
+        partial.providerModelIdentifier = nil
+        partial.text = "local partial"
+        partial.updatedAt = .now.addingTimeInterval(60)
+        try harness.fileStore.write(partial, relativePath: partialPath)
+        try Data("{".utf8).write(
+            to: harness.fileStore.fileURL(relativePath: partialPath).deletingLastPathComponent().appending(path: "damaged.json")
+        )
+        let record = try #require(harness.store.record(for: harness.episodeID))
+        record.state = state
+        record.modelIdentifier = tinyModelIdentity().modelIdentifier
+        record.transcriptionEngineRawValue = ""
+        record.transcriptRelativePath = recordNamesPartial ? partialPath : nil
+        try harness.context.save()
+
+        harness.store.load(modelContext: harness.context)
+
+        #expect(harness.store.record(for: harness.episodeID)?.state == .completed)
+        let restored = harness.store.importedRemoteDocument(jobID: "cloud-job", for: harness.episodeID)
+        #expect(restored?.text == "remote transcript")
+        #expect(restored?.episodeID == harness.episodeID)
+        #expect(restored?.podcastID == harness.episode.podcastID)
+        #expect(harness.fileStore.documentExists(relativePath: partialPath))
+    }
+
+    @Test("A launch leaves a cancelled record alone when the episode's only document is a local one labelled remote_whisper")
+    func launchLeavesMislabelledLocalDocumentAlone() throws {
+        let harness = try makeReplacementHarness(episodeID: "mislabelled-local")
+        var document = try harness.fileStore.read(relativePath: harness.priorRelativePath)
+        document.transcriptionEngine = "remote_whisper"
+        try harness.fileStore.write(document, relativePath: harness.priorRelativePath)
+        let record = try #require(harness.store.record(for: harness.episodeID))
+        record.state = .cancelled
+        record.transcriptRelativePath = nil
+        try harness.context.save()
+
+        harness.store.load(modelContext: harness.context)
+
+        #expect(harness.store.record(for: harness.episodeID)?.state == .cancelled)
+    }
+
+    @Test("A launch leaves a failed record that names a cloud transcript failed, also beside another cloud transcript")
+    func launchLeavesFailedCloudRecordAlone() async throws {
+        let harness = try makeReplacementHarness(episodeID: "failed-cloud")
+        try await importCloudTranscript(harness)
+        var other = try remoteTranscript(harness)
+        other.remotePipelineVersion = "pass1"
+        try harness.fileStore.write(other, relativePath: harness.fileStore.remoteRelativePath(for: other))
+        let record = try #require(harness.store.record(for: harness.episodeID))
+        record.state = .failed
+        try harness.context.save()
+
+        harness.store.load(modelContext: harness.context)
+
+        #expect(harness.store.record(for: harness.episodeID)?.state == .failed)
+    }
+
+    @Test("A launch that cannot save a restored cloud transcript still loads it and every other transcript")
+    func launchLoadsTranscriptsWhenTheRepairCannotSave() async throws {
+        let harness = try makeReplacementHarness(episodeID: "repair-unsaved")
+        try await importCloudTranscript(harness)
+        let storeURL = harness.directory.appending(path: "read-only.store")
+        func makeContext(allowsSave: Bool) throws -> ModelContext {
+            ModelContext(try ModelContainer(
+                for: OpenCastModelContainerFactory.localSchema,
+                configurations: [ModelConfiguration(
+                    schema: OpenCastModelContainerFactory.localSchema,
+                    url: storeURL,
+                    allowsSave: allowsSave,
+                    cloudKitDatabase: .none
+                )]
+            ))
+        }
+        do {
+            let context = try makeContext(allowsSave: true)
+            context.insert(EpisodeTranscriptRecord(
+                episodeID: harness.episodeID,
+                podcastID: harness.episode.podcastID,
+                sourceAudioURL: harness.downloadRecord.sourceAudioURL,
+                state: .cancelled
+            ))
+            try insertCompletedTranscript(
+                episodeID: "repair-unsaved-other",
+                podcastID: harness.episode.podcastID,
+                text: "other transcript",
+                fileStore: harness.fileStore,
+                modelContext: context
+            )
+            try context.save()
+        }
+        let store = EpisodeTranscriptionStore(transcriber: harness.transcriber, fileStore: harness.fileStore)
+
+        store.load(modelContext: try makeContext(allowsSave: false))
+
+        #expect(store.document(for: "repair-unsaved-other")?.text == "other transcript")
+        #expect(store.importedRemoteDocument(jobID: "cloud-job", for: harness.episodeID)?.text == "remote transcript")
+    }
+
+    @Test("A run cancelled during setup leaves a failed record that names a cloud document as it was, also after a launch")
+    func setupCancelKeepsTheFailedRecordsCloudDocument() async throws {
+        let harness = try makeReplacementHarness(episodeID: "setup-cancel-failed-cloud")
+        try await importCloudTranscript(harness)
+        let record = try #require(harness.store.record(for: harness.episodeID))
+        let cloudPath = try #require(record.transcriptRelativePath)
+        record.state = .failed
+        record.errorMessage = "Transcript no longer matches the downloaded audio."
+
+        #expect(startReplacement(harness, policy: .discard))
+        harness.store.cancelTranscription(episodeID: harness.episodeID, modelContext: harness.context)
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+        harness.store.load(modelContext: harness.context)
+
+        #expect(harness.transcriber.requestCount == 0)
+        #expect(harness.fileStore.documentExists(relativePath: cloudPath))
+        let failed = try #require(harness.store.record(for: harness.episodeID))
+        #expect(failed.state == .failed)
+        #expect(failed.errorMessage == "Transcript no longer matches the downloaded audio.")
+    }
+
+    @Test(
+        "A Regenerate that pauses or fails over a cloud transcript keeps its card, also over a current ad analysis",
+        arguments: [
+            (.whisper, .interruption, "Transcript paused", "Paused — resume anytime.", .resumeTranscription),
+            (
+                .appleSpeech,
+                .interruption,
+                "Transcript paused",
+                "Paused — Apple transcription starts over from the beginning.",
+                .retryTranscription
+            ),
+            (.whisper, .hardFailure, "Transcript didn't finish", nil, .retryTranscription),
+            (.whisper, .userCancel, nil, nil, nil)
+        ] as [(EpisodeTranscriptionEngine, RegenerateStop, String?, String?, EpisodePipelineAction?)]
+    )
+    func stoppedRegenerateOverCloudTranscriptKeepsItsCard(
+        engine: EpisodeTranscriptionEngine,
+        stop: RegenerateStop,
+        title: String?,
+        footnote: String?,
+        action: EpisodePipelineAction?
+    ) async throws {
+        let harness = try makeReplacementHarness(episodeID: "regenerate-card-\(engine)-\(stop)")
+        try await importCloudTranscript(harness)
+        #expect(await startReplacementAndCheckpoint(harness, engine: engine, policy: .discard))
+
+        await stopRegenerate(harness, stop: stop)
+
+        let card = EpisodePipelineState.make(
+            episodeID: harness.episodeID,
+            queueStatus: .notQueued,
+            queueSnapshot: AdFreePassQueueSnapshot(),
+            downloadRecord: harness.downloadRecord,
+            transcription: harness.store.jobState(
+                for: harness.episodeID,
+                downloadRecord: harness.downloadRecord,
+                modelState: .unknown
+            ),
+            unfinishedRegenerate: harness.store.unfinishedRegenerate(for: harness.episodeID),
+            analysis: .completed(
+                EpisodeAdAnalysisRecord(
+                    episodeID: harness.episodeID,
+                    podcastID: harness.episode.podcastID,
+                    state: .completed
+                ),
+                isStale: false
+            )
+        )
+        #expect(card?.title == title)
+        #expect(card?.footnote == footnote)
+        #expect(card?.action == action)
+    }
+
+    @Test("A Regenerate interrupted before its first record write leaves no unfinished card")
+    func regenerateInterruptedDuringSetupLeavesNoCard() async throws {
+        let harness = try makeReplacementHarness(episodeID: "regenerate-setup-interrupted")
+        try await importCloudTranscript(harness)
+
+        #expect(startReplacement(harness, policy: .discard))
+        harness.store.interruptActiveJob(modelContext: harness.context)
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+
+        #expect(harness.transcriber.requestCount == 0)
+        #expect(harness.store.unfinishedRegenerate(for: harness.episodeID) == nil)
+    }
+
+    private func completeTranscriptAtTheRunsPath(_ harness: ReplacementHarness) async throws {
+        #expect(startReplacement(harness))
+        #expect(await waitUntil { harness.transcriber.requestCount == 1 })
+        harness.transcriber.emit(.finished(manualResult(segmentCount: 6)))
+        harness.transcriber.finish()
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+        let record = try #require(harness.store.record(for: harness.episodeID))
+        let runPath = try replacementPartialRelativePath(harness)
+        try #require(record.transcriptRelativePath == runPath)
+        record.transcriptionEngineRawValue = "remote_whisper"
+    }
+
+    private func importCloudTranscript(_ harness: ReplacementHarness) async throws {
+        var remote = try remoteTranscript(harness)
+        remote.remoteJobProvenanceToken = "cloud-job"
+        try await harness.store.importRemoteTranscript(remote, modelContext: harness.context)
+    }
+
+    private func stopRegenerate(_ harness: ReplacementHarness, stop: RegenerateStop) async {
+        switch stop {
+        case .interruption:
+            harness.store.interruptActiveJob(modelContext: harness.context)
+        case .userCancel:
+            harness.store.cancelTranscription(episodeID: harness.episodeID, modelContext: harness.context)
+        case .hardFailure:
+            harness.transcriber.fail(with: replacementFailure("Deterministic regenerate failure"))
+        case .fullDisk:
+            harness.transcriber.fail(with: POSIXError(.ENOSPC))
+        case .downloadDeletion:
+            harness.store.handleDownloadDeletion(
+                harness.downloadRecord,
+                localFileURL: harness.audioURL,
+                modelContext: harness.context
+            )
+        }
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+    }
+
     private func remoteTranscript(_ harness: ReplacementHarness) throws -> EpisodeTranscriptDocument {
         var remote = EpisodeTranscriptDocument(
             schemaVersion: EpisodeTranscriptDocument.currentSchemaVersion,
@@ -3182,6 +3661,20 @@ private struct ReplacementHarness {
 enum ReplacementStop: CaseIterable, Sendable {
     case userCancel
     case hardFailure
+}
+
+enum RegenerateMigration: Sendable {
+    case episodeMoves
+    case failedTwinMovesIn
+    case newerTranscriptMovesIn
+}
+
+enum RegenerateStop: Sendable {
+    case interruption
+    case userCancel
+    case hardFailure
+    case fullDisk
+    case downloadDeletion
 }
 
 enum ReplacementSetupFailure: CaseIterable, Sendable {

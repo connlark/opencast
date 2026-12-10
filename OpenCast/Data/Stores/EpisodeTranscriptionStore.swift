@@ -25,6 +25,7 @@ final class EpisodeTranscriptionStore {
     // Bumped on every reserve and release: the reservations live in the unobserved work coordinator.
     private var workRevision = 0
     private(set) var progressByEpisodeID: [String: EpisodeTranscriptionProgress] = [:]
+    private var unfinishedRegeneratesByEpisodeID: [String: EpisodeUnfinishedRegenerate] = [:]
     private(set) var lastErrorMessage: String?
     private(set) var activeEpisodeID: String?
     var diagnosticComputeClass: String {
@@ -69,6 +70,8 @@ final class EpisodeTranscriptionStore {
     @ObservationIgnored private var episodeSearchIndexSyncTask: Task<Void, Never>?
     @ObservationIgnored private var lastProgressPublicationByEpisodeID: [String: Date] = [:]
     @ObservationIgnored var onEpisodeStateChanged: ((String) -> Void)?
+    /// `restoredPriorTranscript` picks Improve's wording, so a `.discard` run passes false even when
+    /// it put a cloud transcript back.
     @ObservationIgnored var onAppleSpeechRunInterrupted: ((_ episodeID: String, _ restoredPriorTranscript: Bool) -> Void)?
     @ObservationIgnored var setIdleTimerDisabled: (Bool) -> Void = {
         UIApplication.shared.isIdleTimerDisabled = $0
@@ -163,6 +166,10 @@ final class EpisodeTranscriptionStore {
     }
 
     func resumableCheckpointEngine(for episodeID: String) -> EpisodeTranscriptionEngine? {
+        if case .paused(engine: let engine, hasCheckpoint: true) = unfinishedRegeneratesByEpisodeID[episodeID],
+           engine.resumesAtCheckpoint {
+            return engine
+        }
         guard let record = record(for: episodeID),
               record.state == .interrupted,
               hasResumeMetadata(record)
@@ -197,6 +204,7 @@ final class EpisodeTranscriptionStore {
         priorCompletedTranscriptSnapshot = nil
         do {
             try reconcile(modelContext: modelContext)
+            restoreStrandedCloudTranscripts(modelContext: modelContext)
             try reload(modelContext: modelContext)
             lastErrorMessage = nil
             lastErrorEpisodeID = nil
@@ -250,6 +258,10 @@ final class EpisodeTranscriptionStore {
         }
         replacementStopsByEpisodeID[episodeID] = nil
         return true
+    }
+
+    func unfinishedRegenerate(for episodeID: String) -> EpisodeUnfinishedRegenerate? {
+        unfinishedRegeneratesByEpisodeID[episodeID]
     }
 
     func document(for episodeID: String) -> EpisodeTranscriptDocument? {
@@ -458,7 +470,7 @@ final class EpisodeTranscriptionStore {
 
         clearFailure(episodeID: episode.episodeID)
         clearTransientProgress(episodeID: episode.episodeID)
-        replacementStopsByEpisodeID[episode.episodeID] = nil
+        clearStopNotes(episodeID: episode.episodeID)
         let runID = UUID()
         activeEpisodeID = episode.episodeID
         activeRunID = runID
@@ -550,7 +562,7 @@ final class EpisodeTranscriptionStore {
             activeCancellationPreservesPartial = false
             activeTask?.cancel()
         }
-        replacementStopsByEpisodeID[episodeID] = nil
+        clearStopNotes(episodeID: episodeID)
 
         do {
             if let snapshot = takePriorCompletedTranscriptSnapshot(for: episodeID) {
@@ -583,6 +595,7 @@ final class EpisodeTranscriptionStore {
             activeCancellationPreservesPartial = false
             activeTask?.cancel()
         }
+        unfinishedRegeneratesByEpisodeID[record.episodeID] = nil
 
         do {
             try restorePriorCompletedTranscriptEndingActiveRun(
@@ -606,6 +619,7 @@ final class EpisodeTranscriptionStore {
             activeCancellationPreservesPartial = false
             activeTask?.cancel()
         }
+        unfinishedRegeneratesByEpisodeID.removeAll()
 
         do {
             try restorePriorCompletedTranscriptEndingActiveRun(
@@ -627,12 +641,20 @@ final class EpisodeTranscriptionStore {
         }
     }
 
+    /// Under `.discard` only a cloud transcript has a snapshot.
+    private var interruptionKeepsReplacementPartial: Bool {
+        priorCompletedTranscriptSnapshot != nil
+            && activePriorCompletedTranscriptPolicy != .preserve
+            && activeEngine?.resumesAtCheckpoint == true
+    }
+
     /// Restores without awaiting the run, which then writes nothing more, so neither its stop
     /// handlers nor a failure in flight can touch the restored record. The partial is kept only
     /// with `keepsInterruptedPartial`, for an interrupted replacement that resumes at a checkpoint.
     private func restorePriorCompletedTranscriptEndingActiveRun(
         episodeID: String?,
         keepsInterruptedPartial: Bool,
+        callerSaves: Bool = false,
         modelContext: ModelContext
     ) throws {
         guard let snapshot = priorCompletedTranscriptSnapshot,
@@ -642,8 +664,7 @@ final class EpisodeTranscriptionStore {
         }
         let keepsPartial = keepsInterruptedPartial
             && activeCancellationPreservesPartial
-            && activePriorCompletedTranscriptPolicy == .preserveKeepingInterruptedPartial
-            && activeEngine?.resumesAtCheckpoint == true
+            && interruptionKeepsReplacementPartial
         priorCompletedTranscriptSnapshot = nil
         activeRunEndedByRestore = true
         activeCancellationPreservesPartial = false
@@ -652,6 +673,11 @@ final class EpisodeTranscriptionStore {
         guard let record = try fetchStoredRecord(episodeID: snapshot.episodeID, modelContext: modelContext),
               record.state != .completed
         else {
+            return
+        }
+        if callerSaves {
+            // The partial stays too: that save can still fail.
+            snapshot.restore(onto: record)
             return
         }
         try restore(
@@ -669,7 +695,7 @@ final class EpisodeTranscriptionStore {
                 activeCancellationPreservesPartial = false
                 activeTask?.cancel()
             }
-            replacementStopsByEpisodeID[record.episodeID] = nil
+            clearStopNotes(episodeID: record.episodeID)
             try fileStore.delete(relativePath: record.transcriptRelativePath)
             try fileStore.deleteTranscripts(forEpisodeID: record.episodeID)
             modelContext.delete(record)
@@ -693,6 +719,19 @@ final class EpisodeTranscriptionStore {
         let migratingRecords = try fetchRecords(episodeID: oldEpisodeID, modelContext: modelContext)
         guard !migratingRecords.isEmpty else {
             return
+        }
+
+        // A Regenerate over either episode's cloud transcript holds paths this migration moves or
+        // deletes, so it ends here, and its record gets that transcript back first.
+        if activePriorCompletedTranscriptPolicy == .discard {
+            for episodeID in [oldEpisodeID, newEpisodeID] {
+                try restorePriorCompletedTranscriptEndingActiveRun(
+                    episodeID: episodeID,
+                    keepsInterruptedPartial: true,
+                    callerSaves: true,
+                    modelContext: modelContext
+                )
+            }
         }
 
         let targetRecords = try fetchRecords(episodeID: newEpisodeID, modelContext: modelContext)
@@ -736,6 +775,7 @@ final class EpisodeTranscriptionStore {
         await unloadRuntime()
         priorCompletedTranscriptSnapshot = nil
         replacementStopsByEpisodeID.removeAll()
+        unfinishedRegeneratesByEpisodeID.removeAll()
         progressByEpisodeID.removeAll()
         lastProgressPublicationByEpisodeID.removeAll()
 
@@ -896,10 +936,10 @@ final class EpisodeTranscriptionStore {
     ) async throws {
         // Taken before the fallible setup, so a hashing or duration failure
         // restores the prior transcript rather than failing its record.
-        if activePriorCompletedTranscriptPolicy != .discard,
-           priorCompletedTranscriptSnapshot == nil,
+        if priorCompletedTranscriptSnapshot == nil,
            let priorRecord = try fetchStoredRecord(episodeID: episode.episodeID, modelContext: modelContext),
            priorRecord.state == .completed,
+           activePriorCompletedTranscriptPolicy != .discard || priorRecord.engineProvenance == .remoteWhisper,
            fileStore.documentExists(relativePath: priorRecord.transcriptRelativePath) {
             priorCompletedTranscriptSnapshot = PriorCompletedTranscriptSnapshot(record: priorRecord)
         }
@@ -928,8 +968,7 @@ final class EpisodeTranscriptionStore {
             engine: engine
         )
         if resumeState == nil,
-           activePriorCompletedTranscriptPolicy == .preserveKeepingInterruptedPartial,
-           priorCompletedTranscriptSnapshot?.episodeID == episode.episodeID,
+           interruptionKeepsReplacementPartial,
            relativePath != existingRecord?.transcriptRelativePath {
             resumeState = await resumableInterruptedReplacementState(
                 at: relativePath,
@@ -970,6 +1009,8 @@ final class EpisodeTranscriptionStore {
             errorMessage: nil,
             modelContext: modelContext
         )
+        // Empty, the model identifier names the engine.
+        record.transcriptionEngineRawValue = ""
         try commit(episodeID: episode.episodeID, modelContext: modelContext, resort: true)
 
         let request = EpisodeTranscriptionRunRequest(
@@ -1277,6 +1318,11 @@ final class EpisodeTranscriptionStore {
             runID: runID,
             modelContext: modelContext
         )
+        // Before anything throws: this partial is now in the prior transcript's own file, and a
+        // restore would read it as completed.
+        if priorCompletedTranscriptSnapshot?.transcriptRelativePath == relativePath {
+            priorCompletedTranscriptSnapshot = nil
+        }
         if !ignoresCancellation {
             try Task.checkCancellation()
         }
@@ -1331,7 +1377,7 @@ final class EpisodeTranscriptionStore {
         record.errorMessage = nil
         record.updatedAt = .now
         try commit(episodeID: record.episodeID, modelContext: modelContext, resort: true)
-        replacementStopsByEpisodeID[record.episodeID] = nil
+        clearStopNotes(episodeID: record.episodeID)
         deleteSupersededTranscriptDocuments(
             episodeID: record.episodeID,
             keeping: relativePath,
@@ -1352,17 +1398,7 @@ final class EpisodeTranscriptionStore {
             throw RemoteTranscriptImportError.localTranscriptionActive
         }
 
-        let fingerprint = fileStore.remoteFingerprint(
-            sourceFileSHA256: document.sourceFileSHA256,
-            provider: EpisodeRemoteTranscriptMapper.provider,
-            providerModelIdentifier: document.providerModelIdentifier ?? document.modelIdentifier,
-            servingContractVersion: document.remoteServingContractVersion ?? document.modelVersion,
-            pipelineVersion: document.remotePipelineVersion ?? ""
-        )
-        let relativePath = fileStore.relativePath(
-            episodeID: document.episodeID,
-            fingerprint: fingerprint
-        )
+        let relativePath = fileStore.remoteRelativePath(for: document)
         let stagedURL = try await fileStore.stageOffCaller(document, relativePath: relativePath)
         let priorRelativePath: String?
         do {
@@ -1408,7 +1444,7 @@ final class EpisodeTranscriptionStore {
         )
         record.transcriptionEngineRawValue = EpisodeTranscriptEngineProvenance.remoteWhisper.rawValue
         try commit(episodeID: document.episodeID, modelContext: modelContext, resort: true)
-        replacementStopsByEpisodeID[document.episodeID] = nil
+        clearStopNotes(episodeID: document.episodeID)
         deleteSupersededTranscriptDocuments(
             episodeID: document.episodeID,
             keeping: relativePath,
@@ -1476,7 +1512,7 @@ final class EpisodeTranscriptionStore {
             }
             let stopsReplacement = activePriorCompletedTranscriptPolicy == .preserveKeepingInterruptedPartial
                 && priorCompletedTranscriptSnapshot?.episodeID == episodeID
-            let interruptsReplacement = activeCancellationPreservesPartial && stopsReplacement
+            let keepsPartial = activeCancellationPreservesPartial && interruptionKeepsReplacementPartial
             guard record.state != .completed else {
                 // Stopped during setup: the record is still the prior
                 // transcript, but the replacement is no less unfinished.
@@ -1486,20 +1522,22 @@ final class EpisodeTranscriptionStore {
                 return
             }
 
+            let hasCheckpoint = hasResumeMetadata(record)
             if let snapshot = takePriorCompletedTranscriptSnapshot(for: episodeID) {
                 try restore(
                     snapshot,
                     onto: record,
-                    discardingPartialAt: interruptsReplacement && engine.resumesAtCheckpoint
-                        ? nil
-                        : relativePath ?? record.transcriptRelativePath,
+                    discardingPartialAt: keepsPartial ? nil : relativePath ?? record.transcriptRelativePath,
                     modelContext: modelContext
                 )
                 if stopsReplacement {
                     noteStoppedReplacement(episodeID: episodeID)
                 }
-                if activeCancellationPreservesPartial, engine == .appleSpeech {
-                    onAppleSpeechRunInterrupted?(episodeID, true)
+                if activeCancellationPreservesPartial {
+                    noteUnfinishedRegenerate(.paused(engine: engine, hasCheckpoint: hasCheckpoint), episodeID: episodeID)
+                    if engine == .appleSpeech {
+                        onAppleSpeechRunInterrupted?(episodeID, activePriorCompletedTranscriptPolicy != .discard)
+                    }
                 }
                 return
             }
@@ -1508,6 +1546,10 @@ final class EpisodeTranscriptionStore {
                 record.state = .interrupted
                 record.errorMessage = activeInterruptionHoldsForAutoResume ? Self.environmentalInterruptMessage : nil
             } else {
+                // Never this run's: a paid transcript that was failed on purpose.
+                guard fileStore.cloudDocument(at: record.transcriptRelativePath) == nil else {
+                    return
+                }
                 try fileStore.delete(relativePath: relativePath ?? record.transcriptRelativePath)
                 record.state = .cancelled
                 record.transcriptRelativePath = nil
@@ -1545,6 +1587,7 @@ final class EpisodeTranscriptionStore {
                     discardingPartialAt: relativePath ?? record.transcriptRelativePath,
                     modelContext: modelContext
                 )
+                noteUnfinishedRegenerate(.failed, episodeID: episodeID)
                 recordFailure(error, episodeID: episodeID)
                 return
             }
@@ -1566,24 +1609,27 @@ final class EpisodeTranscriptionStore {
         modelContext: ModelContext
     ) {
         do {
+            let keepsPartial = interruptionKeepsReplacementPartial
+            let hasCheckpoint = hasResumeMetadata(record)
             if let snapshot = takePriorCompletedTranscriptSnapshot(for: record.episodeID) {
-                let keepsReplacement = activePriorCompletedTranscriptPolicy == .preserveKeepingInterruptedPartial
                 try restore(
                     snapshot,
                     onto: record,
-                    discardingPartialAt: keepsReplacement && engine.resumesAtCheckpoint
-                        ? nil
-                        : relativePath ?? record.transcriptRelativePath,
+                    discardingPartialAt: keepsPartial ? nil : relativePath ?? record.transcriptRelativePath,
                     modelContext: modelContext
                 )
-                if keepsReplacement {
+                if activePriorCompletedTranscriptPolicy == .preserveKeepingInterruptedPartial {
                     noteInterruptedReplacement(episodeID: record.episodeID, isEnvironmental: true)
                 }
+                noteUnfinishedRegenerate(
+                    .paused(engine: engine, hasCheckpoint: hasCheckpoint),
+                    episodeID: record.episodeID
+                )
                 AdFreePassBackgroundRunLog.record(
                     "transcription environmental compute failure action=restoredPriorCompleted episodeID=\(record.episodeID)"
                 )
                 if engine == .appleSpeech {
-                    onAppleSpeechRunInterrupted?(record.episodeID, true)
+                    onAppleSpeechRunInterrupted?(record.episodeID, activePriorCompletedTranscriptPolicy != .discard)
                 }
                 return
             }
@@ -1610,6 +1656,19 @@ final class EpisodeTranscriptionStore {
         }
         priorCompletedTranscriptSnapshot = nil
         return snapshot
+    }
+
+    private func clearStopNotes(episodeID: String) {
+        replacementStopsByEpisodeID[episodeID] = nil
+        unfinishedRegeneratesByEpisodeID[episodeID] = nil
+    }
+
+    /// Apart from the replacement stops: a pass the listener cancelled would resume on one of those.
+    private func noteUnfinishedRegenerate(_ note: EpisodeUnfinishedRegenerate, episodeID: String) {
+        guard activePriorCompletedTranscriptPolicy == .discard else {
+            return
+        }
+        unfinishedRegeneratesByEpisodeID[episodeID] = note
     }
 
     private func noteInterruptedReplacement(episodeID: String, isEnvironmental: Bool) {
@@ -1661,13 +1720,14 @@ final class EpisodeTranscriptionStore {
         discardingPartialAt relativePath: String?,
         modelContext: ModelContext
     ) throws {
-        if let relativePath, relativePath != snapshot.transcriptRelativePath {
-            try fileStore.delete(relativePath: relativePath)
-        }
         snapshot.restore(onto: record)
         record.updatedAt = .now
         try commit(episodeID: record.episodeID, modelContext: modelContext, resort: true)
         clearFailure(episodeID: record.episodeID)
+        // After the commit: a partial that cannot be deleted must not keep the transcript away.
+        if let relativePath, relativePath != snapshot.transcriptRelativePath {
+            try? fileStore.delete(relativePath: relativePath)
+        }
         AdFreePassBackgroundRunLog.record(
             "transcription restored prior completed transcript episodeID=\(record.episodeID) model=\(record.modelIdentifier)"
         )
@@ -1712,6 +1772,46 @@ final class EpisodeTranscriptionStore {
 
         if changed {
             try modelContext.save()
+        }
+    }
+
+    /// Never throws: a failed save must not keep the other transcripts from loading, and the
+    /// restored records read from the context until a later save.
+    private func restoreStrandedCloudTranscripts(modelContext: ModelContext) {
+        do {
+            var changed = false
+            for record in try fetchRecords(modelContext: modelContext) where record.state != .completed {
+                // A record that names a cloud document was failed on purpose. Asked last: this runs at
+                // every launch, and the record's own file is read only beside a cloud document.
+                guard var newest = fileStore
+                    .cloudDocuments(forEpisodeID: record.episodeID, excluding: record.transcriptRelativePath)
+                    .max(by: { $0.document.updatedAt < $1.document.updatedAt }),
+                    fileStore.cloudDocument(at: record.transcriptRelativePath) == nil
+                else {
+                    continue
+                }
+                if newest.document.episodeID != record.episodeID {
+                    // Search and ad analysis reject another episode's ID. The transcript itself reads
+                    // without this rewrite.
+                    newest.document.episodeID = record.episodeID
+                    newest.document.podcastID = record.podcastID
+                    try? fileStore.write(newest.document, relativePath: newest.relativePath)
+                }
+                PriorCompletedTranscriptSnapshot(cloudDocument: newest.document, relativePath: newest.relativePath)
+                    .restore(onto: record)
+                record.updatedAt = .now
+                changed = true
+                AdFreePassBackgroundRunLog.record(
+                    "transcription restored stranded cloud transcript episodeID=\(record.episodeID)"
+                )
+            }
+            if changed {
+                try modelContext.save()
+            }
+        } catch {
+            AdFreePassBackgroundRunLog.record(
+                "transcription stranded cloud transcript repair not saved error=\(error.localizedDescription)"
+            )
         }
     }
 
@@ -2403,8 +2503,8 @@ private struct CheckpointResumeExpectation {
     }
 }
 
-/// In memory only: after a force-quit the record relaunches interrupted on the partial
-/// replacement.
+/// In memory only: after a force-quit the launch load puts a cloud transcript back from its
+/// document, and over a local one the record relaunches interrupted on the partial replacement.
 private struct PriorCompletedTranscriptSnapshot {
     let episodeID: String
     let modelIdentifier: String
@@ -2418,6 +2518,7 @@ private struct PriorCompletedTranscriptSnapshot {
     let audioDuration: TimeInterval
     let completedDuration: TimeInterval
     let checkpointCount: Int
+    let transcriptionEngineRawValue: String
 
     init(record: EpisodeTranscriptRecord) {
         episodeID = record.episodeID
@@ -2432,6 +2533,23 @@ private struct PriorCompletedTranscriptSnapshot {
         audioDuration = record.audioDuration
         completedDuration = record.completedDuration
         checkpointCount = record.checkpointCount
+        transcriptionEngineRawValue = record.transcriptionEngineRawValue
+    }
+
+    init(cloudDocument document: EpisodeTranscriptDocument, relativePath: String) {
+        episodeID = document.episodeID
+        modelIdentifier = document.modelIdentifier
+        modelVersion = document.modelVersion
+        modelTreeSHA256 = document.modelTreeSHA256
+        languageCode = document.languageCode
+        transcriptRelativePath = relativePath
+        sourceAudioURL = document.sourceAudioURL
+        sourceFileByteCount = document.sourceFileByteCount
+        sourceFileSHA256 = document.sourceFileSHA256
+        audioDuration = document.audioDuration
+        completedDuration = document.audioDuration
+        checkpointCount = 0
+        transcriptionEngineRawValue = EpisodeTranscriptEngineProvenance.remoteWhisper.rawValue
     }
 
     func restore(onto record: EpisodeTranscriptRecord) {
@@ -2446,6 +2564,7 @@ private struct PriorCompletedTranscriptSnapshot {
         record.audioDuration = audioDuration
         record.completedDuration = completedDuration
         record.checkpointCount = checkpointCount
+        record.transcriptionEngineRawValue = transcriptionEngineRawValue
         record.state = .completed
         record.errorMessage = nil
     }

@@ -292,6 +292,40 @@ struct EpisodePipelineStateTests {
         #expect(state == nil)
     }
 
+    @Test("A running or currently failed analysis shows its card over a stopped Regenerate's, and a stale failure does not")
+    func analysisOutranksStoppedRegenerate() {
+        func title(_ analysis: EpisodeAdAnalysisJobState) -> String? {
+            EpisodePipelineState.make(
+                episodeID: episodeID,
+                queueStatus: .notQueued,
+                queueSnapshot: AdFreePassQueueSnapshot(),
+                downloadRecord: downloadRecord(state: .completed),
+                transcription: .completed(transcriptRecord(state: .completed)),
+                unfinishedRegenerate: .failed,
+                analysis: analysis
+            )?.title
+        }
+
+        #expect(title(.running) == "Detecting ads…")
+        #expect(title(.failed(analysisRecord(state: .failed), isStale: false)) == "Ad detection didn't finish")
+        #expect(title(.failed(analysisRecord(state: .failed), isStale: true)) == "Transcript didn't finish")
+    }
+
+    @Test("Over a current analysis a stopped Regenerate shows its card, not an old failed pass")
+    func stoppedRegenerateOverCurrentAnalysisHidesOldPass() {
+        let state = EpisodePipelineState.make(
+            episodeID: episodeID,
+            queueStatus: .failed(message: "Old pass."),
+            queueSnapshot: AdFreePassQueueSnapshot(),
+            downloadRecord: downloadRecord(state: .completed),
+            transcription: .completed(transcriptRecord(state: .completed)),
+            unfinishedRegenerate: .failed,
+            analysis: .completed(analysisRecord(state: .completed), isStale: false)
+        )
+
+        #expect(state?.title == "Transcript didn't finish")
+    }
+
     // MARK: - Cloud preparation
 
     @Test(

@@ -217,6 +217,7 @@ struct EpisodeDetailView: View {
             queueSnapshot: appModel.adFreePass.queueSnapshot,
             downloadRecord: downloadRecord,
             transcription: transcription,
+            unfinishedRegenerate: appModel.transcriptions.unfinishedRegenerate(for: episode.episodeID),
             analysis: analysis,
             usesTrialForFreeTier: appModel.adAnalyses.analysisProgress(for: episode.episodeID)?.isFreeTierTrial == true
         )
@@ -895,6 +896,7 @@ private struct EpisodeDetailPipelineSection: View {
             downloadRecord: downloadRecord,
             downloadLiveProgress: appModel.downloads.byteProgress(for: episodeID),
             transcription: transcription,
+            unfinishedRegenerate: appModel.transcriptions.unfinishedRegenerate(for: episodeID),
             analysis: analysis,
             usesTrialForFreeTier: appModel.adAnalyses.analysisProgress(for: episodeID)?.isFreeTierTrial == true
         ) {

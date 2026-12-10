@@ -2358,16 +2358,24 @@ impl TranscriptionJob {
                 self.run_chunk(&record, config, chunk, prior_failed_attempts)
             })
             .collect();
+        let mut yielded = std::collections::VecDeque::new();
 
         // A fatal outcome stops new waves, but in-flight siblings
         // are always awaited — their spend is counted, then discarded.
         let mut fatal: Option<&'static str> = None;
         let mut saw_transport_error = false;
-        while let Some(outcome) = in_flight.next().await {
+        loop {
+            let outcome = match yielded.pop_front() {
+                Some(outcome) => outcome,
+                None => match in_flight.next().await {
+                    Some(outcome) => outcome,
+                    None => break,
+                },
+            };
             match outcome.result {
                 ChunkCallResult::Success | ChunkCallResult::AlreadyTranscribed => {
                     let ran_ai = matches!(outcome.result, ChunkCallResult::Success);
-                    self.update_record(|record| {
+                    let write = self.update_record(|record| {
                         if ran_ai {
                             record.requested_audio_seconds += outcome.attempt_seconds;
                         }
@@ -2390,8 +2398,8 @@ impl TranscriptionJob {
                             .iter()
                             .filter(|work| work.completed)
                             .count() as u32;
-                    })
-                    .await?;
+                    });
+                    await_polling_set(write, &mut in_flight, &mut yielded).await?;
                 }
                 ChunkCallResult::MissingChunkObject => fatal = Some(types::ERROR_INTERNAL),
                 ChunkCallResult::TransportError => saw_transport_error = true,
@@ -2402,7 +2410,7 @@ impl TranscriptionJob {
                     let mut class_attempts = 0;
                     let spends_retry_budget = class.counts_toward_retry_ceiling();
                     let unbilled = ai::names_unbilled_code(&sanitized);
-                    self.update_record(|record| {
+                    let write = self.update_record(|record| {
                         if spends_retry_budget {
                             record.requested_audio_seconds += outcome.attempt_seconds;
                         }
@@ -2417,8 +2425,8 @@ impl TranscriptionJob {
                             work.ai_started_at.get_or_insert(outcome.ai_started_at);
                             work.retry_not_before = Some(retry_at);
                         }
-                    })
-                    .await?;
+                    });
+                    await_polling_set(write, &mut in_flight, &mut yielded).await?;
                     if chunk_attempts_exhausted(class, class_attempts, config) {
                         worker::console_error!(
                             "chunk attempts exhausted: job {} chunk {} class {class:?} class_failed_attempts {class_attempts}",

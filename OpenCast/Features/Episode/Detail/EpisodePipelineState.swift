@@ -85,6 +85,7 @@ struct EpisodePipelineState: Equatable {
         downloadRecord: EpisodeDownloadRecord?,
         downloadLiveProgress: DownloadByteProgress? = nil,
         transcription: EpisodeTranscriptionJobState,
+        unfinishedRegenerate: EpisodeUnfinishedRegenerate? = nil,
         analysis: EpisodeAdAnalysisJobState?,
         usesTrialForFreeTier: Bool = false
     ) -> EpisodePipelineState? {
@@ -96,9 +97,13 @@ struct EpisodePipelineState: Equatable {
             )
         }
 
-        // Nothing below outranks a current completed analysis.
+        let stoppedRegenerate = transcriptDone(transcription) && downloadRecord?.state == .completed
+            ? stoppedRegenerateState(unfinishedRegenerate)
+            : nil
+        // A stopped Regenerate put back the transcript that keeps this analysis current. Nothing
+        // else below outranks it.
         if case .completed(_, isStale: false) = analysis {
-            return nil
+            return stoppedRegenerate
         }
 
         if case .remoteParked(let reason) = queueStatus {
@@ -202,16 +207,11 @@ struct EpisodePipelineState: Equatable {
                 action: .cancelTranscription
             )
         case .failed:
-            return soloFailure(kind: .transcribe, title: transcriptFailedTitle, message: transcriptFailedMessage, action: .retryTranscription)
+            return failedTranscriptState
         case .cancelled:
             return soloFailure(kind: .transcribe, title: transcriptFailedTitle, message: transcriptCancelledMessage, action: .retryTranscription)
         case .interrupted(let record):
-            return EpisodePipelineState(
-                title: transcriptPausedTitle,
-                steps: [EpisodePipelineStep(kind: .transcribe, status: .waiting)],
-                footnote: record.isAppleSpeechTranscript ? appleSpeechRestartFootnote : pausedFootnote,
-                action: record.isAppleSpeechTranscript ? .retryTranscription : .resumeTranscription
-            )
+            return pausedTranscriptState(startsOver: record.isAppleSpeechTranscript)
         case .unavailable, .downloadRequired, .modelRequired, .modelBusy, .ready, .completed:
             break
         }
@@ -228,8 +228,34 @@ struct EpisodePipelineState: Equatable {
         case .failed(let record, isStale: false):
             return soloFailure(kind: .detectAds, title: analysisFailedTitle, message: analysisFailedMessage(for: record.failureKind), action: .retryAnalysis)
         case .failed, .completed, .unavailable, .ready, nil:
-            return nil
+            return stoppedRegenerate
         }
+    }
+
+    private static func stoppedRegenerateState(
+        _ unfinishedRegenerate: EpisodeUnfinishedRegenerate?
+    ) -> EpisodePipelineState? {
+        switch unfinishedRegenerate {
+        case .paused(let engine, _):
+            pausedTranscriptState(startsOver: !engine.resumesAtCheckpoint)
+        case .failed:
+            failedTranscriptState
+        case nil:
+            nil
+        }
+    }
+
+    private static var failedTranscriptState: EpisodePipelineState {
+        soloFailure(kind: .transcribe, title: transcriptFailedTitle, message: transcriptFailedMessage, action: .retryTranscription)
+    }
+
+    private static func pausedTranscriptState(startsOver: Bool) -> EpisodePipelineState {
+        EpisodePipelineState(
+            title: transcriptPausedTitle,
+            steps: [EpisodePipelineStep(kind: .transcribe, status: .waiting)],
+            footnote: startsOver ? appleSpeechRestartFootnote : pausedFootnote,
+            action: startsOver ? .retryTranscription : .resumeTranscription
+        )
     }
 
     private static func activePassState(

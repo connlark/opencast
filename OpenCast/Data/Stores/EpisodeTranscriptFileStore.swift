@@ -65,6 +65,60 @@ struct EpisodeTranscriptFileStore: Sendable {
         return OpenCastSHA256.hash(Data(value.utf8))
     }
 
+    nonisolated func remoteRelativePath(for document: EpisodeTranscriptDocument) -> String {
+        relativePath(
+            episodeID: document.episodeID,
+            fingerprint: remoteFingerprint(
+                sourceFileSHA256: document.sourceFileSHA256,
+                provider: EpisodeRemoteTranscriptMapper.provider,
+                providerModelIdentifier: document.providerModelIdentifier ?? document.modelIdentifier,
+                servingContractVersion: document.remoteServingContractVersion ?? document.modelVersion,
+                pipelineVersion: document.remotePipelineVersion ?? ""
+            )
+        )
+    }
+
+    nonisolated func cloudDocuments(
+        forEpisodeID episodeID: String,
+        excluding excludedRelativePath: String?
+    ) -> [(relativePath: String, document: EpisodeTranscriptDocument)] {
+        let directory = "\(Self.directoryName)/\(safeStem(episodeID))"
+        let fileURLs = (try? FileManager.default.contentsOfDirectory(
+            at: fileURL(relativePath: directory),
+            includingPropertiesForKeys: nil,
+            options: .skipsHiddenFiles
+        )) ?? []
+        return fileURLs
+            .filter { $0.pathExtension == "json" }
+            .map { "\(directory)/\($0.lastPathComponent)" }
+            .filter { $0 != excludedRelativePath }
+            .compactMap { relativePath in
+                cloudDocument(at: relativePath).map { (relativePath, $0) }
+            }
+    }
+
+    /// Goes by what only an import writes, a provider model under the remote file name: a local
+    /// document can carry the `remote_whisper` label too. The embedded episode ID can be a departed
+    /// one, since a migration rewrites only the document its record names.
+    nonisolated func cloudDocument(at relativePath: String?) -> EpisodeTranscriptDocument? {
+        // A nil provider model is not encoded, and finding its key is far cheaper than decoding a
+        // local transcript's words.
+        guard let relativePath,
+              let data = try? Data(contentsOf: fileURL(relativePath: relativePath), options: .mappedIfSafe),
+              data.range(of: Data("\"providerModelIdentifier\"".utf8)) != nil,
+              let document = try? JSONDecoder.openCastTranscriptDecoder.decode(
+                  EpisodeTranscriptDocument.self,
+                  from: data
+              ),
+              document.providerModelIdentifier != nil,
+              fileURL(relativePath: relativePath).lastPathComponent
+                  == fileURL(relativePath: remoteRelativePath(for: document)).lastPathComponent
+        else {
+            return nil
+        }
+        return document
+    }
+
     nonisolated func fileURL(relativePath: String) -> URL {
         baseDirectory.appending(path: relativePath)
     }
