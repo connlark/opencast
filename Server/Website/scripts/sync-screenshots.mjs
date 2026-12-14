@@ -1,163 +1,85 @@
 #!/usr/bin/env node
-// Pulls the latest framed App Store screenshots (iPhone set) from the
-// fastlane output, resizes them to the 232px rendered width plus a 2x Retina
-// variant, and commits browser-ready AVIF/WebP assets with a PNG fallback.
-// Set SKIP_SCREENSHOT_SYNC=1 to deploy with the committed optimized copies.
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 
-const websiteDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const repoDir = path.resolve(websiteDir, "..", "..");
-const sourceDir = path.join(repoDir, "fastlane", "screenshots", "en-US");
-const destinationDir = path.join(websiteDir, "public", "screenshots");
-const manifestPath = path.join(websiteDir, "src", "lib", "screenshots.generated.ts");
-const devicePrefix = "iPhone 17 Pro Max-";
-const renderedWidths = [232, 464];
-const retinaWidth = renderedWidths.at(-1);
+const website = path.resolve(import.meta.dirname, "..");
+const fastlane = path.resolve(website, "../../fastlane");
+const screenshots = path.join(website, "public/screenshots");
+const library = path.join(
+  fastlane, "screenshots/en-US/iPad Pro 13-inch (M4)-app_store_02_library_grid.png"
+);
 
 if (process.env.SKIP_SCREENSHOT_SYNC === "1") {
-  console.warn(
-    "sync-screenshots: SKIP_SCREENSHOT_SYNC=1 — deploying committed optimized screenshots."
-  );
+  console.log("Using committed screenshots.");
   process.exit(0);
 }
-
-if (!existsSync(sourceDir)) {
-  console.error(
-    `sync-screenshots: ${sourceDir} does not exist.\n` +
-      "Generate the set with `bundle exec fastlane ios app_store_screenshots`, " +
-      "or set SKIP_SCREENSHOT_SYNC=1 to deploy with the committed optimized copies."
+if (!existsSync(library)) {
+  throw new Error(
+    "Generate the iPad set with bundle exec fastlane ios app_store_screenshots " +
+    "or set SKIP_SCREENSHOT_SYNC=1 to deploy the committed copies."
   );
-  process.exit(1);
 }
 
-const siteSource = readFileSync(path.join(websiteDir, "src", "lib", "site.ts"), "utf8");
-const referenced = [
-  ...siteSource.matchAll(/screenshot\(\s*"([\w.-]+)"/g),
-].map((match) => match[1]);
-
-if (referenced.length === 0) {
-  console.error(
-    "sync-screenshots: site.ts does not contain any screenshot(\"...\") references."
-  );
-  process.exit(1);
-}
-
-const sourceNames = new Set(readdirSync(sourceDir));
-const missing = referenced.filter(
-  (id) => !sourceNames.has(`${devicePrefix}${id}.png`)
-);
-if (missing.length > 0) {
-  console.error(
-    `sync-screenshots: missing fastlane screenshots: ${missing.join(", ")}.\n` +
-      `Expected ${devicePrefix}<site.ts screenshot id>.png under ${sourceDir}.`
-  );
-  process.exit(1);
-}
-
-mkdirSync(destinationDir, { recursive: true });
-
-function hashedName(id, width, format, data) {
-  const hash = createHash("sha256").update(data).digest("hex").slice(0, 10);
-  return `${id}.${hash}.w${width}.${format}`;
-}
-
-async function encode(sourcePath, width, format) {
-  const image = sharp(sourcePath).resize({
-    width,
-    fit: "inside",
-    kernel: sharp.kernel.lanczos3,
-    withoutEnlargement: true,
-  });
-
-  if (format === "avif") {
-    return image
-      .avif({ quality: 68, effort: 6, chromaSubsampling: "4:4:4" })
-      .toBuffer({ resolveWithObject: true });
+async function device(source, frame, left, top, width, height, radius) {
+  const screen = sharp(source);
+  const size = await screen.metadata();
+  if (size.width !== width || size.height !== height) {
+    throw new Error(`${source} must be ${width} × ${height} to fit its bezel.`);
   }
-  if (format === "webp") {
-    return image
-      .webp({ quality: 84, effort: 6, smartSubsample: true })
-      .toBuffer({ resolveWithObject: true });
-  }
-  return image
-    .png({ compressionLevel: 9, adaptiveFiltering: true })
-    .toBuffer({ resolveWithObject: true });
+  const mask = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+    <rect width="100%" height="100%" rx="${radius}"/>
+  </svg>`);
+  const input = await screen.composite([{ input: mask, blend: "dest-in" }]).png().toBuffer();
+  const bezel = sharp(path.join(fastlane, "fixtures/frames", frame));
+  return bezel.composite([{ input, left, top, blend: "dest-over" }]).png().toBuffer();
 }
 
-const expectedFiles = new Set();
+if (process.env.OPENCAST_PHONE_STILLS) {
+  for (const name of ["hero", "up-next"]) {
+    const input = await device(
+      path.join(process.env.OPENCAST_PHONE_STILLS, name + ".png"),
+      "Apple iPhone 17 Pro Max Cosmic Orange.png", 75, 66, 1320, 2868, 203
+    );
+    await sharp(input).resize(784).webp({ quality: 91, effort: 6, smartSubsample: true })
+      .toFile(path.join(website, "public/tour", name + ".webp"));
+  }
+}
+
+mkdirSync(screenshots, { recursive: true });
 const manifest = {};
-let sourceBytes = 0;
-let generatedBytes = 0;
-
-for (const id of referenced) {
-  const sourcePath = path.join(sourceDir, `${devicePrefix}${id}.png`);
-  sourceBytes += statSync(sourcePath).size;
-
+const files = new Set();
+async function picture(id, input, widths) {
   const variants = [];
-  for (const format of ["avif", "webp"]) {
-    for (const width of renderedWidths) {
-      variants.push({ format, width, ...(await encode(sourcePath, width, format)) });
-    }
+  for (const width of widths) {
+    const { data, info } = await sharp(input).resize(width)
+      .webp({ quality: 86, effort: 6, smartSubsample: true })
+      .toBuffer({ resolveWithObject: true });
+    const hash = createHash("sha256").update(data).digest("hex").slice(0, 10);
+    const name = `${id}.${hash}.w${width}.webp`;
+    files.add(name);
+    writeFileSync(path.join(screenshots, name), data);
+    variants.push({ src: "/screenshots/" + name, width, height: info.height });
   }
-  variants.push({
-    format: "png",
-    width: retinaWidth,
-    ...(await encode(sourcePath, retinaWidth, "png")),
-  });
-
-  for (const variant of variants) {
-    variant.name = hashedName(id, variant.width, variant.format, variant.data);
-    expectedFiles.add(variant.name);
-    generatedBytes += variant.data.length;
-    writeFileSync(path.join(destinationDir, variant.name), variant.data);
-  }
-
-  const srcSet = (format) =>
-    variants
-      .filter((variant) => variant.format === format)
-      .map((variant) => `/screenshots/${variant.name} ${variant.info.width}w`)
-      .join(", ");
-  const fallback = variants.find((variant) => variant.format === "png");
-
   manifest[id] = {
-    src: `/screenshots/${fallback.name}`,
-    avifSrcSet: srcSet("avif"),
-    webpSrcSet: srcSet("webp"),
-    width: fallback.info.width,
-    height: fallback.info.height,
+    ...variants.at(-1),
+    srcSet: variants.map(({ src, width }) => `${src} ${width}w`).join(", "),
   };
 }
 
-const pruned = readdirSync(destinationDir).filter(
-  (name) => !expectedFiles.has(name)
-);
-for (const stale of pruned) {
-  rmSync(path.join(destinationDir, stale));
-}
+await picture("library", await device(
+  library, "Apple iPad Pro 13-inch (M4) Space Gray.png", 118, 124, 2064, 2752, 56
+), [600, 1200]);
 
 writeFileSync(
-  manifestPath,
+  path.join(website, "src/lib/screenshots.generated.ts"),
   `// Generated by scripts/sync-screenshots.mjs. Do not edit by hand.\n` +
-    `export const screenshotAssets = ${JSON.stringify(manifest, null, 2)} as const;\n`
+  `export const screenshotAssets = ${JSON.stringify(manifest, null, 2)} as const;\n`
 );
-
-const reduction = ((1 - generatedBytes / sourceBytes) * 100).toFixed(1);
-console.log(
-  `sync-screenshots: optimized ${referenced.length} framed screenshots ` +
-    `from ${sourceBytes.toLocaleString()} to ${generatedBytes.toLocaleString()} bytes ` +
-    `(${reduction}% smaller), wrote ${expectedFiles.size} responsive assets` +
-    (pruned.length > 0 ? `, pruned ${pruned.length} stale (${pruned.join(", ")})` : "") +
-    "."
-);
+for (const name of readdirSync(screenshots)) {
+  if (/\.[a-f0-9]{10}\.w\d+\.(webp|avif|png)$/.test(name) && !files.has(name)) {
+    rmSync(path.join(screenshots, name));
+  }
+}
+console.log(`Generated ${files.size} responsive assets.`);

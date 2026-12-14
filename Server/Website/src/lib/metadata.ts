@@ -1,21 +1,24 @@
 import type { Metadata } from "next";
 import { marketingURL } from "@/lib/site";
+import card from "../../public/opengraph-image.jpg";
 
 const socialImage = {
-  url: `${marketingURL}/opengraph-image.jpg`,
-  width: 1200,
-  height: 630,
-  alt: "opencast, the open source podcast app that skips the ads",
+  url: new URL(card.src, marketingURL).href,
+  width: card.width,
+  height: card.height,
+  alt: "The opencast player on an iPhone beside the app icon overlooking the lake.",
 };
 
 type PageMetadata = {
   title: string;
+  shareTitle?: string;
   description: string;
   url: string;
 };
 
 export function createPageMetadata({
   title,
+  shareTitle = title,
   description,
   url,
 }: PageMetadata): Metadata {
@@ -24,7 +27,7 @@ export function createPageMetadata({
     description,
     alternates: { canonical: url },
     openGraph: {
-      title,
+      title: shareTitle,
       description,
       url,
       siteName: "opencast",
@@ -34,7 +37,7 @@ export function createPageMetadata({
     },
     twitter: {
       card: "summary_large_image",
-      title,
+      title: shareTitle,
       description,
       images: [socialImage],
     },

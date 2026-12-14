@@ -5,6 +5,37 @@ interface Env {
 const APP_STORE_URL = "https://apps.apple.com/app/opencast/id6766770733";
 const SUPPORT_HOST = "support.opencast.mobile";
 
+// Workers Static Assets returns the entire MP4 even when the player requests a byte range.
+async function filmResponse(request: Request, asset: Response): Promise<Response> {
+  if (asset.status !== 200) return asset;
+
+  const headers = new Headers(asset.headers);
+  headers.set("Accept-Ranges", "bytes");
+  const range = /^bytes=(\d*)-(\d*)$/i.exec(request.headers.get("Range") ?? "");
+  const validator = request.headers.get("If-Range");
+  if (
+    request.method !== "GET" || !range || (!range[1] && !range[2]) ||
+    (validator !== null && validator !== headers.get("ETag"))
+  ) {
+    return new Response(asset.body, { headers });
+  }
+
+  const bytes = await asset.arrayBuffer();
+  const size = bytes.byteLength;
+  const [, first, last] = range;
+  const start = first ? Number(first) : Math.max(0, size - Number(last));
+  const end = first && last ? Math.min(Number(last), size - 1) : size - 1;
+  if (start > end) {
+    return new Response(null, {
+      status: 416,
+      headers: { "Content-Range": `bytes */${size}` },
+    });
+  }
+
+  headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
+  return new Response(new Uint8Array(bytes, start, end - start + 1), { status: 206, headers });
+}
+
 // Parity with the previous hand-rolled workers, which served HTML with a
 // short public cache so design changes propagate within minutes.
 function withHTMLCache(res: Response, status?: number): Response {
@@ -24,6 +55,10 @@ const worker = {
       });
     }
     const url = new URL(request.url);
+
+    if (url.pathname.startsWith("/tour/") && url.pathname.endsWith(".mp4")) {
+      return filmResponse(request, await env.ASSETS.fetch(request));
+    }
 
     // Versioned help content the app fetches (public/app/help/*.json). It
     // sits before the host split so the support host's 404 fallback never

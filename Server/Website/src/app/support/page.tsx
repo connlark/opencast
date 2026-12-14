@@ -1,19 +1,11 @@
-import { Chip, Link, Typography } from "@heroui/react";
 import type { Metadata } from "next";
-import {
-  Cloud,
-  LifeBuoy,
-  ListMusic,
-  ListPlus,
-  Mail,
-  Rss,
-  WandSparkles,
-} from "lucide-react";
+import Link from "next/link";
 import { ActionLink } from "@/components/ActionLink";
-import { PolicySection } from "@/components/PolicySection";
-import { SiteFooter } from "@/components/SiteFooter";
+import { Question } from "@/components/Question";
+import { SiteHeader } from "@/components/SiteHeader";
 import { createPageMetadata } from "@/lib/metadata";
 import { githubIssueURL, supportEmail, supportHost } from "@/lib/site";
+import styles from "../help.module.css";
 
 export const metadata: Metadata = createPageMetadata({
   title: "opencast support",
@@ -24,186 +16,196 @@ export const metadata: Metadata = createPageMetadata({
 export default function SupportPage() {
   return (
     <>
-      <main className="relative isolate overflow-hidden">
-        <div
-          aria-hidden="true"
-          className="ambient-orb pointer-events-none absolute left-[-180px] top-[-240px] -z-10 h-[560px] w-[760px] rounded-full"
-        />
-        <div className="mx-auto w-full max-w-4xl px-4 pb-20 pt-14 sm:px-6 sm:pt-20">
-          <Chip color="accent" variant="soft" size="lg">
-            <LifeBuoy className="size-4" aria-hidden="true" />
-            <Chip.Label>Support</Chip.Label>
-          </Chip>
-          <Typography.Heading
-            level={1}
-            className="mt-6 max-w-[12ch] text-5xl font-semibold leading-[0.95] tracking-tight sm:text-7xl"
-          >
-            Help with <span className="text-accent">opencast</span>
-          </Typography.Heading>
-          <Typography.Paragraph
-            color="muted"
-            className="mt-5 max-w-xl text-lg leading-relaxed"
-          >
-            Support for the opencast podcast app.
-          </Typography.Paragraph>
-          <div className="mt-7">
-            <ActionLink href={`mailto:${supportEmail}`}>
-              <Mail aria-hidden="true" /> {supportEmail}
-            </ActionLink>
-          </div>
-          <div className="mt-12 grid gap-4 md:grid-cols-2">
-            <PolicySection icon={<LifeBuoy aria-hidden="true" />} title="Contact">
-              <p>
-                Email{" "}
-                <Link
-                  href={`mailto:${supportEmail}`}
-                  className="font-semibold text-foreground"
-                >
-                  {supportEmail}
-                </Link>{" "}
-                for help, bug reports, App Store questions, or privacy requests.
-              </p>
-              <p>
-                Prefer GitHub?{" "}
-                <Link href={githubIssueURL} className="font-semibold text-foreground">
-                  Open an issue
-                </Link>
-                .
-              </p>
-            </PolicySection>
-            <PolicySection icon={<Rss aria-hidden="true" />} title="Helpful details">
-              <p>
-                For app issues, include your device, iOS version, opencast
-                version, and the RSS URL if a feed is involved.
-              </p>
-            </PolicySection>
-            <PolicySection
-              icon={<Cloud aria-hidden="true" />}
-              title="Remote Transcription"
-              wide
-            >
-              <p>
-                Remote Transcription is optional and separate from the
-                on-device transcript model. Open the episode menu and choose
-                Transcribe Remotely; opencast shows the estimated time and your
-                balance before it starts.
-              </p>
-              <p>
-                If Remote Transcription is unavailable, open Settings, choose
-                Credits, and choose Try Again. Check your network connection
-                and App Store sign-in if it still cannot connect.
-              </p>
-              <p>
-                For a stuck job, missing credit, purchase, or refund issue,
-                email support with your opencast version and an approximate
-                time of the event. Do not send App Store credentials or signed
-                transaction data.
-              </p>
-            </PolicySection>
-            <PolicySection
-              icon={<WandSparkles aria-hidden="true" />}
-              title="Recap and Ask"
-              wide
-            >
-              <p>
-                Recap and Ask appear in the transcript&apos;s Transcript Options
-                menu on devices that support Apple Intelligence, once an
-                episode has a transcript. Passages from this episode&apos;s
-                transcript are sent to Apple&apos;s Private Cloud Compute to
-                answer. Apple does not store them. Your audio is never sent.
-                Results stay on this device. No opencast server is involved,
-                and neither feature uses transcription minutes.
-              </p>
-              <p>
-                Apple&apos;s model may decline a passage; opencast shows a
-                short notice and does not retry. Turning off Apple
-                Intelligence in iOS Settings stops both features. The{" "}
-                <Link
-                  href="/privacy#recap-and-ask"
-                  className="font-semibold text-foreground"
-                >
-                  privacy policy
-                </Link>{" "}
-                has the full data path.
-              </p>
-            </PolicySection>
-            <PolicySection
-              icon={<ListMusic aria-hidden="true" />}
-              title="Make a Playlist"
-              wide
-            >
-              <p>
-                Make a Playlist drafts playlists from one show&apos;s episodes.
-                Ask for a playlist in your own words, or let it suggest groups.
-                You review the drafts first: rename, reorder, or remove
-                playlists and episodes, then save the ones you want as ordinary
-                playlists. To find it, open a show&apos;s page and open the
-                Podcast Actions menu, where it sits under Apple Intelligence ·
-                Beta, or open the Playlists screen&apos;s Add menu, where it
-                sits under With AI · Beta, or under Apple Intelligence · Beta
-                in earlier versions; from the Playlists screen you then pick
-                the show. It appears on devices that support Apple
-                Intelligence.
-              </p>
-              <p>
-                The show&apos;s name, its episode titles, dates, lengths and
-                short descriptions, and your request are sent to Apple&apos;s
-                Private Cloud Compute. Your audio and transcripts are never
-                sent, and no opencast server is involved. The feature is
-                labelled Beta. If Apple&apos;s model declines a request,
-                opencast tries once more before telling you, and you can try
-                again or choose Try a Simpler Answer, which asks only for
-                episode numbers and names the playlists on your device. It is
-                experimental, so results may vary. The{" "}
-                <Link
-                  href="/privacy#ai-playlists"
-                  className="font-semibold text-foreground"
-                >
-                  privacy policy
-                </Link>{" "}
-                has the full data path.
-              </p>
-            </PolicySection>
-            <PolicySection
-              icon={<ListPlus aria-hidden="true" />}
-              title="Build a Playlist"
-              wide
-            >
-              <p>
-                Build a Playlist makes a playlist across all the shows you
-                follow from a request you type, such as &quot;my news
-                shows&quot; or &quot;catch me up on this week in under two
-                hours&quot;. It needs your own Google or OpenAI key, saved in
-                Settings › AI Services, and is in opencast from version
-                2026.12.1. Open the Playlists screen&apos;s Add menu and choose
-                Build a Playlist… under With AI · Beta. You watch each step,
-                review the draft, ask for changes, and save it as a playlist
-                or a smart playlist.
-              </p>
-              <p>
-                Your request, today&apos;s date and details of your shows,
-                episodes and playlists go straight from your device to that
-                provider with your key, after the app asks you, once for each
-                provider: titles, authors, languages, descriptions, dates,
-                lengths, episode counts, which episodes you have played or
-                started, and your playlists&apos; names and rules. Audio,
-                transcripts, and the feed addresses and links in your library
-                are never sent, and no opencast server is involved. Your
-                provider bills you for each request, usually a few cents. The
-                feature is labelled Beta. The{" "}
-                <Link
-                  href="/privacy#build-a-playlist"
-                  className="font-semibold text-foreground"
-                >
-                  privacy policy
-                </Link>{" "}
-                has the full data path.
-              </p>
-            </PolicySection>
-          </div>
-        </div>
+      <SiteHeader />
+      <main className={`site-shell ${styles.layout}`}>
+        <header className={styles.intro}>
+          <h1 className="page-title">Support</h1>
+          <p className={styles.lead}>
+            Email us for help with opencast, bug reports, App Store questions,
+            or privacy requests.
+          </p>
+          <ActionLink href={`mailto:${supportEmail}`}>{supportEmail}</ActionLink>
+          <p>
+            For a bug report, include your device, iOS or iPadOS version,
+            opencast version, and the RSS URL if it’s a public feed.
+          </p>
+          <p>
+            For public reports, you can also{" "}
+            <a href={githubIssueURL} className="text-link">
+              open an issue on GitHub
+            </a>
+            .
+          </p>
+        </header>
+
+        <section aria-label="Common questions">
+          <Question title="How do I bring my podcasts over?">
+            <p>
+              Export your subscriptions as an OPML file from your current
+              player. In opencast, open <strong>Library › + › Import OPML
+              File…</strong> and select that file.
+            </p>
+            <p>
+              To add one show, choose <strong>Search for Podcasts</strong> or{" "}
+              <strong>Add by Feed URL…</strong> in the same menu. Tap a
+              search result to preview the show before you subscribe.
+            </p>
+          </Question>
+
+          <Question title="Why did ad skips stop working?">
+            <p>
+              Automatic skips need the exact download that opencast checked.
+              If you removed the file, open the episode menu and choose{" "}
+              <strong>Detect Ads Again</strong> in version 2026.11.3 or later.
+              This downloads the episode and runs a new analysis.
+            </p>
+            <p>
+              If the breaks are marked but you still hear them, check that{" "}
+              <strong>Auto-Skip Promos &amp; Ads</strong> is on in{" "}
+              <strong>Settings › Ad Skipping</strong>. opencast leaves
+              uncertain breaks marked for you to skip by hand.
+            </p>
+            <p>
+              Detect Ads and Chapters &amp; Summary work without a key through
+              December 31, 2026. After that, each install gets five free
+              analyses across both features. For more, add a Google Gemini or
+              OpenAI key in <strong>Settings › AI Services</strong>. Your
+              provider bills you for requests made with your key.
+            </p>
+          </Question>
+
+          <Question title="What syncs between my iPhone and iPad?">
+            <p>
+              With iCloud on, your subscriptions, listening progress, and
+              playlists sync between devices. Each show’s speed, intro and outro
+              skips, and automatic queue setting sync too. The Up Next queue
+              itself, downloads, transcripts and private notes stay on each device.
+            </p>
+            <p>
+              If you see duplicate entries after a sync, go to{" "}
+              <strong>Settings › Diagnostics › Repair Sync Duplicates</strong>.
+            </p>
+          </Question>
+
+          <Question title="How do I use Remote Transcription?">
+            <p>
+              Open the episode menu and choose <strong>Transcribe Remotely</strong>.
+              opencast shows the estimated time and your credit balance before
+              you start. This optional service is separate from free on-device
+              transcription.
+            </p>
+            <p>
+              If Remote Transcription is unavailable, go to{" "}
+              <strong>Settings › Credits › Try Again</strong>. If it still
+              can’t connect, check your network connection and make sure you’re
+              signed in to the App Store.
+            </p>
+          </Question>
+
+          <Question title="How do I recover credits or request a refund?">
+            <p>
+              In <strong>Settings › Credits</strong>, choose{" "}
+              <strong>Refresh Purchases</strong> to update your balance or{" "}
+              <strong>Request a Refund</strong> to open Apple’s refund form.
+              Credits follow your App Store account.
+            </p>
+            <p>
+              If a job is stuck or you need help with a missing credit,
+              purchase, or refund,{" "}
+              <a href={`mailto:${supportEmail}`} className="text-link">
+                email support
+              </a>{" "}
+              with your opencast version and the approximate time it happened.
+              Don’t send App Store credentials or signed transaction data.
+            </p>
+          </Question>
+
+          <Question title="Where are Recap and Ask?">
+            <p>
+              On a device that supports Apple Intelligence, open an episode’s
+              transcript and tap <strong>Transcript Options</strong>. Recap
+              covers the last five minutes or everything so far. Ask answers
+              questions and links to the exact moments in the episode.
+            </p>
+            <p>
+              Apple’s Private Cloud Compute receives passages of the transcript
+              and doesn’t store them. The results stay on your device. Neither
+              feature sends audio, uses an opencast server, or spends
+              transcription minutes.
+            </p>
+            <p>
+              If Apple’s model declines a passage, opencast shows a notice
+              without retrying. To turn off both features, disable Apple
+              Intelligence in your device’s Settings.{" "}
+              <Link href="/privacy#recap-and-ask" className="text-link">
+                Privacy policy for Recap and Ask
+              </Link>
+              .
+            </p>
+          </Question>
+
+          <Question title="How do I make a playlist from one show?">
+            <p>
+              On devices with Apple Intelligence, open a show with at least
+              three episodes. Choose <strong>Podcast Actions › Apple Intelligence ·
+              Beta › Make a Playlist…</strong>. You can also start in{" "}
+              <strong>Playlists › Add › With AI · Beta</strong> and pick the show.
+              Earlier versions call this section Apple Intelligence · Beta.
+            </p>
+            <p>
+              Describe a playlist or tap <strong>Suggest Groups</strong>. Review
+              the drafts, rename them, reorder or remove episodes, and save the
+              ones you want as ordinary playlists.
+            </p>
+            <p>
+              Apple’s Private Cloud Compute receives your request, the show’s name,
+              and episode titles, dates, lengths, and short descriptions. It
+              receives no audio or transcripts. No opencast server is involved.
+            </p>
+            <p>
+              This feature is in beta. If Apple’s model declines a request,
+              opencast retries once. You can try again or tap{" "}
+              <strong>Try a Simpler Answer</strong> to request only episode
+              numbers. opencast then names the playlists on your device.{" "}
+              <Link href="/privacy#ai-playlists" className="text-link">
+                Privacy policy for Make a Playlist
+              </Link>
+              .
+            </p>
+          </Question>
+
+          <Question title="Can I build a playlist across all my shows?">
+            <p>
+              In version 2026.12.1 or later, save your Google Gemini or OpenAI
+              key in <strong>Settings › AI Services</strong>. Google requires
+              billing on your project. Choose{" "}
+              <strong>Playlists › Add › With AI · Beta › Build a Playlist…</strong>.
+            </p>
+            <p>
+              Try “Catch me up on this week in under two hours.” You can watch
+              each step, review the draft, request changes, and save a playlist
+              or a smart playlist. Your provider typically charges a few cents
+              per request, including changes. Free analyses don’t cover this
+              feature.
+            </p>
+            <p>
+              opencast asks permission once per provider. Your device sends
+              your request, today’s date, and library details directly to the
+              provider. These include titles, authors, languages, descriptions,
+              dates, lengths, episode counts, which episodes you’ve started or
+              played, and your playlists’ names and rules.
+            </p>
+            <p>
+              Build a Playlist never sends audio, transcripts, feed addresses,
+              or library links. No opencast server is involved.{" "}
+              <Link href="/privacy#build-a-playlist" className="text-link">
+                Privacy policy for Build a Playlist
+              </Link>
+              .
+            </p>
+          </Question>
+        </section>
       </main>
-      <SiteFooter variant="support" />
     </>
   );
 }

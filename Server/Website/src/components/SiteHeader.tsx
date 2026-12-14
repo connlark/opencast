@@ -1,72 +1,33 @@
 import { ArrowUpRight } from "lucide-react";
-import NextLink from "next/link";
-import { marketingURL } from "@/lib/site";
+import Image from "next/image";
+import { githubURL, marketingURL } from "@/lib/site";
+import { MobileNav } from "./MobileNav";
 
-const appStoreHref = `${marketingURL}/app-store`;
+export function SiteHeader({ home = false }: { home?: boolean }) {
+  const root = home ? "" : marketingURL;
+  const links = (
+    <>
+      <a href={`${root}/#features`}>Features</a>
+      <a href={`${root}/#new`}>What’s new</a>
+      <a href={`${root}/#faq`}>FAQ</a>
+      <a href="/support">Support</a>
+      <a href={githubURL}>GitHub <ArrowUpRight aria-hidden="true" /></a>
+    </>
+  );
 
-const navigation = [
-  { href: `${marketingURL}/#features`, label: "Why opencast" },
-  { href: `${marketingURL}/#screens`, label: "Inside the app" },
-  { href: "/support", label: "Support" },
-  { href: "/privacy", label: "Privacy" },
-] as const;
-
-export function SiteHeader() {
   return (
-    <header className="site-header sticky top-0 z-30">
-      <div className="site-header__primary mx-auto flex h-[68px] w-full max-w-7xl items-center gap-4 px-4 sm:px-6 lg:px-8">
-        <NextLink
-          href={marketingURL}
-          className="site-brand flex min-w-0 items-center gap-2.5 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-          aria-label="opencast home"
-        >
-          {/* The app icon's Default and Dark renditions, matched to the
-              system appearance. Both come from `yarn sync-brand-assets`. */}
-          <picture>
-            <source
-              srcSet="/brand/icon-dark-192.png"
-              media="(prefers-color-scheme: dark)"
-            />
-            <img
-              src="/brand/icon-light-192.png"
-              alt=""
-              width={42}
-              height={42}
-              className="site-brand__icon size-[42px] shrink-0 rounded-[13px]"
-            />
-          </picture>
-          <span className="truncate text-base font-semibold tracking-[-0.025em] text-foreground">
-            opencast
-          </span>
-        </NextLink>
-
-        <nav
-          className="site-header__desktop-nav ml-auto hidden items-center gap-1 min-[720px]:flex"
-          aria-label="Primary navigation"
-        >
-          {navigation.map((item) => (
-            <NextLink key={item.href} href={item.href} className="site-header__link">
-              {item.label}
-            </NextLink>
-          ))}
-        </nav>
-
-        <a href={appStoreHref} className="site-header__cta ml-auto min-[720px]:ml-2">
-          <span>Get the app</span>
-          <ArrowUpRight aria-hidden="true" />
+    <header className={home ? "site-header site-header--home" : "site-header"}>
+      <div className="site-shell">
+        <a className="site-brand" href={home ? "#home" : marketingURL} aria-label="opencast home">
+          <Image src="/brand/icon-light-192.png" alt="" width={50} height={50} loading="eager" />
+          opencast
         </a>
+        <nav className="desktop-nav" aria-label="Main">{links}</nav>
+        <a className="get-app" href={`${root}/app-store`}>
+          Get the app <ArrowUpRight aria-hidden="true" />
+        </a>
+        <MobileNav>{links}</MobileNav>
       </div>
-
-      <nav
-        className="site-header__mobile-nav mx-auto flex h-11 w-full items-stretch overflow-x-auto px-2 min-[720px]:hidden"
-        aria-label="Page navigation"
-      >
-        {navigation.slice(0, 3).map((item) => (
-          <NextLink key={item.href} href={item.href} className="site-header__mobile-link">
-            {item.label}
-          </NextLink>
-        ))}
-      </nav>
     </header>
   );
 }

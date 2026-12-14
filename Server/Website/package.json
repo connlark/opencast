@@ -7,11 +7,12 @@
     "check:help": "node scripts/validate-help.mjs",
     "build": "yarn check:help && next build",
     "sync-screenshots": "node scripts/sync-screenshots.mjs",
+    "sync-films": "node scripts/sync-films.mjs",
     "sync-brand-assets": "node scripts/sync-brand-assets.mjs",
     "preview": "yarn build && wrangler dev",
     "deploy": "yarn sync-screenshots && yarn build && wrangler deploy",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit && tsc -p worker --noEmit"
+    "typecheck": "next typegen && tsc --noEmit && tsc -p worker --noEmit"
   },
   "dependencies": {
     "@heroui/react": "^3.2.8",

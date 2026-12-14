@@ -1,47 +1,23 @@
-import { Link, Separator } from "@heroui/react";
-import { githubURL, marketingURL } from "@/lib/site";
+import { ArrowUpRight } from "lucide-react";
+import Image from "next/image";
+import { githubURL, marketingURL, supportEmail } from "@/lib/site";
 
-const linkClass =
-  "text-sm font-medium text-muted no-underline transition-colors hover:text-foreground";
-
-export function SiteFooter({ variant }: { variant: "marketing" | "support" }) {
+export function SiteFooter() {
   return (
-    <footer className="mt-auto bg-background">
-      <Separator variant="tertiary" />
-      <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-9 sm:px-6">
-        <p className="text-sm text-muted">
-          opencast for iPhone and iPad. Your listening is not a growth funnel.
-        </p>
-        <div className="flex flex-wrap gap-5 text-sm">
-          {variant === "marketing" ? (
-            <>
-              <Link href="/app-store" className={linkClass}>
-                App Store
-              </Link>
-              <Link href="/support" className={linkClass}>
-                Support
-              </Link>
-              <Link href="/privacy" className={linkClass}>
-                Privacy
-              </Link>
-              <Link href={githubURL} className={linkClass}>
-                GitHub
-              </Link>
-            </>
-          ) : (
-            <>
-              <Link href={marketingURL} className={linkClass}>
-                App
-              </Link>
-              <Link href="/support" className={linkClass}>
-                Support
-              </Link>
-              <Link href="/privacy" className={linkClass}>
-                Privacy
-              </Link>
-            </>
-          )}
-        </div>
+    <footer className="site-footer">
+      <div className="site-shell">
+        <a className="site-brand" href={marketingURL} aria-label="opencast home">
+          <Image src="/brand/icon-light-192.png" alt="" width={44} height={44} />
+          opencast
+        </a>
+        <nav aria-label="Footer">
+          <a href={`${marketingURL}/app-store`}>App Store</a>
+          <a href={`${marketingURL}/testflight`}>TestFlight</a>
+          <a href="/support">Support</a>
+          <a href="/privacy">Privacy</a>
+          <a href={`mailto:${supportEmail}`}>Contact</a>
+          <a href={githubURL}>GitHub <ArrowUpRight aria-hidden="true" /></a>
+        </nav>
       </div>
     </footer>
   );

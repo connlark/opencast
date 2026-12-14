@@ -11,6 +11,8 @@
       "/*",
       "!/_next/*",
       "!/screenshots/*",
+      "!/tour/*.webp",
+      "!/tour/*.m4a",
       "!/badges/*",
       "!/brand/*",
       "!/favicon.ico",

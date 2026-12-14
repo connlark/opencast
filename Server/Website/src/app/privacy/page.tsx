@@ -1,4 +1,4 @@
-import { Chip, Link, Typography } from "@heroui/react";
+import { Link, Typography } from "@heroui/react";
 import type { Metadata } from "next";
 import {
   AudioLines,
@@ -22,7 +22,7 @@ import { ActionLink } from "@/components/ActionLink";
 import { DataPathFacts } from "@/components/DataPathFacts";
 import { PolicyArticleSection } from "@/components/PolicyArticleSection";
 import { PolicyTocSidebar, type PolicyTocItem } from "@/components/PolicyToc";
-import { SiteFooter } from "@/components/SiteFooter";
+import { SiteHeader } from "@/components/SiteHeader";
 import { createPageMetadata } from "@/lib/metadata";
 import { githubURL, supportEmail, supportHost } from "@/lib/site";
 
@@ -93,26 +93,11 @@ function PolicyJumpStrip() {
 export default function PrivacyPage() {
   return (
     <>
-      {/* overflow-clip, not overflow-hidden: hidden would make <main> the
-          scroll container for the sticky table of contents, so it would
-          never stick. clip still keeps the ambient orb inside the page. */}
-      <main className="relative isolate overflow-clip">
-        <div
-          aria-hidden="true"
-          className="ambient-orb pointer-events-none absolute left-[-180px] top-[-240px] -z-10 h-[560px] w-[760px] rounded-full"
-        />
+      <SiteHeader />
+      <main className="overflow-clip">
         <div className="mx-auto w-full max-w-5xl px-4 pb-24 pt-14 sm:px-6 sm:pt-20">
           <div className="policy-hero">
-            <Chip color="accent" variant="soft" size="lg">
-              <Lock className="size-4" aria-hidden="true" />
-              <Chip.Label>Privacy</Chip.Label>
-            </Chip>
-            <Typography.Heading
-              level={1}
-              className="mt-5 max-w-[12ch] text-4xl font-semibold leading-[0.95] tracking-tight sm:text-6xl"
-            >
-              Privacy <span className="text-accent">Policy</span>
-            </Typography.Heading>
+            <h1 className="page-title">Privacy policy</h1>
             <Typography.Paragraph
               color="muted"
               className="mt-4 max-w-xl text-lg leading-relaxed"
@@ -877,7 +862,6 @@ export default function PrivacyPage() {
           </div>
         </div>
       </main>
-      <SiteFooter variant="support" />
     </>
   );
 }

@@ -18,6 +18,7 @@ One worker, two hostnames (Workers Custom Domains):
 | `support.opencast.mobile` | `/health` | `200 ok` |
 | `support.opencast.mobile` | anything else | 404 with support page body |
 | both | `/app/help/*.json` | Versioned in-app help content (`application/json`, `max-age=300`; plain 404 when missing) |
+| both | `/tour/*.mp4` | The Worker serves single byte ranges for video seeking. Posters and audio use static delivery. |
 | both | non-GET/HEAD | 405 |
 
 These URLs are referenced by `OpenCast/App/OpenCastConstants.swift` and `fastlane/metadata/en-US/{marketing_url,privacy_url,support_url}.txt` — do not change semantics without checking those.
@@ -40,7 +41,7 @@ yarn lint
 ```
 
 `yarn preview` exercises the marketing host. It does **not** exercise the
-support host: wrangler 4.123.0's dev proxy rewrites the worker's `request.url`
+support host: Wrangler's dev proxy rewrites the worker's `request.url`
 host to the local address, so `url.hostname === "support.opencast.mobile"` never
 matches locally and every request falls through to the marketing branch (a
 `Host:` header or `curl --resolve` does not change this). Verify support-host
@@ -70,61 +71,70 @@ at the repository root; `scripts/preflight.sh` fails when the two drift.
 
 ## Appearance
 
-The site follows the operating system's light/dark preference. There is no theme
-toggle and no persisted override.
-
-- All theme tokens live in one unlayered `:root` block in `src/app/globals.css`,
-  with a single `@media (prefers-color-scheme: dark)` override. Being unlayered,
-  they outrank `@heroui/styles`, which keys its own dark values on `.dark` /
-  `[data-theme="dark"]` — selectors this site never sets. Keep every token
-  declaration on `:root`: HeroUI's derived tokens are `color-mix()` chains that
-  resolve against the element's own custom properties.
-- The dark block mirrors the token set `@heroui/styles@3.2.4` declares at
-  `dist/themes/default/variables.css:177-293`. Re-diff that block on upgrade.
-- `color-scheme: light dark` on `:root` is deliberate; it replaces HeroUI's
-  hardcoded `color-scheme: light` so native scrollbars and form controls follow
-  the system too.
-- HeroUI 3.2.4 fixes the `dark:` Tailwind variant's system-preference fallback.
-  This site still uses tokens instead of `dark:` utilities so its native
-  light/dark palette remains centralized in `globals.css`.
-- Brand orange (`#F9730E`) and gold (`#FEC44C`) are display colors: on the warm
-  off-white surfaces they measure 2.63:1 and 1.49:1, below even the 3:1 UI bar.
-  Light mode uses darkened, hue-matched functional variants (`--accent`,
-  `--accent-display`, `--accent-gold`) for anything that carries meaning; dark
-  mode uses the literal brand hexes, which clear AA on navy.
-- `viewport.themeColor` in `src/app/layout.tsx` carries one value per scheme and
-  must track `--background`.
+The shared header and illustrated homepage use midnight blue in both modes.
+Reading surfaces follow the operating system. The icon gallery initially
+follows the same preference. Its Light and Dark controls only change the
+preview and never persist a setting. The palette lives in `src/app/globals.css`.
+Keep the viewport theme color in `layout.tsx` matched to the header.
 
 ## Brand assets
 
-`scripts/sync-brand-assets.mjs` is the only way these files should change — do
-not hand-edit the generated output.
+Run `yarn workspace @opencast/website sync-brand-assets` on macOS after an
+icon, illustration or hero phone change. This renders the iOS Default and Dark renditions
+of `OpenCast/Resources/AppIcon.icon` at 1024px with Icon Composer’s embedded
+`ictool`. Set `OPENCAST_ICTOOL` to its path for a nonstandard Xcode install.
+The similarly named tool on the xcrun path cannot export images.
 
-- Source of truth: `OpenCast/Resources/AppIcon.icon`, the same Icon Composer
-  document that produces the shipping iOS app icon.
-- Requires **macOS with Xcode 26+**, because the renderer is Icon Composer's
-  embedded `ictool` at
-  `/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool`.
-  (`xcrun ictool` is a different tool and cannot export images.) The generated
-  files are committed, so `yarn build` and `yarn deploy` do not need Xcode.
-- It renders the iOS `Default` and `Dark` renditions at 1024px into a temp
-  directory and downscales with Lanczos — rendering natively at 32px loses the
-  thin inner arc of the mark. Nothing 1024px is committed.
-- Outputs: `public/brand/icon-{light,dark}-{32,192}.png` (Default rendition for
-  light UI, Dark rendition for dark UI), `public/brand/apple-touch-icon-180.png`
-  (Default rendition, flattened onto the icon's own gradient because iOS
-  composites transparent corners against white), and `public/opengraph-image.jpg`
-  (1200×630, built from the Default render plus the committed Now Playing
-  screenshot). Promotional artwork always uses the Default rendition.
-- The social card crops the device out of the 464px framed screenshot using
-  `DEVICE_CROP`; re-measure it if the fastlane frame template changes.
+Commit the regenerated `public/brand/` and `public/opengraph-image.jpg`.
+The script downsamples the favicons, flattens the Apple touch icon onto
+navy and copies the nine light and dark @3x previews from the app's
+`AppIconPreviews` asset group. The 1200 × 630 social card uses the Default
+icon, desktop sunset and `public/tour/hero.webp`. Next.js gives the shared
+image a new URL when its contents change.
+
+To refresh the landscapes, export the Sunset, Portrait and Moonrise scenes
+from Blender as `twilight.png`, `portrait.png` and `nightfall.png`. Run
+`OPENCAST_LANDSCAPES=/absolute/path/to/renders yarn workspace @opencast/website sync-brand-assets`
+to resize the three renders for standard and high-density displays. A regular
+brand sync uses the existing WebP files.
+
+The stills also cover first paint, reduced motion, data saver and layer
+load failures. The moving scenes use the Blender passes in
+`public/brand/landscape/` and camera coordinates in
+`src/lib/landscape.generated.json` and `src/lib/stars.generated.json`.
+Refresh all three together after editing the landscape. The browser
+loads the relevant crop near the viewport and
+releases its layers when the section leaves that area.
+
+## Product tour
+
+- `sync-screenshots` regenerates the content-hashed WebP sources in
+  `public/screenshots/` and the TypeScript manifest from the uncaptioned
+  iPad Library grid. It uses the matching
+  Apple device frames in the fastlane fixtures. Set `SKIP_SCREENSHOT_SYNC=1`
+  to deploy with the committed assets when the capture inputs are unavailable.
+- The two iPhone stills in `public/tour/` are independent of App Store
+  screenshot updates. To refresh them, supply unframed 1320 × 2868 PNGs
+  named `hero.png` (Now Playing) and `up-next.png` (queue) in one directory
+  and run `OPENCAST_PHONE_STILLS=/absolute/path yarn workspace @opencast/website sync-screenshots`.
+- To refresh the four silent, captioned demos, run
+  `yarn workspace @opencast/website sync-films /absolute/path/to/gallery`
+  with ffmpeg installed. Use the gallery directory containing the individual
+  MP4 and PNG pairs for `a-jump`, `b-one-word`, `c-sound-lab` and `d-up-next`.
+  The script writes 590 × 1280 H.264 films and WebP posters to `public/tour/`.
+  It versions each pair by content in `src/lib/films.generated.ts`.
+  Commit the manifest and media together. Check the duration and text
+  alternatives against the cuts and verify playback on mobile and desktop.
+- The sound preview is an exact copy of the app's CC0 Vinyl Scratch cue.
+  It comes from Freesound sound 647583 by Espinho123, released under Creative Commons 0.
+  Keep media local and load it only on request.
 
 ## Layout notes
 
 - `worker/index.ts` — the entire dynamic surface (~60 lines). HTML responses get `cache-control: public, max-age=300`.
 - `wrangler.jsonc` `run_worker_first` — any **new top-level `public/` file or directory must be added to the negation list**, or the support host will swallow it into its 404 handling. `/_next/*` must stay negated.
 - `public/_headers` — immutable caching for `/_next/static/*`.
-- `vendor/apple-app-store-badges/` — Apple's official badge pack, stored in Git LFS (`git lfs pull` before copying, or you will ship a 130-byte pointer). `public/badges/app-store-badge-black.svg` and `-white.svg` are verbatim copies of the US-UK lockups; `AppStoreBadge.tsx` picks between them with `<picture>` per Apple's guidance (black on light, white on dark).
+- `vendor/apple-app-store-badges/` — Apple's official badge pack, stored in Git LFS (`git lfs pull` before copying, or you will ship a 130-byte pointer). `public/badges/app-store-badge-black.svg` and `-white.svg` are verbatim copies of the US-UK lockups; `AppStoreBadge.tsx` uses the white lockup against the dark illustrated background.
 - `public/brand/` — generated app-icon renditions; see [Brand assets](#brand-assets).
-- `public/screenshots/` — committed, content-hashed AVIF/WebP screenshots plus 2x PNG fallbacks, generated from the pinned fastlane renders by `scripts/sync-screenshots.mjs`.
+- `public/screenshots/` — generated responsive images. See [Product tour](#product-tour).
 - Copy on the support/privacy pages is the App Store–facing support contract and privacy policy (effective date June 21, 2026); change wording deliberately.
