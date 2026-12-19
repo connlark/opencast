@@ -1,5 +1,4 @@
 import { ArrowUpRight } from "lucide-react";
-import localFont from "next/font/local";
 import Image from "next/image";
 import { AppIcons } from "@/components/AppIcons";
 import { AppStoreBadge } from "@/components/AppStoreBadge";
@@ -11,14 +10,6 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { filmAssets } from "@/lib/films.generated";
 import { screenshotAssets } from "@/lib/screenshots.generated";
 import { githubURL } from "@/lib/site";
-
-const zillaSlab = localFont({
-  src: "./fonts/ZillaSlab-Bold-latin.woff2",
-  weight: "700",
-  display: "swap",
-  adjustFontFallback: "Times New Roman",
-  fallback: ["Georgia", "serif"],
-});
 
 const films = [
   {
@@ -70,7 +61,7 @@ function Hero() {
       </Landscape>
       <div className="site-shell hero-inner">
         <InlineFilm film={films[0]}>
-          <h1 id="headline" className={zillaSlab.className} aria-label="A word from our spon— Ad skipped.">
+          <h1 id="headline" aria-label="A word from our spon— Ad skipped.">
             <span className="opening-quote">“</span>A word from<br />
             our spon<svg className="skip-wave" aria-hidden="true" viewBox="0 0 130 87" fill="currentColor">
               <path d="M0 4 Q0 1 3 1 H19 Q22 1 22 4 L13 16 V84 H9 V16 Z" />

@@ -290,8 +290,9 @@ button { cursor: pointer; }
 .hero h1 {
   position: relative;
   font-size: 16.2cqw;
+  font-weight: 710;
   line-height: 0.91;
-  letter-spacing: -0.044em;
+  letter-spacing: -0.018em;
   white-space: nowrap;
 }
 
