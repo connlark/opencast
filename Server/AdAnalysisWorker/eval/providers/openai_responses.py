@@ -24,17 +24,23 @@ def usage_of(response):
 def answer_texts(response):
     if (
         response.get("status") != "completed"
-        or response.get("error")
-        or response.get("incomplete_details")
+        or response.get("error") is not None
+        or response.get("incomplete_details") is not None
     ):
         raise ValueError("Incomplete or refused OpenAI output")
-    return [
-        p["text"]
-        for m in response.get("output", [])
-        if m.get("type") == "message" and m.get("status") == "completed"
-        for p in m.get("content", [])
-        if p.get("type") == "output_text"
-    ]
+    texts = []
+    for item in response["output"]:
+        if not isinstance(item.get("type"), str) or item.get("status") not in (None, "completed"):
+            raise ValueError("Malformed or incomplete OpenAI output")
+        if item["type"] != "message":
+            continue
+        if item.get("status") != "completed" or not isinstance(item.get("content"), list):
+            raise ValueError("Incomplete OpenAI message")
+        for part in item["content"]:
+            if part.get("type") != "output_text" or not isinstance(part.get("text"), str):
+                raise ValueError("Refused or malformed OpenAI message")
+            texts.append(part["text"])
+    return texts
 
 
 def responses_payload(model, payload, effort, max_output):

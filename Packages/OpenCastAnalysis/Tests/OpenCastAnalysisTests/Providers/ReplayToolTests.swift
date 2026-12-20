@@ -6,6 +6,17 @@ import Testing
 
 @Suite("Replay tool live recording")
 struct ReplayToolTests {
+    @Test("Offline ad payloads use the selected model's effort unless overridden", arguments: [
+        ([], "high"), (["--thinking", "medium"], "medium"),
+    ])
+    func adEffort(options: [String], expected: String) async throws {
+        let path = TestSupport.repositoryRoot.appending(path: "Server/AdAnalysisWorker/eval/fixtures/promo-carousel.json")
+        let args = ["render", "--feature", "ads", "--fixture", path.path(), "--model", "gpt-6.1-terra"]
+        let result = try await execute(Arguments(args + options))
+        let payload = try #require(result["windows"]?.arrayValue?.first?["payload"])
+        #expect(payload["generationConfig"]?["thinkingConfig"]?["thinkingLevel"] == .string(expected))
+    }
+
     static func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory.appending(path: "opencast-replay-tool-\(UUID().uuidString)")
     }
@@ -247,11 +258,12 @@ extension ReplayToolTests {
     func measuredTimesNeverCollide() async throws {
         let directory = Self.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let request = try Self.generateRequest()
+        var request = try Self.generateRequest()
+        request.body = Data("{}".utf8)
         // The exchange's fixed numbers stay out of the key, so only a
         // measured time can collide: every other run of four digits is a
         // window of it.
-        let fixed = [((request.body?.count ?? 0) + 1) / 2, ProviderTestSupport.openAIEntry().maxOutputTokens, 200, 30, 0]
+        let fixed = [2050, ProviderTestSupport.openAIEntry().maxOutputTokens, 200, 30, 0]
             .map(String.init)
         let groups = (0..<10_000).map { String(format: "%04d", $0) }.filter { group in !fixed.contains { $0.contains(group) } }
         let key = try #require(AnalysisProviderKey("sk-" + "proj-" + groups.joined(separator: "x")))

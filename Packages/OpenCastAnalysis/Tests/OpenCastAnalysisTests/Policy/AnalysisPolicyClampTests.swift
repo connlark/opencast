@@ -61,14 +61,12 @@ struct ClampCase: Sendable, CustomTestStringConvertible {
             "features.chapters_summary.allowed_models.max_output_tokens",
             reported: "features.chapters_summary.allowed_models[0].max_output_tokens"
         ) { bundle, value in
-            bundle.features.chaptersSummary.allowedModels = [bundle.features.adDetection.qualifiedModels[0]]
             bundle.features.chaptersSummary.allowedModels[0].maxOutputTokens = Int(value)
         },
         ClampCase(
             "features.chapters_summary.allowed_models.per_call_timeout_seconds",
             reported: "features.chapters_summary.allowed_models[0].per_call_timeout_seconds"
         ) { bundle, value in
-            bundle.features.chaptersSummary.allowedModels = [bundle.features.adDetection.qualifiedModels[0]]
             bundle.features.chaptersSummary.allowedModels[0].perCallTimeoutSeconds = Int(value)
             bundle.features.chaptersSummary.allowedModels[0].runBudgetSeconds = 600
         },
@@ -76,7 +74,6 @@ struct ClampCase: Sendable, CustomTestStringConvertible {
             "features.chapters_summary.allowed_models.run_budget_seconds",
             reported: "features.chapters_summary.allowed_models[0].run_budget_seconds"
         ) { bundle, value in
-            bundle.features.chaptersSummary.allowedModels = [bundle.features.adDetection.qualifiedModels[0]]
             bundle.features.chaptersSummary.allowedModels[0].perCallTimeoutSeconds = 10
             bundle.features.chaptersSummary.allowedModels[0].runBudgetSeconds = Int(value)
         },

@@ -19,6 +19,7 @@ from .workers_ai import WorkersAIAdapter
 _ADAPTERS = [
     GeminiAdapter("gemini-3.5-flash"),
     GeminiAdapter("gemini-3.8-flash"),
+    GeminiAdapter("gemini-helium"),
     GeminiAdapter("gemini-4-hydrogen"),
     GeminiAdapter("gemini-4-neon"),
     GeminiAdapter("gemini-4-argon"),

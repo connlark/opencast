@@ -19,8 +19,9 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
     /// Read-only and held for the life of the process, which runs one session and exits.
     private let database: OpaquePointer
     private let includesCategories: Bool
+    private let exactDurations: Bool
 
-    init(path: String, referenceDay: PlaylistBuilderDay?, includesCategories: Bool) throws {
+    init(path: String, referenceDay: PlaylistBuilderDay?, includesCategories: Bool, exactDurations: Bool = false) throws {
         var handle: OpaquePointer?
         guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle else {
             sqlite3_close(handle)
@@ -28,6 +29,7 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
         }
         database = handle
         self.includesCategories = includesCategories
+        self.exactDurations = exactDurations
         var meta: [String: String] = [:]
         for row in try Self.rows(handle, "SELECT key, value FROM meta", []) {
             if case .text(let key) = row[0], case .text(let value) = row[1] { meta[key] = value }
@@ -83,7 +85,7 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
             "SELECT \(Self.columns), \(about) FROM episodes e WHERE \(filter.sql) ORDER BY \(order) LIMIT ? OFFSET ?",
             filter.values
         )
-        return Page(rows: rows.map { Self.episode($0, about: $0[6].text) }, total: total)
+        return Page(rows: rows.map { episode($0, about: $0[6].text) }, total: total)
     }
 
     func search(_ text: String, _ query: Query) async -> Page? {
@@ -105,7 +107,7 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
             filter.values
         )
         return Page(
-            rows: rows.map { Self.episode($0, about: Self.snippet(about: $0[6].text ?? "", notes: $0[7].text ?? "", words: words)) },
+            rows: rows.map { episode($0, about: Self.snippet(about: $0[6].text ?? "", notes: $0[7].text ?? "", words: words)) },
             total: total
         )
     }
@@ -117,7 +119,7 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
             "SELECT \(Self.columns), CASE WHEN e.about != '' THEN e.about ELSE e.notes END FROM episodes e WHERE e.id IN (\(marks))",
             episodes.map(Value.integer)
         )
-        let found = Dictionary(rows.map { ($0[0].integer ?? 0, Self.episode($0, about: $0[6].text)) }) { first, _ in first }
+        let found = Dictionary(rows.map { ($0[0].integer ?? 0, episode($0, about: $0[6].text)) }) { first, _ in first }
         return episodes.compactMap { found[$0] }
     }
 
@@ -179,7 +181,7 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
         let shown = min(limit, rule.limit ?? limit)
         filter.values.append(.integer(shown))
         let rows = query("SELECT \(Self.columns), NULL FROM episodes e WHERE \(filter.sql) ORDER BY \(order) LIMIT ?", filter.values)
-        return Page(rows: rows.map { Self.episode($0, about: nil) }, total: min(matching, rule.limit ?? matching))
+        return Page(rows: rows.map { episode($0, about: nil) }, total: min(matching, rule.limit ?? matching))
     }
 
     // MARK: Evaluation keys
@@ -191,7 +193,7 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
         let marks = episodes.map { _ in "?" }.joined(separator: ",")
         let rows = query(
             """
-            SELECT e.id, e.eval_key, s.eval_key, e.title, e.published_day, e.duration_seconds / 60, e.state
+            SELECT e.id, e.eval_key, s.eval_key, e.title, e.published_day, e.duration_seconds, e.state
             FROM episodes e JOIN shows s ON s.id = e.show_id WHERE e.id IN (\(marks))
             """,
             episodes.map(Value.integer)
@@ -206,7 +208,10 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
                 JSONMember("title", .string(row[3].text ?? "")),
             ]
             if let day = row[4].text { members.append(JSONMember("date", .string(day))) }
-            if let minutes = row[5].integer { members.append(JSONMember("minutes", .integer(minutes))) }
+            if let seconds = row[5].integer, seconds > 0 {
+                members.append(JSONMember("minutes", .integer(seconds / 60)))
+                members.append(JSONMember("duration_seconds", .integer(seconds)))
+            }
             members.append(JSONMember("state", .string(row[6].text ?? "")))
             return .object(members)
         }
@@ -226,17 +231,20 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
 
     // MARK: Rows
 
-    private static let columns = "e.id, e.show_id, e.title, e.published_day, e.duration_seconds / 60, e.state"
+    private static let columns = "e.id, e.show_id, e.title, e.published_day, e.duration_seconds, e.state"
 
-    private static func episode(_ row: [Value], about: String?) -> Episode {
-        Episode(
+    private func episode(_ row: [Value], about: String?) -> Episode {
+        // The engine adds integer lengths unchanged. Replay converts its output back to
+        // minutes only after summation, before either recording it or sending it.
+        let length = row[4].integer.flatMap { $0 > 0 ? (exactDurations ? $0 : $0 / 60) : nil }
+        return Episode(
             ref: row[0].integer ?? 0,
             show: row[1].integer ?? 0,
             title: row[2].text ?? "",
             day: row[3].text.flatMap(PlaylistBuilderDay.init(iso:)),
-            minutes: row[4].integer,
+            minutes: length,
             state: row[5].text.flatMap(PlaylistBuilderListeningState.init(rawValue:)) ?? .unplayed,
-            about: about.map { String($0.prefix(maximumAboutCharacters)) }
+            about: about.map { String($0.prefix(Self.maximumAboutCharacters)) }
         )
     }
 

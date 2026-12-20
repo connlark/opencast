@@ -319,9 +319,14 @@ def ask(model, state_text_or_request, questions, key_text, ledger, out_dir, cont
 
     for index, page in enumerate(pages):
         tokens = adapter.reserve_tokens(page["body"], page["questions"])
-        ident = ledger.reserve(model, tokens, 1, {**context, "page": index})
         if adapter.rate_limiter:
             adapter.rate_limiter.wait()
+        try:
+            ident = ledger.reserve(model, tokens, 1, {**context, "page": index})
+        except (ValueError, RuntimeError) as exc:
+            errors.append(safe_error(exc, key_text, secrets))
+            archive()
+            raise
         start = time.monotonic()
         try:
             raw = adapter.call(page["body"], creds)
@@ -339,11 +344,11 @@ def ask(model, state_text_or_request, questions, key_text, ledger, out_dir, cont
         elapsed = time.monotonic() - start
         latency += elapsed
         vendor.append(raw)
-        page_answers, usage, error = adapter.normalise(raw, page["questions"])
-        answers.update(page_answers)
         try:
-            ledger.finish(ident, "settled" if usage else "ambiguous", usage=usage)
-        except (ValueError, TypeError):
+            page_answers, usage, error = adapter.normalise(raw, page["questions"])
+            answers.update(page_answers)
+            entry = ledger.finish(ident, "settled" if usage else "ambiguous", usage=usage)
+        except (ValueError, TypeError, KeyError, AttributeError):
             ledger.finish(ident, "ambiguous", error="Invalid usage metadata")
             archive()
             raise
@@ -366,7 +371,7 @@ def ask(model, state_text_or_request, questions, key_text, ledger, out_dir, cont
             raise RuntimeError("Missing usage; reservation retained, stopping")
         for k in total:
             total[k] += usage.get(k, 0) or 0
-        if any(e.get("reservation_exceeded") for e in ledger.snapshot()["entries"]):
+        if entry.get("reservation_exceeded"):
             archive()
             raise RuntimeError("Provider exceeded reservation; stopping")
     archive()

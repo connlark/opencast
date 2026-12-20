@@ -169,9 +169,68 @@ class CompareFrontierTest(unittest.TestCase):
         self.assertEqual(runs[1]["whole_pod_misses"], [])
         row = cf.aggregate("c", runs)
         self.assertEqual(row["whole_pod_misses"], 1)
+        self.assertEqual(row["withheld_pods"], 2)
         self.assertEqual(row["complete_pct"], 50.0)
         self.assertIn("missed whole pods: sn1094 13-15 (1/1)", row["what_it_got_wrong"])
         self.assertIn("no result on 1/2 runs: sn1094 1/2 (v3_break_duration)", row["what_it_got_wrong"])
+
+    def test_duplicate_evidence_cannot_fill_two_slots(self):
+        reply = dict(gemini_response([]), responseId="same")
+        first = self.tree.run("r1", "sn1094", 1, [], response=reply)
+        second = self.tree.run("r2", "sn1094", 1, [], response=reply)
+        with self.assertRaisesRegex(ValueError, "duplicate label"):
+            cf.build([("a", [first])], [("a", [second])], self.tree.manifest)
+        with self.assertRaisesRegex(ValueError, "duplicate source"):
+            cf.build([("a", [first, first])], [], self.tree.manifest)
+        with self.assertRaisesRegex(ValueError, "duplicate response"):
+            cf.build([("a", [first, second])], [], self.tree.manifest)
+
+    def test_mixed_settings_and_partial_qualification(self):
+        first = self.tree.run("r1", "sn1094", 1, [])
+        second = self.tree.run("r2", "sn1094", 1, [], model="gemini-4-hydrogen")
+        with self.assertRaisesRegex(ValueError, "mixed"):
+            cf.build([("a", [first, second])], [], self.tree.manifest)
+        with self.assertRaisesRegex(ValueError, "adjudicated"):
+            cf.build([("a", [first])], [], self.tree.manifest, qualify=True)
+
+    def test_half_coverage_threshold_uses_unrounded_time(self):
+        self.tree.run("c", "sn1094", 1, [dict(span(3, 5), end_time=19.9999), span(13, 15)])
+        (run,) = self.judged("c")
+        self.assertEqual(run["whole_pod_misses"], [[3, 5]])
+
+    def test_only_the_exact_mixed_segment_earns_p21(self):
+        request = {"segments": [
+            {"id": 818, "start": 0, "end": 7, "text": "editorial"},
+            {"id": 1118, "start": 10, "end": 17, "text": "mixed"},
+        ]}
+        truth = {"negatives": [[818, 818], [1118, 1118]]}
+        def sole(zones):
+            return cf.ad_scoring.review("sn1085", request, truth, {"zones": zones})["sole_p21"]
+
+        self.assertTrue(sole([[10, 17]]))
+        self.assertFalse(sole([[0, 7]]))
+        self.assertFalse(sole([[0, 0.1], [10, 17]]))
+        self.assertFalse(sole([[10, 16]]))
+
+    def test_unknown_interior_speech_and_elapsed_gap_are_separate(self):
+        self.tree.run("c", "sn1094", 1, [span(3, 15)])
+        self.manifest["fixtures"]["sn1094"]["request"]["segments"][4]["start"] = 43
+        (run,) = self.judged("c")
+        self.assertEqual(run["review"]["unknown_ids"], [9, 11])
+        self.assertEqual(run["review"]["unknown_segment_s"], 17)
+        self.assertEqual(run["review"]["outside_gap_s"], 3)
+
+    def test_frozen_rates_and_no_write_forecast(self):
+        usage = dict(GEMINI_USAGE, write=1000)
+        tag = self.tree.run("c", "sn1094", 1, [], model="gemini-4-hydrogen", calls=[{"usage": usage}])
+        path = tag / "sn1094-1" / "summary.json"
+        summary = json.loads(path.read_text())
+        summary["prices"] = {"per_million": {"input": 3, "cached": 1, "output": 10, "write": 7}}
+        path.write_text(json.dumps(summary))
+        (run,) = self.judged("c")
+        self.assertAlmostEqual(run["cost_uncached_usd"], 0.005)
+        self.assertAlmostEqual(run["forecast"]["2027-01-12"]["no_write"], 0.003)
+        self.assertAlmostEqual(run["forecast"]["2027-01-12"]["all_written"], 0.003375)
 
     def test_non_stop_malformed_leak(self):
         leaked = dict(span(3, 5), reason="extra")

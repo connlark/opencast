@@ -28,22 +28,12 @@ pub const SIGNATURE_KEY_ID: &str = "opencast-remote-models-2026-07";
 pub const PINNED_PUBLIC_KEY_HEX: &str =
     "795f50cc77f7e9723687492643cb3a99a1c5b1c4d145ab75ce2576d4d955d028";
 
-/// The OpenAI golden model: qualified for ad detection on the golden suite at
-/// medium reasoning effort, with the Gemini entry's timeouts, and for
-/// Chapters & Summary on device beside [`CHAPTERS_GOOGLE_MODEL`].
-pub const OPENAI_GOLDEN_MODEL: &str = "gpt-6.1-sol";
-pub const OPENAI_GOLDEN_LABEL: &str = "GPT-6.1 Sol";
-pub const OPENAI_GOLDEN_THINKING: &str = "medium";
-/// Picker labels for the Gemini ids the bundle can name. A new model id in
-/// `policy::V3_MODEL` fails generation until it has a label here.
-const GOOGLE_LABELS: &[(&str, &str)] = &[
-    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
-    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+const TERRA_MODEL: &str = "gpt-6.1-terra";
+pub(crate) const SOL_MODEL: &str = "gpt-6.1-sol";
+const ADDITIONAL_MODELS: &[(&str, &str, &str)] = &[
+    ("google", "gemini-4-hydrogen", "medium"),
+    ("openai", SOL_MODEL, "medium"),
 ];
-/// Gemini models offered beside the default Gemini entry in both features, with
-/// their qualified thinking level and the default entry's output cap, timeouts
-/// and run budget. An empty list offers only the default entries.
-pub const GOOGLE_ADDITIONAL_MODELS: &[(&str, &str)] = &[("gemini-4-hydrogen", "medium")];
 
 /// Display order. Only the cards of offered models are emitted.
 const MODEL_CARDS: &[CardCopy] = &[
@@ -51,10 +41,13 @@ const MODEL_CARDS: &[CardCopy] = &[
         provider: "google",
         model_id: "gemini-3.8-flash",
         price: "About 6¢ an episode. About 12¢ from 1 January 2027.",
-        strengths: &["Lowest cost today.", "The model opencast has used longest."],
+        strengths: &[
+            "Costs less than Hydrogen until January.",
+            "The model opencast has used longest.",
+        ],
         weaknesses: &[
             "Slowest: an episode can take a few minutes.",
-            "Its price doubles in January.",
+            "Can skip conversation between promos.",
         ],
     },
     CardCopy {
@@ -72,7 +65,17 @@ const MODEL_CARDS: &[CardCopy] = &[
     },
     CardCopy {
         provider: "openai",
-        model_id: OPENAI_GOLDEN_MODEL,
+        model_id: TERRA_MODEL,
+        price: "About 4¢ an episode.",
+        strengths: &["Lowest cost in our tests.", "Writes clear summaries."],
+        weaknesses: &[
+            "Some chapters start early.",
+            "Can skip conversation between promos.",
+        ],
+    },
+    CardCopy {
+        provider: "openai",
+        model_id: SOL_MODEL,
         price: "About 6¢ an episode.",
         strengths: &["Fast.", "Caught every ad in testing."],
         weaknesses: &["Also skips plugs for a show's own products."],
@@ -335,53 +338,25 @@ pub fn generate(inputs: &GenerationInputs) -> Result<AnalysisPolicyBundle, Strin
     let gemini = ModelEntry {
         provider: "google".to_string(),
         model_id: ad_policy::V3_MODEL.to_string(),
-        label: google_label(ad_policy::V3_MODEL)?.to_string(),
+        label: model_label("google", ad_policy::V3_MODEL)?.to_string(),
         thinking: ad_policy::V3_THINKING.to_string(),
         max_output_tokens: ad_prompt::GEMINI_MAX_OUTPUT_TOKENS,
         per_call_timeout_seconds: ad_policy::V3_MAX_CALL_SECONDS,
         run_budget_seconds: ad_policy::V3_EXECUTION_SECONDS,
     };
-    let sol = ModelEntry {
-        provider: "openai".to_string(),
-        model_id: OPENAI_GOLDEN_MODEL.to_string(),
-        label: OPENAI_GOLDEN_LABEL.to_string(),
-        thinking: OPENAI_GOLDEN_THINKING.to_string(),
-        ..gemini.clone()
-    };
-
-    // Chapters & Summary entries carry the Chapters worker's output cap,
-    // first-call timeout and run budget, the settings they were qualified
-    // with.
     let chapters_gemini = ModelEntry {
         provider: "google".to_string(),
         model_id: CHAPTERS_GOOGLE_MODEL.to_string(),
-        label: google_label(CHAPTERS_GOOGLE_MODEL)?.to_string(),
+        label: model_label("google", CHAPTERS_GOOGLE_MODEL)?.to_string(),
         thinking: CHAPTERS_THINKING.to_string(),
         max_output_tokens: chapters_prompt::GEMINI_MAX_OUTPUT_TOKENS,
         per_call_timeout_seconds: chapters_retry::GEMINI_CALL_TIMEOUT_MEDIUM_SECONDS,
         run_budget_seconds: chapters_retry::ANALYSIS_RUN_BUDGET_SECONDS,
     };
-    let chapters_sol = ModelEntry {
-        provider: "openai".to_string(),
-        model_id: OPENAI_GOLDEN_MODEL.to_string(),
-        label: OPENAI_GOLDEN_LABEL.to_string(),
-        ..chapters_gemini.clone()
-    };
-    let additional_google = |default: &ModelEntry| -> Result<Vec<ModelEntry>, String> {
-        GOOGLE_ADDITIONAL_MODELS
-            .iter()
-            .map(|(model_id, thinking)| {
-                Ok(ModelEntry {
-                    model_id: (*model_id).to_string(),
-                    label: google_label(model_id)?.to_string(),
-                    thinking: (*thinking).to_string(),
-                    ..default.clone()
-                })
-            })
-            .collect()
-    };
-    let ad_additional = additional_google(&gemini)?;
-    let chapters_additional = additional_google(&chapters_gemini)?;
+    let ad_terra = gemini.with_model("openai", TERRA_MODEL, "high")?;
+    let chapters_terra = chapters_gemini.with_model("openai", TERRA_MODEL, CHAPTERS_THINKING)?;
+    let ad_additional = gemini.additional_models()?;
+    let chapters_additional = chapters_gemini.additional_models()?;
 
     let mut bundle = AnalysisPolicyBundle {
         schema_version: SCHEMA_VERSION,
@@ -410,7 +385,7 @@ pub fn generate(inputs: &GenerationInputs) -> Result<AnalysisPolicyBundle, Strin
                     attempts: ad_policy::V3_REPAIR_ATTEMPTS,
                     feedback_bytes: promo_v3::MAX_REPAIR_FEEDBACK_BYTES,
                 },
-                qualified_models: vec![gemini.clone(), sol],
+                qualified_models: vec![gemini.clone(), ad_terra],
                 additional_models: ad_additional,
             },
             chapters_summary: ChaptersSummary {
@@ -430,7 +405,7 @@ pub fn generate(inputs: &GenerationInputs) -> Result<AnalysisPolicyBundle, Strin
                     min: chapters_validation::MIN_CHAPTERS_FLOOR,
                     seconds_per_chapter: chapters_validation::CHAPTER_SECONDS_PER_CHAPTER,
                 },
-                allowed_models: vec![chapters_gemini, chapters_sol],
+                allowed_models: vec![chapters_gemini, chapters_terra],
                 additional_models: chapters_additional,
             },
             playlist_builder: inputs
@@ -928,12 +903,33 @@ pub fn valid_model_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-pub(crate) fn google_label(model_id: &str) -> Result<&'static str, String> {
-    GOOGLE_LABELS
-        .iter()
-        .find(|(id, _)| *id == model_id)
-        .map(|(_, label)| *label)
-        .ok_or_else(|| format!("no picker label for {model_id}"))
+impl ModelEntry {
+    fn with_model(&self, provider: &str, model_id: &str, thinking: &str) -> Result<Self, String> {
+        Ok(Self {
+            provider: provider.to_string(),
+            model_id: model_id.to_string(),
+            label: model_label(provider, model_id)?.to_string(),
+            thinking: thinking.to_string(),
+            ..self.clone()
+        })
+    }
+
+    fn additional_models(&self) -> Result<Vec<Self>, String> {
+        ADDITIONAL_MODELS
+            .iter()
+            .map(|(provider, id, thinking)| self.with_model(provider, id, thinking))
+            .collect()
+    }
+}
+
+pub(crate) fn model_label(provider: &str, model_id: &str) -> Result<&'static str, String> {
+    match (provider, model_id) {
+        ("google", "gemini-3.8-flash") => Ok("Gemini 3.8 Flash"),
+        ("google", "gemini-4-hydrogen") => Ok("Gemini 4 Hydrogen"),
+        ("openai", TERRA_MODEL) => Ok("GPT-6.1 Terra"),
+        ("openai", SOL_MODEL) => Ok("GPT-6.1 Sol"),
+        _ => Err(format!("no picker label for {provider} {model_id}")),
+    }
 }
 
 /// The rules text the chapters worker renders before its per-request header.

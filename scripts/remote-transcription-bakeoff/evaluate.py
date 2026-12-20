@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import re
+import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -98,15 +99,17 @@ def document_words(document: dict) -> list[Word]:
 
 def remote_word_objects(payload: dict) -> tuple[list[dict], int, str]:
     result = payload.get("result", {})
-    if isinstance(result.get("words"), list):
-        return result["words"], 0, "result.words"
-    if isinstance(result.get("segments"), list):
+    if isinstance(result.get("segments"), list) and (
+        not isinstance(result.get("words"), list) or any("words" in s for s in result["segments"])
+    ):
         segments = result["segments"]
         return (
             [word for segment in segments for word in segment.get("words", [])],
             len(segments),
             "result.segments[].words",
         )
+    if isinstance(result.get("words"), list):
+        return result["words"], 0, "result.words"
     try:
         alternatives = result["results"]["channels"][0]["alternatives"]
         words = alternatives[0]["words"]
@@ -131,6 +134,27 @@ def remote_chunk_words(payload: dict, offset: float) -> tuple[list[Word], int, s
             )
         )
     return words, native_segment_count, word_path
+
+
+def raw_health(payload: dict, duration: float) -> dict:
+    native, _, _ = remote_word_objects(payload)
+    valid = []
+    missing = nonfinite = 0
+    for item in native:
+        lo, hi = item.get("start"), item.get("end")
+        if type(lo) not in (float, int) or type(hi) not in (float, int):
+            missing += 1
+        elif not math.isfinite(lo) or not math.isfinite(hi):
+            nonfinite += 1
+        else:
+            valid.append(Word("", lo, hi))
+    return {**timestamp_health(valid, 0, duration), "missingTimes": missing,
+            "nonfiniteValues": nonfinite, "nativeWords": len(native)}
+
+
+def worker_stitch(bridge: Path, chunks: list[dict], overlap: float, duration: float) -> dict:
+    body = json.dumps(dict(chunks=chunks, overlap=overlap, duration=duration), allow_nan=False)
+    return json.loads(subprocess.check_output([bridge], input=body, text=True))
 
 
 def percentile(values: list[float], proportion: float) -> float | None:
@@ -355,7 +379,7 @@ def enrich_seams(seams: list[dict], stitched: list[Word], truth: list[Word]) -> 
         seam["tenSecondAlignment"] = local_edits
         seam["referenceWordsInEstimatedBoundaryGap"] = reference_words_in_gap
         seam["omissionFlag"] = bool(gap is not None and gap > 1.5 and reference_words_in_gap > 0)
-        seam["duplicateFlag"] = seam["duplicateWordsAfterStitch"] >= 3
+        seam["duplicateFlag"] = seam["duplicateWordsAfterStitch"] > 0
         seam["discontinuityFlag"] = bool(
             seam["timestampStartOrderReversal"]
             or seam["omissionFlag"]
@@ -370,17 +394,21 @@ def timing_drift(reference: list[Word], hypothesis: list[Word]) -> dict:
         reference_index[gram].append(reference[index + 1].midpoint)
     unique_reference = {gram: times[0] for gram, times in reference_index.items() if len(times) == 1}
     signed: list[float] = []
+    displaced = []
     for index in range(len(hypothesis) - 2):
         gram = tuple(word.token for word in hypothesis[index : index + 3])
         reference_time = unique_reference.get(gram)
         if reference_time is None:
             continue
         delta = hypothesis[index + 1].midpoint - reference_time
-        if abs(delta) <= 15:
-            signed.append(delta)
+        signed.append(delta)
+        if abs(delta) > 0.5:
+            displaced.append((round(delta, 3), round(reference_time, 3)))
     absolute = [abs(value) for value in signed]
     return {
-        "method": "unique normalized trigram anchors within 15 seconds",
+        "method": "normalized trigrams unique in the reference",
+        "overHalfSecond": len(displaced),
+        "worstOffsetsAndReferenceSeconds": sorted(displaced, key=lambda pair: -abs(pair[0]))[:10],
         "anchorCount": len(signed),
         "signedMedianSeconds": round_optional(percentile(signed, 0.5)),
         "absoluteMedianSeconds": round_optional(percentile(absolute, 0.5)),
@@ -428,11 +456,20 @@ def evaluate_remote(
     truth_words: list[Word],
     local_wer: float,
     overlap_seconds: float,
+    bridge: Path | None = None,
 ) -> dict:
     run = json.loads(run_path.read_text())
-    if run.get("sourceSHA256") != manifest["source"]["sha256"]:
+    if run.get("sourceSHA256", run.get("source")) != manifest["source"]["sha256"]:
         raise ValueError(f"run source hash does not match manifest: {run_path}")
     manifest_by_index = {chunk["index"]: chunk for chunk in manifest["chunks"]}
+    if sorted(r["chunkIndex"] for r in run["records"]) != list(range(len(manifest["chunks"]))):
+        raise ValueError("expected exactly one successful record per source chunk")
+    audio_duration = float(manifest["source"]["durationSeconds"])
+    turbo = run["model"] == "@cf/openai/whisper-large-v3-turbo"
+    if turbo and not bridge:
+        raise ValueError("Turbo requires --worker-bridge for current stitching")
+    inputs = []
+    languages = set()
     chunks: list[tuple[dict, list[Word]]] = []
     native_segment_count = 0
     word_paths: set[str] = set()
@@ -443,8 +480,23 @@ def evaluate_remote(
         chunk = manifest_by_index[record["chunkIndex"]]
         if record.get("chunkSHA256") != chunk["sha256"]:
             raise ValueError(f"chunk hash does not match manifest: {record['chunkIndex']}")
-        raw_path = Path(record["rawOutputPath"])
+        if (record.get("model", run["model"]) != run["model"]
+                or record.get("sourceSHA256", manifest["source"]["sha256"]) != manifest["source"]["sha256"]
+                or record["requestedStartSeconds"] != chunk["requestedStartSeconds"]
+                or record.get("requestedDurationSeconds", chunk["requestedDurationSeconds"]) != chunk["requestedDurationSeconds"]
+                or record["audioDurationSeconds"] != chunk["actualDurationSeconds"]):
+            raise ValueError("chunk does not match model or interval")
+        languages.add(record.get("language", record.get("requestSettings", {}).get("language", "en")))
+        raw_path = run_path.parent / f"chunk-{chunk['index']:04d}.json"
+        expected = record["attempts"][-1].get("responseSHA256")
+        if expected and file_sha256(raw_path) != expected:
+            raise ValueError("response digest mismatch")
         payload = json.loads(raw_path.read_text())
+        raw = raw_health(payload, chunk["actualDurationSeconds"])
+        if turbo and not isinstance(payload["result"].get("segments"), list):
+            raise ValueError("worker requires segmented Turbo output")
+        if raw["missingTimes"] or raw["nonfiniteValues"]:
+            raise ValueError(f"unusable raw timestamps on chunk {chunk['index']}: {raw}")
         words, segment_count, word_path = remote_chunk_words(
             payload,
             float(chunk["requestedStartSeconds"]),
@@ -452,23 +504,43 @@ def evaluate_remote(
         native_segment_count += segment_count
         word_paths.add(word_path)
         lower = float(chunk["requestedStartSeconds"])
-        upper = lower + float(chunk["actualDurationSeconds"])
+        upper = min(audio_duration, lower + float(chunk["requestedDurationSeconds"]))
+        inputs.append(dict(start=lower, end=upper, response=payload["result"], repairs=record.get("repairs", [])))
         per_chunk_health.append(
             {
                 "chunkIndex": chunk["index"],
-                **timestamp_health(words, lower, upper),
+                **raw,
             }
         )
         chunks.append((chunk, words))
     stitched, seams = stitch_chunks(chunks, overlap_seconds)
+    if len(languages) != 1 or ("language" in run and run["language"] not in languages):
+        raise ValueError("mixed language settings")
+    worker = None
+    if turbo:
+        worker = worker_stitch(bridge, inputs, overlap_seconds, audio_duration)
+        stitched = [token for s in worker.pop("segments") for w in s["words"]
+                    for token in expand_word(w["text"], w["start"], w["end"])]
+        for seam in seams:
+            boundary = seam["ownershipBoundarySeconds"]
+            left = [w for w in stitched if w.midpoint < boundary]
+            right = [w for w in stitched if w.midpoint >= boundary]
+            gap = right[0].start - left[-1].end if left and right else None
+            seam.update(
+                midpointDuplicateWords=seam["duplicateWordsAfterStitch"],
+                duplicateWordsAfterStitch=suffix_prefix_duplicate([w.token for w in left], [w.token for w in right]),
+                leftWordEndSeconds=left[-1].end if left else None,
+                rightWordStartSeconds=right[0].start if right else None,
+                boundaryGapSeconds=round_optional(gap),
+                timestampStartOrderReversal=bool(left and right and right[0].start + 0.001 < left[-1].start),
+            )
     enrich_seams(seams, stitched, truth_words)
-    audio_duration = float(manifest["source"]["durationSeconds"])
     metrics = transcript_metrics(stitched, truth_words, audio_duration)
     candidate_wer = metrics["wordErrorRate"]["wer"]
-    request_audio_seconds = sum(float(record["audioDurationSeconds"]) for record in run["records"])
-    total_wall = sum(float(record["wallSecondsIncludingUpload"]) for record in run["records"])
-    request_count = sum(int(record["requestCount"]) for record in run["records"])
-    retry_count = sum(int(record["retryCount"]) for record in run["records"])
+    request_audio_seconds = sum(float(r["audioDurationSeconds"]) * len(r["attempts"]) for r in run["records"])
+    total_wall = sum(a.get("wallSecondsIncludingUpload", 0) for r in run["records"] for a in r["attempts"])
+    request_count = sum(len(r["attempts"]) for r in run["records"])
+    retry_count = request_count - len(run["records"])
     model = run["model"]
     estimated_neurons = request_audio_seconds / 60 * NEURONS_PER_AUDIO_MINUTE[model]
     exact_backend_cost = estimated_neurons / 1000 * WORKERS_AI_DOLLARS_PER_THOUSAND_NEURONS
@@ -477,19 +549,22 @@ def evaluate_remote(
             "runPath": str(run_path),
             "runSHA256": file_sha256(run_path),
             "model": model,
-            "relativeWERImprovementVersusLocalTiny": round((local_wer - candidate_wer) / local_wer, 6),
+            "language": languages.pop(),
+            "worker": worker,
+            "relativeWERImprovementVersusLocalTiny": round((local_wer - candidate_wer) / local_wer, 6) if local_wer else None,
             "nativeSegmentCount": native_segment_count,
             "nativeWordTimestampPath": sorted(word_paths),
             "requestMetrics": {
                 "logicalChunkCount": len(run["records"]),
                 "requestCountIncludingRetries": request_count,
+                "recordedRepairsOutsideRequestTotals": sum(len(r.get("repairs", [])) for r in run["records"]),
                 "retryCount": retry_count,
                 "failureCount": sum(not record["success"] for record in run["records"]),
                 "requestAudioSecondsIncludingOverlap": round(request_audio_seconds, 6),
                 "wallSecondsIncludingUpload": round(total_wall, 6),
                 "sequentialRTFAgainstRequestAudio": round(total_wall / request_audio_seconds, 6),
                 "sequentialRTFAgainstSourceDuration": round(total_wall / audio_duration, 6),
-                "publishedRoundedCostDollars": round(float(run["estimatedPublishedCostDollars"]), 6),
+                "publishedRoundedCostDollars": run.get("estimatedPublishedCostDollars", run.get("costAtPublishedPrice")),
                 "pricingNeuronEstimate": round(estimated_neurons, 3),
                 "pricingDerivedCostDollars": round(exact_backend_cost, 6),
                 "observedBilledNeurons": None,
@@ -527,10 +602,13 @@ def main() -> None:
     parser.add_argument("--local-baseline", required=True, type=Path)
     parser.add_argument("--candidate", action="append", required=True, type=parse_candidate)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--worker-bridge", type=Path)
     args = parser.parse_args()
 
     manifest = json.loads(args.manifest.read_text())
     truth_document = json.loads(args.truth.read_text())
+    if len(dict(args.candidate)) != len(args.candidate):
+        parser.error("duplicate candidate name")
     truth_words = document_words(truth_document)
     source_sha = manifest["source"]["sha256"]
     audio_duration = float(manifest["source"]["durationSeconds"])
@@ -543,6 +621,7 @@ def main() -> None:
             truth_words,
             local["wordErrorRate"]["wer"],
             overlap_seconds,
+            args.worker_bridge,
         )
         for label, run_path in args.candidate
     }
@@ -562,7 +641,7 @@ def main() -> None:
             "wordCount": len(truth_words),
         },
         "stitching": {
-            "method": "timestamp-midpoint ownership across the encoded overlap",
+            "method": "worker stitch-v3 for Turbo, midpoint comparison for other providers",
             "overlapSeconds": overlap_seconds,
         },
         "localTiny": local,

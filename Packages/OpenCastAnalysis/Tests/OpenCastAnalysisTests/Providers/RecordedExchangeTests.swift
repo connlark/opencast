@@ -64,7 +64,8 @@ struct RecordedExchangeTests {
     @Test("OpenAI: the recorded request is the mapped Responses body, and the recorded answer replays to the same spans")
     func openAI() async throws {
         let recorded = try Self.recorded("openai-carousel-success.json")
-        let model = ProviderTestSupport.openAIEntry()
+        let snapshot = AnalysisPolicySnapshot(bundle: .baked, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
+        let model = try #require(snapshot.adDetection(model: .init(provider: .openai, modelID: "gpt-6.1-sol"))?.model)
         let client = ScriptedHTTPClient([.respond(recorded.response)])
         let transport = try ProviderTestSupport.openAITransport(client)
         let request = try #require(transport.generateRequest(try ProviderTestSupport.adWindowRequest(model: model)))

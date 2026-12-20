@@ -16,7 +16,7 @@ import secret_scan
 from budget import PRICES, Ledger
 from providers import MODELS, SUPPORTED_THINKING, adapter_for, adapter_recognizing, sanitize, systemone
 from providers.base import ContextExceeded, RateLimiter, safe_error
-from test_eval import GOLDEN_CANONICAL, FakeHTTP
+from test_eval import GOLDEN_CANONICAL, GOLDEN_GEMINI_DOC, FakeHTTP
 
 CF_KEY = json.dumps(
     {"account_id": "acct0123456789", "api_token": "cf-token-SECRET-value-0001", "gateway_id": "ad-bakeoff"}
@@ -356,6 +356,34 @@ class StubbedCallTests(unittest.TestCase):
         self.assertEqual(json.loads((out / "request.json").read_text())["generationConfig"]["maxOutputTokens"], 2048)
         self.assertEqual(json.loads((out / "wire-request.json").read_text()), wire_sent)
 
+    def test_insufficient_budget_prevents_sending_the_count_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = ledger_in(tmp, 0.001)
+            with FakeHTTP([]) as fake, self.assertRaises(budget.BudgetExceeded):
+                run.call("gemini-3.8-flash", canonical(), "synthetic", ledger, Path(tmp), {}, 2048, thinking="low")
+            self.assertEqual(fake.requests, [])
+            self.assertEqual(ledger.snapshot()["entries"], [])
+
+    def test_helium_allows_for_uncounted_schema_and_retains_a_standalone_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            response = dict(GOLDEN_GEMINI_DOC, modelVersion="models/gemini-helium-001")
+            _, details, requests, ledger, out = self.call(
+                "gemini-helium", [{"totalTokens": 100}, response], "synthetic", "medium", tmp)
+            self.assertTrue(details["served_model_alias"])
+            self.assertTrue(requests[1]["url"].endswith("/gemini-helium:generateContent"))
+            self.assertEqual(requests[1]["body"]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "medium"})
+            self.assertGreaterEqual(ledger.snapshot()["entries"][0]["input_bound"], 1104)
+            self.assertTrue(budget.verify(ledger.path, [out])[1])
+
+    def test_wrong_model_cannot_return_an_answer_but_keeps_its_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            response = dict(GOLDEN_GEMINI_DOC, modelVersion="gemini-3.8-flash-lite")
+            output, details, _, ledger, out = self.call(
+                "gemini-3.8-flash", [{"totalTokens": 120}, response], "synthetic", "low", tmp)
+            self.assertIsNone(output)
+            self.assertEqual(details["transport_error"], "served_model_mismatch")
+            self.assertTrue(budget.verify(ledger.path, [out])[1])
+
     def test_anthropic_direct(self):
         with tempfile.TemporaryDirectory() as tmp:
             output, details, requests, ledger, out = self.call(
@@ -513,6 +541,17 @@ class SystemOneTests(unittest.TestCase):
             self.assertTrue(ok, report)
             with self.assertRaises(RuntimeError):  # no overwrite
                 systemone.ask("pplx-decider-flash-latest", self.STATE, self.questions(1), "pplx-test-key-abcdefghijklmnop", ledger, out, {})
+
+    def test_page_two_budget_refusal_preserves_page_one_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = ledger_in(tmp, 0.000035)
+            out = Path(tmp) / "decision"
+            page = {"usage": {"input_tokens": 400}, "answers": {"q0": {"type": "noul", "noul": 0.25}}}
+            with FakeHTTP([page]) as fake, self.assertRaises(budget.BudgetExceeded):
+                systemone.ask("pplx-decider-flash-latest", self.STATE, self.questions(2), "synthetic", ledger, out, {})
+            self.assertEqual(len(fake.requests), 1)
+            self.assertEqual(json.loads((out / "summary.json").read_text())["cost_usd"], 0.000004)
+            self.assertTrue(budget.verify(ledger.path, [out])[1])
 
     def test_ask_stops_on_429_with_status(self):
         error = urllib.error.HTTPError("u", 429, "slow", {}, io.BytesIO(b'{"error":{"type":"too_many_requests"}}'))

@@ -27,9 +27,12 @@ enum AnalysisUITestFixtures {
         switch variant ?? "baked" {
         case "no-openai-chapters":
             bundle.features.chaptersSummary.allowedModels.removeAll { $0.provider == .openai }
+            bundle.features.chaptersSummary.additionalModels.removeAll { $0.provider == .openai }
         case "second-google-model":
-            bundle.features.adDetection.additionalModels = secondGoogleModel(of: bundle.features.adDetection.qualifiedModels)
-            bundle.features.chaptersSummary.additionalModels = secondGoogleModel(of: bundle.features.chaptersSummary.allowedModels)
+            bundle.features.adDetection.additionalModels.removeAll { $0.provider == .google }
+            bundle.features.chaptersSummary.additionalModels.removeAll { $0.provider == .google }
+            bundle.features.adDetection.additionalModels += secondGoogleModel(of: bundle.features.adDetection.qualifiedModels)
+            bundle.features.chaptersSummary.additionalModels += secondGoogleModel(of: bundle.features.chaptersSummary.allowedModels)
             let ad = bundle.features.adDetection
             let chapters = bundle.features.chaptersSummary
             let listed = Set((ad.qualifiedModels + ad.additionalModels + chapters.allowedModels + chapters.additionalModels).map(\.identity))

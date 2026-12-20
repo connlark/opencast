@@ -9,7 +9,7 @@ the archived calls). Every run is re-scored with `run.measure` against the
 frozen manifest's ground truth (the archived `metrics` are checked against
 the re-score, never trusted blindly), then aggregated per candidate.
 
-Nothing here is a gate. The hard-disqualification classes are ported from
+The optional --qualify gate uses the adjudicated November suite. Raw classes come from
 the 2026-09 Gemini 3.8 Flash bakeoff judge (`compare_flash38_bakeoff.py`,
 not imported: it drags in the July harness) and reported as columns:
 
@@ -38,8 +38,8 @@ Cost: `$/episode` is the mean `cost_usd` over the real-recording fixtures
 synthetics are excluded), measured and no-cache (repeats minutes apart hit
 the vendors' implicit prompt caches, which one production analysis per
 episode would not, so every cached token is also priced at the input rate);
-`$/day` multiplies the no-cache mean by `--episodes-per-day` (50), and `$/day from 2027-01-01` doubles every Gemini 3.x row (promotional
-prices expire 2026-12-31) and Gemini 4 Argon and Carbon (launch prices expire 2026-11-30); other rows unchanged. Latency is the
+`$/day` multiplies the no-cache mean by `--episodes-per-day` (50).
+Forecasts use the rate table effective on each specified date. Latency is the
 provider-call wall time only (`latency_ms`, no countTokens round trip),
 nearest-rank p95 over every call.
 
@@ -65,9 +65,12 @@ EVAL = Path(__file__).resolve().parent
 if str(EVAL) not in sys.path:
     sys.path.insert(0, str(EVAL))
 
+import ad_qualification  # noqa: E402
+import ad_scoring  # noqa: E402
 import budget  # noqa: E402
 import run as harness  # noqa: E402
 
+FORECAST_DATES = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 12))
 EPISODE_FIXTURES = (
     "bugged-tiny",
     "bugged-txt",
@@ -119,6 +122,7 @@ ABORT_MARKERS = (
     "Eval binary changed",
     "binary is missing or stale",
     "Ledger cap or prices changed",
+    "Ledger cap, scopes or prices changed",
     "Provider exceeded reservation",
 )
 
@@ -153,18 +157,24 @@ def load_manifest(path):
     fixtures = {}
     for entry in manifest["fixtures"]:
         request_path = path.parent / entry["request"]
+        digest = hashlib.sha256(request_path.read_bytes()).hexdigest()
+        if entry["name"] in fixtures:
+            raise ValueError(f"duplicate fixture: {entry['name']}")
+        if entry.get("request_sha256", digest) != digest:
+            raise ValueError(f"request drift: {entry['name']}")
         request = read_json(request_path)
         segments = request["segments"]
         fixtures[entry["name"]] = {
             "entry": entry,
             "request": request,
-            "request_sha256": hashlib.sha256(request_path.read_bytes()).hexdigest(),
+            "request_sha256": digest,
             "audio_s": float(
                 (request.get("transcript") or {}).get("audio_duration")
                 or segments[-1]["end"]
             ),
         }
     return {
+        "suite_sha256": ad_scoring.suite_digest(manifest["fixtures"]),
         "path": str(path),
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "fixtures": fixtures,
@@ -178,7 +188,7 @@ def split_run_name(name, fixtures):
     return None, None
 
 
-def discover(directory, manifest):
+def discover(directory, manifest, strict=False):
     """Run records of one directory: a run.py tree or a replay.py tree."""
     directory = Path(directory)
     fixtures = manifest["fixtures"]
@@ -192,7 +202,10 @@ def discover(directory, manifest):
                 if (child / "fixture.json").exists()
                 else {}
             )
-            name = (fixture_doc.get("fixture") or {}).get("name") or name
+            declared = (fixture_doc.get("fixture") or {}).get("name")
+            if strict and (name is None or name != declared or not repeat):
+                raise ValueError(f"unexpected run directory or fixture: {child}")
+            name = declared or name
             if name not in fixtures:
                 continue
             records.append(
@@ -206,6 +219,8 @@ def discover(directory, manifest):
                     "replay": False,
                 }
             )
+        elif strict and child.is_dir():
+            raise ValueError(f"missing outcome: {child}")
         elif child.suffix == ".json" and child.is_file():
             name, repeat = split_run_name(child.stem, fixtures)
             if name is None:
@@ -287,17 +302,20 @@ def archived_documents(run_dir, pattern):
     return sorted(Path(run_dir).glob(pattern))
 
 
-def schema_leaks(model, run_dir):
+def audit_answers(model, responses):
     leaks = []
-    for path in archived_documents(run_dir, "*-*/response.json"):
-        if not path.parent.name.startswith(("window-", "repair-")):
-            continue
+    answers = {}
+    malformed = False
+    for path, response in responses:
         try:
-            answer = harness.answer_of(model, read_json(path))
-        except Exception:  # noqa: BLE001 - unparseable answers are 'malformed', not leaks
+            answer = harness.answer_of(model, response)
+        except (KeyError, TypeError, ValueError, RuntimeError, AttributeError, IndexError):
+            malformed = True
             continue
-        if not isinstance(answer, dict):
+        if not isinstance(answer, dict) or not isinstance(answer.get("spans"), list):
+            malformed = True
             continue
+        answers[path.parent.name] = answer["spans"]
         extra_top = sorted(set(answer) - V3_TOP_KEYS)
         if extra_top:
             leaks.append(f"{path.parent.name}: top-level {extra_top}")
@@ -306,7 +324,9 @@ def schema_leaks(model, run_dir):
                 extra = sorted(set(span) - V3_SPAN_KEYS)
                 if extra:
                     leaks.append(f"{path.parent.name}: span {extra}")
-    return leaks
+            else:
+                malformed = True
+    return leaks, malformed, answers
 
 
 def error_texts(summary, run_dir):
@@ -337,7 +357,7 @@ def pod_intervals(request, truth, key):
     ]
 
 
-def judge_run(record, manifest):
+def judge_run(record, manifest, *, seen=None, strict=False, forecast_dates=FORECAST_DATES):
     fixture = manifest["fixtures"][record["fixture"]]
     request, truth = fixture["request"], fixture["entry"]["ground_truth"]
     summary = record["summary"]
@@ -354,6 +374,7 @@ def judge_run(record, manifest):
         iv for _, iv in pod_intervals(request, truth, "optional")
     ]
     zones = metrics["zones"]
+    review = ad_scoring.review(record["fixture"], request, truth, metrics)
     junk = [
         z for z in zones if sum(overlap(z, region) for region in allowed) <= JUNK_OVERLAP_S
     ]
@@ -401,7 +422,15 @@ def judge_run(record, manifest):
         code.split(":", 1)[1] in MALFORMED_CODES for code in issue_codes
     )
     http400 = any(HTTP_400.search(text) for text in error_texts(summary, record["dir"]))
-    leaks = schema_leaks(model, record["dir"])
+    responses = [
+        (path, read_json(path)) for path in archived_documents(record["dir"], "*-*/response.json")
+        if path.parent.name.startswith(("window-", "repair-"))
+    ]
+    leaks, malformed_reply, answers = audit_answers(model, responses)
+    bindings, errors = ad_qualification.sends(
+        record, responses, seen if seen is not None else {}, strict, request["segments"], answers
+    )
+    malformed = malformed or malformed_reply
     latencies = [
         (c["latency_ms"] / 1000) if c.get("latency_ms") is not None else c.get("elapsed_s")
         for c in calls
@@ -411,25 +440,30 @@ def judge_run(record, manifest):
         k: sum((c.get("usage") or {}).get(k, 0) or 0 for c in calls)
         for k in ("input", "cached", "output", "reasoning")
     }
+
+    def price(mode, on_date=None):
+        total = 0
+        for call in calls:
+            if not call.get("usage"):
+                return None
+            snapshot = call.get("prices", summary.get("prices")) if on_date is None else None
+            usage = call["usage"]
+            try:
+                if mode != "observed":
+                    usage = {**usage, "cached": 0, "write": usage["input"] if mode == "all_written" else 0}
+                total += budget.cost_usd(model, usage, snapshot=snapshot, on_date=on_date)
+            except (KeyError, TypeError, ValueError):
+                return None
+        return total if calls else None
+
     cost = summary.get("cost_usd")
     if cost is None:
-        try:
-            cost = sum(
-                budget.cost_usd(model, c["usage"]) for c in calls if c.get("usage")
-            )
-        except (KeyError, ValueError):
-            cost = None
-    try:
-        # Repeats of one episode minutes apart hit the vendors' implicit
-        # prompt caches; production analyses an episode once, so the frontier
-        # prices every cached token at the full input rate as well.
-        cost_uncached = sum(
-            budget.cost_usd(model, {**c["usage"], "cached": 0})
-            for c in calls
-            if c.get("usage")
-        )
-    except (KeyError, ValueError):
-        cost_uncached = None
+        cost = price("observed")
+    cost_uncached = price("no_write")
+    forecast = {
+        day.isoformat(): {mode: price(mode, day) for mode in ("no_write", "all_written")}
+        for day in forecast_dates
+    }
     request_sha = record["fixture_doc"].get("request_sha256")
     boundaries = sorted(
         (float(s["start_time"]), float(s["end_time"]))
@@ -440,6 +474,14 @@ def judge_run(record, manifest):
         "source": record["source"],
         "fixture": record["fixture"],
         "repeat": record["repeat"],
+        "replicate": record.get("replicate"),
+        "sends": bindings,
+        "evidence_errors": errors,
+        "policy": summary.get("policy"),
+        "review": review,
+        "elapsed_s": summary.get("elapsed_s"),
+        "forecast": forecast,
+        "price_source": "archived" if summary.get("prices") else "rate table estimate",
         "replay": record["replay"],
         "status": status,
         "error": summary.get("error"),
@@ -449,8 +491,9 @@ def judge_run(record, manifest):
         "metrics": metrics,
         "metrics_match_archive": metrics_match,
         "pods": pods,
-        "min_pod_coverage": min((p["coverage"] for p in pods), default=None),
-        "whole_pod_misses": [p["ids"] for p in pods if p["coverage"] < WHOLE_POD_MISS]
+        "min_pod_coverage": min((p["coverage"] for p in metrics["pods"]), default=None),
+        "withheld_pods": [] if status == "complete" else [p["ids"] for p in pods],
+        "whole_pod_misses": [p["ids"] for p in metrics["pods"] if p["coverage"] < WHOLE_POD_MISS]
         if status == "complete"
         else [],
         "false_skip_s": metrics["false_skip_s"],
@@ -478,7 +521,7 @@ def judge_run(record, manifest):
         "disqualifiers": {
             "non_stop_finish": non_stop,
             "malformed_output": bool(malformed),
-            "negative_hit": metrics["negative_overlap_s"] > NEGATIVE_HIT_S,
+            "negative_hit": ad_scoring.length(review["negative_intersections"]) > NEGATIVE_HIT_S,
             "junk_zone": bool(junk),
             "http_400": bool(http400),
             "schema_key_leak": leaks,
@@ -527,8 +570,16 @@ def mean(values):
     return statistics.fmean(values) if values else None
 
 
-def doubles_by_2027(model):
-    return "gemini-3." in (model or "") or model in budget.GEMINI_4_LAUNCH_PRICED
+def balanced_costs(episodes, price):
+    groups = {fixture: [] for fixture in EPISODE_FIXTURES}
+    for run in episodes:
+        groups[run["fixture"]].append(price(run))
+    if any(not group or None in group for group in groups.values()):
+        return {"nine_fixtures": None, "eight_recordings": None}
+    costs = {fixture: mean(group) for fixture, group in groups.items()}
+    nine = mean(costs.values())
+    costs["bugged-tiny"] = mean([costs["bugged-tiny"], costs.pop("bugged-txt")])
+    return {"nine_fixtures": nine, "eight_recordings": mean(costs.values())}
 
 
 def planned_windows(all_runs):
@@ -582,7 +633,7 @@ def aggregate(label, runs, reference=False, episodes_per_day=50, planned=None):
     sn_costs = [r["cost_usd"] for r in scored if r["fixture"] == COST_MAX_FIXTURE]
     audio_h = sum(r["audio_s"] for r in episodes if r["cost_usd"] is not None) / 3600
     cost_sum = sum(r["cost_usd"] for r in episodes if r["cost_usd"] is not None)
-    latencies = [v for r in scored for v in r["latencies_s"]]
+    latencies = [v for r in scored for v in r["latencies_s"] if v is not None]
     misses = [
         {"fixture": r["fixture"], "repeat": r["repeat"], "ids": ids}
         for r in complete
@@ -597,7 +648,18 @@ def aggregate(label, runs, reference=False, episodes_per_day=50, planned=None):
         "schema_key_leak": sum(bool(r["disqualifiers"]["schema_key_leak"]) for r in scored),
     }
     tiny = jitter(by_fixture.get(JITTER_FIXTURE, []))
-    multiplier_2027 = 2.0 if doubles_by_2027(model) else 1.0
+    forecast = {}
+    for day in runs[0]["forecast"] if runs else ():
+        forecast[day] = {}
+        for mode in ("no_write", "all_written"):
+            def amount(r):
+                return r["forecast"][day][mode]
+
+            forecast[day][mode] = {
+                "episode_mean": mean([amount(r) for r in episodes]),
+                **balanced_costs(episodes, amount),
+            }
+    jan = forecast.get("2027-01-01", {}).get("no_write", {}).get("episode_mean")
     row = {
         "label": label,
         "reference": reference,
@@ -623,6 +685,14 @@ def aggregate(label, runs, reference=False, episodes_per_day=50, planned=None):
             default=None,
         ),
         "whole_pod_misses": len(misses),
+        "withheld_pods": sum(len(r["withheld_pods"]) for r in runs),
+        "withheld_episodes": len(runs) - len(complete),
+        "missed_ad_s_complete": round(sum(r["metrics"]["missed_ad_s"] for r in complete), 3),
+        "unknown_speech_runs": sum(bool(r["review"]["unknown_ids"]) for r in complete),
+        "delayed_handoff_runs": sum(r["review"]["delayed_handoff"] for r in complete),
+        "outside_gap_s_max": max((r["review"]["outside_gap_s"] for r in complete), default=None),
+        "p21_only_runs": sum(r["review"]["sole_p21"] for r in complete),
+        "d26_s_max": max((r["review"]["d26_s"] for r in complete if r["review"]["d26_s"] is not None), default=None),
         "whole_pod_miss_list": misses,
         "fp_s_max": max((r["false_skip_s"] for r in scored), default=None),
         "negative_overlap_s_max": max((r["negative_overlap_s"] for r in scored), default=None),
@@ -642,6 +712,10 @@ def aggregate(label, runs, reference=False, episodes_per_day=50, planned=None):
             default=None,
         ),
         "p95_call_s": percentile(latencies, 0.95),
+        "calls_over_60s": sum(t > 60 for t in latencies),
+        "calls_over_120s": sum(t > 120 for t in latencies),
+        "elapsed_episode_s_mean": mean([r["elapsed_s"] for r in episodes]),
+        "elapsed_episode_s_p95": percentile([r["elapsed_s"] for r in episodes], 0.95),
         "max_call_s": max(latencies, default=None),
         "p95_call_s_sn": percentile(
             [v for r in scored if r["fixture"] in ("sn1085", "sn1094") for v in r["latencies_s"]],
@@ -678,10 +752,10 @@ def aggregate(label, runs, reference=False, episodes_per_day=50, planned=None):
         "usd_per_day_today": uncached_mean * episodes_per_day
         if uncached_mean is not None
         else None,
-        "usd_per_day_2027": uncached_mean * episodes_per_day * multiplier_2027
-        if uncached_mean is not None
-        else None,
-        "price_multiplier_2027": multiplier_2027,
+        "usd_per_day_2027": jan * episodes_per_day if jan is not None else None,
+        "episodes_per_day": episodes_per_day,
+        "balanced_no_cache_cost": balanced_costs(episodes, lambda r: r["cost_uncached_usd"]),
+        "forecast": forecast,
         "tokens_mean": {
             k: mean([r["usage"][k] for r in episodes]) for k in ("input", "output", "reasoning")
         },
@@ -936,7 +1010,7 @@ def render_comparison(rows, manifest, generated_at, inputs):
         f"Generated {generated_at} by `eval/compare_frontier_generative.py`; "
         f"manifest `{manifest['path']}` sha256 `{manifest['sha256']}`. "
         "Every run is re-scored with `run.measure` against the frozen manifest. "
-        "Disqualification classes are columns, never a gate. "
+        "Raw negative counts include P21. The frozen gate exempts a sole P21 hit. "
         "`$/episode` = mean over the real-recording fixtures "
         f"({', '.join(EPISODE_FIXTURES)}). Coverage, misses and jitter read complete runs only.",
         "",
@@ -986,7 +1060,7 @@ def render_comparison(rows, manifest, generated_at, inputs):
             ],
         ),
         "",
-        "## Hard-disqualification classes (runs hit; reported, never gated)",
+        "## Raw disqualification classes (runs hit)",
         "",
         table(
             [
@@ -1021,6 +1095,10 @@ def render_comparison(rows, manifest, generated_at, inputs):
         "",
     ]
     for r in rows:
+        if gate := r.get("qualification"):
+            out.extend([f"**{r['label']} frozen gate {gate['frozen_gate']}**. "
+                        f"Listening review required: {gate['review_required']}.",
+                        *[f"- {error}" for error in gate["failures"]], ""])
         out += render_candidate(r, inputs.get(r["label"], []))
     return "\n".join(out) + "\n"
 
@@ -1042,8 +1120,20 @@ def render_candidate(r, sources):
         f"{fmt(None if r['cached_input_share'] is None else 100 * r['cached_input_share'], 1)} %; "
         f"sn1094 max measured {usd(r['cost_sn1094_max'])} / no-cache {usd(r['cost_sn1094_uncached_max'])}), "
         f"per audio hour {usd(r['cost_per_audio_hour'])}; "
-        f"$/day at 50 episodes (no-cache) {usd(r['usd_per_day_today'], 2)}, from 2027-01-01 "
-        f"{usd(r['usd_per_day_2027'], 2)} (x{r['price_multiplier_2027']:g})",
+        f"$/day at {r['episodes_per_day']} episodes (no-cache) {usd(r['usd_per_day_today'], 2)}, from 2027-01-01 "
+        f"{usd(r['usd_per_day_2027'], 2)}",
+        f"- Balanced no-cache cost per fixture {usd(r['balanced_no_cache_cost']['nine_fixtures'])} "
+        f"and per recording {usd(r['balanced_no_cache_cost']['eight_recordings'])} (both bugged variants count once together)",
+        *[f"- {day} forecast per recording, no writes / all input written "
+          f"{usd(values['no_write']['eight_recordings'])} / {usd(values['all_written']['eight_recordings'])}"
+          for day, values in r["forecast"].items()],
+        f"- Usable maps missed {r['missed_ad_s_complete']} ad seconds. Withheld maps "
+        f"{r['withheld_episodes']} episodes, {r['withheld_pods']} required breaks.",
+        f"- Review unlabelled speech on {r['unknown_speech_runs']} runs, including "
+        f"{r['delayed_handoff_runs']} delayed handoffs. Maximum gap time outside labels "
+        f"{fmt(r['outside_gap_s_max'])} s. Sole P21 hits {r['p21_only_runs']}, D26 max {fmt(r['d26_s_max'])} s.",
+        f"- Episode wall time mean / p95 {fmt(r['elapsed_episode_s_mean'])} / {fmt(r['elapsed_episode_s_p95'])} s. "
+        f"Calls over 60 / 120 seconds {r['calls_over_60s']} / {r['calls_over_120s']}.",
         f"- tokens per episode (mean): input {fmt(r['tokens_mean']['input'], 0)}, output "
         f"{fmt(r['tokens_mean']['output'], 0)}, reasoning {fmt(r['tokens_mean']['reasoning'], 0)}; "
         f"requests per episode {fmt(r['requests_per_episode'], 1)} (max {fmt(r['requests_per_episode_max'])}), "
@@ -1164,7 +1254,7 @@ def render_frontier(rows, generated_at, episodes_per_day):
         "$/episode mean (measured / no-cache)",
         "$/episode complete runs only (no-cache, runs)",
         "$/episode sn1094 max (measured / no-cache)",
-        f"$/day today ({episodes_per_day}, no-cache)",
+        f"$/day historical ({episodes_per_day}, no-cache)",
         "$/day from 2027-01-01 (no-cache)",
         "requests/episode",
         "p95 s",
@@ -1214,8 +1304,7 @@ def render_frontier(rows, generated_at, episodes_per_day):
                 "ones) and a full-pass projection (a refused run stops at its failing window, so its "
                 "spend is scaled by planned / called windows; windows planned = a complete run's "
                 "count on that fixture). `$/day` = all-run no-cache mean x"
-                f"{episodes_per_day} episodes; by 2027-01-01 Gemini 3.x, Gemini 4 Argon and Gemini 4 Carbon prices double, others "
-                "unchanged. p95 = provider-call wall time, nearest rank over every call. "
+                f"{episodes_per_day} episodes. Forecasts reprice each call at the specified date. p95 = provider-call wall time, nearest rank over every call. "
                 "Coverage, whole-pod misses (< 0.5) and jitter count complete runs only; "
                 "negative hits = runs with > 1 s on labelled negatives.",
                 "",
@@ -1233,13 +1322,24 @@ def parse_spec(spec):
     return label, [Path(d) for d in dirs.split(",") if d]
 
 
-def build(candidates, references, manifest_path, episodes_per_day=50):
+def build(candidates, references, manifest_path, episodes_per_day=50, *, qualify=False,
+          slots=None, forecast_dates=FORECAST_DATES):
     manifest = load_manifest(manifest_path)
+    if qualify and manifest["suite_sha256"] != ad_scoring.ADJUDICATED_SHA256:
+        raise ValueError("qualification requires the adjudicated November fixtures and labels")
     rows, runs_by_label, inputs, kinds = [], {}, {}, {}
+    seen = {}
     for specs, is_reference in ((candidates, False), (references, True)):
         for label, dirs in specs:
-            records = [rec for d in dirs for rec in discover(d, manifest)]
-            runs_by_label[label] = [judge_run(rec, manifest) for rec in records]
+            if label in inputs:
+                raise ValueError(f"duplicate label: {label}")
+            strict = qualify and not is_reference
+            records = [rec for d in dirs for rec in discover(d, manifest, strict)]
+            ad_qualification.validate_inputs(label, records, seen, strict, slots if strict else None)
+            runs_by_label[label] = [
+                judge_run(rec, manifest, seen=seen, strict=strict, forecast_dates=forecast_dates)
+                for rec in records
+            ]
             inputs[label] = [str(d) for d in dirs]
             kinds[label] = is_reference
     planned = planned_windows([r for runs in runs_by_label.values() for r in runs])
@@ -1253,6 +1353,8 @@ def build(candidates, references, manifest_path, episodes_per_day=50):
                 planned=planned,
             )
         )
+        if qualify and not kinds[label]:
+            rows[-1]["qualification"] = ad_qualification.qualify(judged, manifest["fixtures"])
     # Incumbent (first candidate) first, references next, then the rest.
     ordered = rows[:1] + [r for r in rows if r["reference"]] + [
         r for r in rows[1:] if not r["reference"]
@@ -1277,6 +1379,10 @@ def main(argv=None):
         default=[],
         help="LABEL=DIR[,DIR...] read-only reference (e.g. a replay.py tree)",
     )
+    parser.add_argument("--qualify", action="store_true", help="apply frozen November 13 × 2 gate to all candidates")
+    parser.add_argument("--slots", type=Path, help="JSON mapping label to model, thinking and two run tags")
+    parser.add_argument("--forecast-date", type=datetime.date.fromisoformat, action="append", default=[],
+                        help="add YYYY-MM-DD to January 1 and 12 forecasts")
     parser.add_argument("--out-md", type=Path, required=True)
     parser.add_argument("--out-json", type=Path, required=True)
     parser.add_argument("--frontier-md", type=Path)
@@ -1284,14 +1390,23 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.candidate:
         parser.error("at least one --candidate")
-    manifest, rows, runs_by_label, inputs = build(
-        args.candidate, args.reference, args.manifest, args.episodes_per_day
-    )
+    if args.slots and not args.qualify:
+        parser.error("--slots requires --qualify")
+    try:
+        manifest, rows, runs_by_label, inputs = build(
+            args.candidate, args.reference, args.manifest, args.episodes_per_day,
+            qualify=args.qualify, slots=read_json(args.slots) if args.slots else None,
+            forecast_dates=sorted(set(FORECAST_DATES).union(args.forecast_date)),
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     generated_at = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     args.out_md.parent.mkdir(parents=True, exist_ok=True)
     args.out_md.write_text(render_comparison(rows, manifest, generated_at, inputs))
     sidecar = {
         "generated_at": generated_at,
+        "suite_sha256": manifest["suite_sha256"],
+        "slot_plan_sha256": hashlib.sha256(args.slots.read_bytes()).hexdigest() if args.slots else None,
         "manifest": {"path": manifest["path"], "sha256": manifest["sha256"]},
         "episode_fixtures": list(EPISODE_FIXTURES),
         "episodes_per_day": args.episodes_per_day,
@@ -1311,6 +1426,7 @@ def main(argv=None):
             json.dumps(
                 {
                     "label": r["label"],
+                    "qualification": r.get("qualification"),
                     "runs": r["runs"],
                     "complete_pct": r["complete_pct"],
                     "min_pod_coverage": r["min_pod_coverage"],
@@ -1325,6 +1441,8 @@ def main(argv=None):
             )
         )
 
+    return int(any(r.get("qualification", {}).get("failures") for r in rows))
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -28,10 +28,15 @@ retries, smokes, decision-model calls and staging calls. `--ledger PATH`
 2026-10 bakeoff passes `--ledger ROOT/ledger/budget-ledger.json` to every
 generative run (`--out ROOT/runs`), smoke and decision pipeline
 (`ROOT/decision`). Never reset the ledger or open a second one to bypass its cap.
-Reservations cover counted input and maximum output (including reasoning).
-Ambiguous dispatches retain their full reservation. Prices are frozen and must
-be reverified before reuse; Gemini 3.8 promotional prices expire 2026-12-31
-and the Gemini 4 Argon and Carbon launch prices 2026-11-30.
+The runner checks eligibility before sending a count request. It reserves
+for counted input, schema overhead where applicable and maximum output
+including reasoning. Ambiguous dispatches retain their full reservation.
+Use `--scope-limits limits.json --scope ads` alongside the shared ledger
+to enforce per-feature and global caps in one lock. Supply the same limits
+on an authorized increase. Each settlement uses the reservation date and
+the ledger's frozen prices. Direct Flash 3.8 switches rates on 2027-01-01.
+Argon and Carbon launch rates have expired. New Helium, Hydrogen and Neon
+calls stop on 2027-01-12 pending confirmation of cache-write usage.
 The default $15 cap is an experiment limit, not a production quota. The current
 authorized maximum is $50 (`budget.MAX_AUTHORIZED_CAP`, raised from $25 for the
 2026-10 ad-analysis bakeoff). Increasing an existing ledger requires an explicit
@@ -71,7 +76,7 @@ vendor_model, input_count, latency_ms, finish_reason`.
 
 | Model keys | Route | Wire | Schema |
 |---|---|---|---|
-| `gemini-3.5-flash`, `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite` | direct, `x-goog-api-key` | `generateContent`, `countTokens` | `responseJsonSchema` |
+| `gemini-helium`, `gemini-3.5-flash`, `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite` | direct, `x-goog-api-key` | `generateContent`, `countTokens` | `responseJsonSchema` |
 | `gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-5.6-*`, `gpt-6-luna` | direct, Bearer | Responses, `/responses/input_tokens` | strict `json_schema` |
 | `claude-haiku-5-5`, `claude-opus-5-5` (no `none`: Opus 5.5 rejects `thinking: disabled`) | direct, `x-api-key` + `anthropic-version` | `/v1/messages`, `count_tokens` (with `output_config` + `thinking`) | `output_config.format` json_schema |
 | `cf/openai/gpt-6-luna`, `cf/google/gemini-3.8-flash` | AI Gateway unified billing: `api.cloudflare.com/.../ai/v1/chat/completions`, Bearer + `cf-aig-gateway-id` | chat completions, estimated | strict (openai) / validator-only (google) |
@@ -136,17 +141,26 @@ python3 eval/secret_scan.py --root ROOT --key-file /abs/keys/<each key file>
 
 `--smoke` sends one fixed five-segment synthetic window (original text in
 `run.SMOKE_REQUEST`; two noul questions for decision models) through the
-same metered path, archives under `<out>/smoke/<model, / and @ -> _>/<utc>/`
+same metered path, archives under `<out>/smoke/<model, / and @ -> _>/<utc>-<thinking>/`
 (never a fixture directory), and prints one JSON line: model, route,
 `count_or_estimate`, usage, latency, finish reason, `parsed_ok`,
 `key_sha256_prefix`, budget totals. Without `--thinking` it uses the route's
-lowest supported value. `--verify` reconciles every `summary.json` call
-(deduplicated by reservation) with the ledger's settled entries per model and
-overall, and each summary's `cost_usd` with its own calls; it exits 1 beyond
-one cent. `secret_scan.py` exact-matches every key file value (every string
+lowest supported value. `--verify` checks calls in `summary.json` and
+`spend-receipt.json` against settled reservation IDs, models, usage, prices
+and totals to within $0.000000001. The same send can appear in both files.
+Missing or mismatched receipts and unresolved reservations fail verification.
+`reconciled` describes settled charges alone. `ok` also requires zero holds.
+`secret_scan.py` exact-matches every key file value (every string
 of a JSON key file except `account_id` / `gateway_id`) plus the recognisable
 key patterns and writes `<root>/secret-scan.json`; run it before any archive
 leaves the evidence root.
+
+For the adjudicated 13-episode comparison use `compare_frontier_generative.py`
+with `--qualify --slots slots.json` and one `--candidate label=dir1,dir2` per
+configuration. Each label maps to its `model`, `thinking` and two distinct
+directory names in `tags`. Use separate reports for extra repeats. A passing
+frozen gate can still require listening to unlabelled cuts and delayed handoffs.
+Repeat `--forecast-date YYYY-MM-DD` for like-for-like pricing scenarios.
 
 ## Apple Private Cloud Compute (`--model pcc`)
 

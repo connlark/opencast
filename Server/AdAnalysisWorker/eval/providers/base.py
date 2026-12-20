@@ -43,7 +43,7 @@ def safe_error(error, key, secrets=()):
     """Error text with the key, every listed credential value and every
     recognisable key shape removed. An empty value never redacts anything."""
     detail = (
-        error.read().decode(errors="replace")
+        f"HTTP Error {error.code}"
         if isinstance(error, urllib.error.HTTPError)
         else str(error)
     )

@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import fcntl
 import hashlib
 import json
+import math
+import os
 import subprocess
 import tempfile
 import time
@@ -55,7 +58,7 @@ def credentials() -> tuple[str, str]:
     return token, account_id
 
 
-def request_payload(model: str, audio: bytes) -> tuple[bytes, str, dict[str, str]]:
+def request_payload(model: str, audio: bytes, language: str = "en") -> tuple[bytes, str, dict[str, str]]:
     if model == "@cf/openai/whisper":
         return audio, "audio/mpeg", {}
     if model == "@cf/openai/whisper-large-v3-turbo":
@@ -63,7 +66,7 @@ def request_payload(model: str, audio: bytes) -> tuple[bytes, str, dict[str, str
             {
                 "audio": base64.b64encode(audio).decode("ascii"),
                 "task": "transcribe",
-                "language": "en",
+                **({"language": language} if language != "auto" else {}),
                 "vad_filter": False,
                 "condition_on_previous_text": False,
             },
@@ -126,17 +129,44 @@ def json_success(status: int, payload: bytes) -> bool:
     return not (isinstance(decoded, dict) and decoded.get("success") is False)
 
 
+def cache_record(path, raw, identity):
+    record = json.loads(path.read_bytes())
+    if not record["success"] or any(record.get(k) != v for k, v in identity.items()):
+        raise ValueError("unusable cached chunk or changed input, select a fresh output directory")
+    digest = hashlib.sha256(raw.read_bytes()).hexdigest()
+    if digest != record["attempts"][-1]["responseSHA256"]:
+        raise ValueError("cached response has changed")
+    return record
+
+
+def charge_attempt(path, identity, dollars):
+    with path.open("a+") as ledger:
+        fcntl.flock(ledger, fcntl.LOCK_EX)
+        ledger.seek(0)
+        spent = math.fsum(json.loads(line)["reservedUSD"] for line in ledger)
+        if not math.isfinite(spent) or spent < 0 or not math.isfinite(dollars) or dollars <= 0 or spent + dollars > 10:
+            raise ValueError("next attempt would exceed the $10 transcription experiment cap")
+        ledger.write(json.dumps({**identity, "reservedUSD": dollars}, allow_nan=False) + "\n")
+        ledger.flush()
+        os.fsync(ledger.fileno())
+
+
 def main() -> None:
+    os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--model", choices=sorted(MODELS), required=True)
+    parser.add_argument("--language", choices=["en", "es", "auto"], default="en")
+    parser.add_argument("--ledger", type=Path, required=True)
+    parser.add_argument("--execute", action="store_true")
     parser.add_argument("--start-index", type=int, default=0)
     parser.add_argument("--end-index-exclusive", type=int)
     parser.add_argument("--max-attempts", type=int, default=2)
     parser.add_argument("--timeout-seconds", type=float, default=600)
-    parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
+    if args.language != "en" and args.model != "@cf/openai/whisper-large-v3-turbo":
+        parser.error("language comparison requires Turbo")
     if args.max_attempts < 1 or args.max_attempts > 2:
         raise SystemExit("--max-attempts must be 1 or 2 for this bounded bakeoff")
 
@@ -144,39 +174,53 @@ def main() -> None:
     chunks = manifest["chunks"]
     end = args.end_index_exclusive if args.end_index_exclusive is not None else len(chunks)
     selected = [chunk for chunk in chunks if args.start_index <= chunk["index"] < end]
-    estimated_minutes = sum(chunk["actualDurationSeconds"] for chunk in selected) / 60
-    estimated_cost = estimated_minutes * MODELS[args.model]["published_dollars_per_minute"]
-    if estimated_cost > 10:
-        raise SystemExit(f"selected requests estimate ${estimated_cost:.2f}, above the $10 task cap")
+    if not selected or len({c["index"] for c in selected}) != len(selected):
+        parser.error("select distinct source chunks")
+    per_minute = MODELS[args.model]["published_dollars_per_minute"]
+    bound = math.fsum(c["actualDurationSeconds"] for c in selected) / 60 * per_minute * args.max_attempts
+    if not math.isfinite(bound) or not 0 < bound <= 10:
+        parser.error("invalid or over-budget selection including retries")
+    if not args.execute:
+        print(json.dumps({"chunks": len(selected), "maximumEstimatedUSD": bound, "paid": False}))
+        return
 
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    token, account_id = credentials()
+    args.ledger.parent.mkdir(parents=True, exist_ok=True)
+    auth = None
     model_path = urllib.parse.quote(args.model, safe="@/")
-    base_url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model_path}"
     records: list[dict] = []
     for chunk in selected:
         stem = f"chunk-{chunk['index']:04d}"
         raw_path = output_dir / f"{stem}.json"
         metadata_path = output_dir / f"{stem}.meta.json"
-        if raw_path.exists() and metadata_path.exists() and not args.force:
-            record = json.loads(metadata_path.read_text())
-            records.append(record)
-            print(f"{args.model} chunk={chunk['index']:04d} skipped=existing")
-            continue
-
         audio_path = Path(chunk["path"])
         audio = audio_path.read_bytes()
         if hashlib.sha256(audio).hexdigest() != chunk["sha256"]:
             raise SystemExit(f"chunk hash mismatch: {audio_path}")
-        body, content_type, query = request_payload(args.model, audio)
-        url = base_url
+        identity = {
+            "model": args.model, "language": args.language, "sourceSHA256": manifest["source"]["sha256"],
+            "chunkIndex": chunk["index"], "chunkSHA256": chunk["sha256"],
+            "requestedStartSeconds": chunk["requestedStartSeconds"],
+            "requestedDurationSeconds": chunk["requestedDurationSeconds"],
+            "audioDurationSeconds": chunk["actualDurationSeconds"],
+        }
+        if raw_path.exists() or metadata_path.exists():
+            records.append(cache_record(metadata_path, raw_path, identity))
+            print(f"{args.model} chunk={chunk['index']:04d} skipped=existing")
+            continue
+        if auth is None:
+            auth = credentials()
+        token, account_id = auth
+        body, content_type, query = request_payload(args.model, audio, args.language)
+        url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model_path}"
         if query:
             url += "?" + urllib.parse.urlencode(query)
         attempts: list[dict] = []
         final_payload = b""
         succeeded = False
         for attempt in range(1, args.max_attempts + 1):
+            charge_attempt(args.ledger, identity, chunk["actualDurationSeconds"] / 60 * per_minute)
             try:
                 status, payload, headers, wall = post(
                     url=url,
@@ -215,14 +259,9 @@ def main() -> None:
         total_wall = sum(attempt.get("wallSecondsIncludingUpload", 0) for attempt in attempts)
         record = {
             "schemaVersion": 1,
-            "model": args.model,
-            "sourceSHA256": manifest["source"]["sha256"],
-            "chunkIndex": chunk["index"],
-            "chunkSHA256": chunk["sha256"],
+            **identity,
             "chunkByteCount": chunk["byteCount"],
             "requestBodyByteCount": len(body),
-            "requestedStartSeconds": chunk["requestedStartSeconds"],
-            "audioDurationSeconds": chunk["actualDurationSeconds"],
             "attempts": attempts,
             "requestCount": len(attempts),
             "retryCount": max(0, len(attempts) - 1),
@@ -244,9 +283,11 @@ def main() -> None:
             f"rtf={record['realTimeFactorIncludingUpload']:.5f} attempts={len(attempts)}"
         )
 
+    estimated_cost = math.fsum(r["audioDurationSeconds"] * len(r["attempts"]) for r in records) / 60 * per_minute
     summary = {
         "schemaVersion": 1,
         "model": args.model,
+        "language": args.language,
         "sourceSHA256": manifest["source"]["sha256"],
         "manifestPath": str(args.manifest.resolve()),
         "selectedStartIndex": args.start_index,

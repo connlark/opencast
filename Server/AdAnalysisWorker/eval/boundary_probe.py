@@ -13,7 +13,7 @@ import json
 import os
 from pathlib import Path
 
-from budget import PRICES, Ledger
+from budget import add_scope_arguments, PRICES, Ledger
 from run import (
     bridge,
     call,
@@ -93,6 +93,8 @@ def main():
     parser.add_argument("--tag", required=True)
     parser.add_argument("--blind-proposal", action="store_true")
     parser.add_argument("--max-spend", type=float, default=15)
+    parser.add_argument("--ledger", type=Path)
+    add_scope_arguments(parser)
     args = parser.parse_args()
     if not args.tag.replace("-", "").isalnum():
         parser.error("Unsafe tag")
@@ -102,7 +104,7 @@ def main():
     key = args.key_file.read_text().strip()
     if not key:
         parser.error("Missing provider key")
-    ledger = Ledger(args.out / "budget-ledger.json", args.max_spend)
+    ledger = Ledger.from_args(args)
     binary_hash = verify_bridge()
     for index, case in enumerate(json.loads(args.cases.read_text())["cases"]):
         source_path = args.cases.parent / case["request"]

@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from budget import Ledger
+from budget import Ledger, add_scope_arguments, staging_usage
 from run import bridge, http, safe_error, write
 
 
@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--tag", required=True)
     parser.add_argument("--expected-revision", required=True)
     parser.add_argument("--max-spend", type=float, default=15)
+    parser.add_argument("--ledger", type=Path)
+    add_scope_arguments(parser)
     args = parser.parse_args()
     parsed = urllib.parse.urlparse(args.url)
     if (
@@ -78,7 +80,7 @@ def main():
         key = matches[0].strip().strip("\"'")
     if not key:
         parser.error("Missing bearer token")
-    ledger = Ledger(args.out / "budget-ledger.json", args.max_spend)
+    ledger = Ledger.from_args(args)
     windows = bridge(
         {
             "op": "prepare",
@@ -141,17 +143,13 @@ def main():
         if cached != result:
             raise RuntimeError("Cached resubmit differs from completed result")
         accounting = result.get("accounting") or {}
-        usage = accounting.get("reported_usage")
-        if (accounting.get("unknown_attempts") == 0 and accounting.get("reserved_input_tokens") == 0
-                and accounting.get("dispatched_attempts", 0) > 0 and usage):
-            settlement = dict(input=usage["prompt_token_count"], cached=0, write=0,
-                output=max(usage["candidates_token_count"] + usage["thoughts_token_count"],
-                           usage["total_token_count"] - usage["prompt_token_count"]))
+        settlement = staging_usage(accounting)
         write(
             out / "summary.json",
             {
                 "elapsed_s": round(time.monotonic() - started, 3),
                 "reservation": ident,
+                "model": result["model"],
                 "reported_usage": result.get("usage"),
                 "policy_revision": result["policy_revision"],
                 "accounting": accounting,

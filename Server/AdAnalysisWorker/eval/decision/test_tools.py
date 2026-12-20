@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from decision import calibration, estimate, run_decision
-from decision.common import lane_a, lane_a_available, load_manifest, read
+from decision import calibration, estimate, frontier, run_decision
+from decision.common import lane_a, lane_a_available, load_manifest, read, write
 from decision.fakes import manifest, request
 
 TRUTH = {"pods": [[107, 167], [407, 437]], "optional": [[97, 97]], "negatives": [[257, 307]]}
@@ -32,6 +32,24 @@ class Base(unittest.TestCase):
         run_decision.main(["--manifest", str(self.manifest), "--out", str(self.root / "decision"), "--model", "oracle",
                            "--stub", "oracle", "--design", design, "--chunking", "sec30", "--tag", tag, *extra])
         return self.root / "decision" / tag
+
+
+class FrontierTests(Base):
+    def test_relabels_completed_spans_and_reports_withheld_breaks_separately(self):
+        tag = self.run_stub("frontier")
+        path = tag / "fake-show-1" / "summary.json"
+        summary = read(path)
+        summary["metrics"] = {}
+        write(path, summary)
+        write(tag / "fake-show-2" / "fixture.json", read(path.with_name("fixture.json")))
+        write(tag / "fake-show-2" / "summary.json", dict(summary, error="transport failure"))
+        fixtures = load_manifest(self.manifest)
+        fixtures["fake-show"][0]["ground_truth"] = {"pods": [[7, 17]], "negatives": [[107, 167]]}
+        row = frontier.row("test", tag, fixtures)
+        self.assertEqual(row["negative_hits"], 1)
+        self.assertEqual(row["whole_pod_misses"], 1)
+        self.assertEqual(row["withheld_pods"], 1)
+        self.assertEqual(row["complete_pct"], 50)
 
 
 class CalibrationTests(Base):

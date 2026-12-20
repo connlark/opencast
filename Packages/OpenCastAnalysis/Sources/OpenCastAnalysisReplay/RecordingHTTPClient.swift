@@ -71,7 +71,7 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
                 state.generateSends += 1
                 if state.generateSends > maxGenerateSends { state.refusal = "send cap \(maxGenerateSends) reached" }
             }
-            return (state.sequence, kind == .generate ? state.refusal : nil)
+            return (state.sequence, state.refusal)
         }
         let number = String(sequence)
         let name = String(repeating: "0", count: max(0, 3 - number.count)) + number + "-" + kind.rawValue
@@ -94,10 +94,9 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
         let contextText = JSONWriter.string(.object(callContext.sorted { $0.key < $1.key }.map { JSONMember($0.key, .string($0.value)) }))
         var reservation: String?
         if let hook {
-            // Half the body's bytes: above any provider's token count for JSON
-            // text, so the reservation bounds the call.
-            let inputBound = kind == .generate ? ((request.body?.count ?? 0) + 1) / 2 : 0
-            let maxOutput = kind == .generate ? model.maxOutputTokens : 1
+            // Count requests also disclose the prompt. Check room for the full generation first.
+            let inputBound = (request.body?.count ?? 0) + 2048
+            let maxOutput = model.maxOutputTokens
             let reply = await hook.run([
                 "reserve", "--model", model.modelID, "--input-tokens", String(inputBound),
                 "--max-output", String(maxOutput), "--context", contextText,

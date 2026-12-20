@@ -1,5 +1,3 @@
-"""Gemini `generateContent` (Google AI Studio key). Moved from run.py verbatim."""
-
 from __future__ import annotations
 
 from .base import Adapter, http, single_text
@@ -18,7 +16,10 @@ def usage_of(response):
         "input": u["promptTokenCount"],
         "cached": u.get("cachedContentTokenCount", 0),
         "write": 0,
-        "output": u["candidatesTokenCount"] + u.get("thoughtsTokenCount", 0),
+        "output": max(
+            u["candidatesTokenCount"] + u.get("thoughtsTokenCount", 0),
+            u.get("totalTokenCount", 0) - u["promptTokenCount"],
+        ),
         "reasoning": u.get("thoughtsTokenCount", 0),
     }
 
@@ -75,7 +76,12 @@ class GeminiAdapter(Adapter):
     def headers(self, creds):
         return {"x-goog-api-key": creds["api_key"]}
 
+    def schema_allowance(self, wire):
+        # Gemini 4 omits schema and repair overhead from countTokens.
+        return 2048 if self.model.startswith("gemini-4-") or self.model == "gemini-helium" else 0
+
     def count(self, wire, creds):
+        wire = {k: v for k, v in wire.items() if k != "store"}
         count = http(
             BASE + self.vendor_model + ":countTokens",
             {"generateContentRequest": {"model": f"models/{self.vendor_model}", **wire}},
@@ -83,12 +89,14 @@ class GeminiAdapter(Adapter):
         )
         return count.get("totalTokens")
 
+    def generate_body(self, wire):
+        return {**wire, "store": False}
+
     def archived_request(self, canonical, wire):
-        # The Gemini wire IS the canonical shape (the historical request.json).
-        return wire, None
+        return wire, self.generate_body(wire)
 
     def call(self, wire, creds):
-        return http(BASE + self.vendor_model + ":generateContent", wire, self.headers(creds))
+        return http(BASE + self.vendor_model + ":generateContent", self.generate_body(wire), self.headers(creds))
 
     def usage(self, raw):
         return usage_of(raw)

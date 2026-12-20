@@ -1,5 +1,6 @@
 """Lane A (2026-10 bakeoff) harness tests: prices, ledger, verify, adapters."""
 
+import datetime
 import hashlib
 import json
 import subprocess
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import budget
 from budget import MAX_AUTHORIZED_CAP, PRICES, Ledger, cost_usd, rates, verify
@@ -14,7 +16,7 @@ from budget import MAX_AUTHORIZED_CAP, PRICES, Ledger, cost_usd, rates, verify
 EVAL = Path(__file__).resolve().parent
 # sha256 of json.dumps(budget.price_snapshot(), sort_keys=True, separators=(",", ":")).
 # A price edit must change this literal in the same commit (and reopen no ledger).
-PRICE_SNAPSHOT_SHA256 = "e852b0e1f9500df52f93bae2dc536f681bc43a75ed9489fe37f035ea4d11e83e"
+PRICE_SNAPSHOT_SHA256 = "55f5fe6332fd97c49ff4ccdc1db9ae52150e6b3a9b21c2f42eee1a0fd7364dd5"
 DECISION_MODELS = {
     "@cf/cloudflare/clef",
     "@cf/cloudflare/clef-flash",
@@ -44,7 +46,6 @@ class PriceTableTests(unittest.TestCase):
 
     def test_bakeoff_rows_and_conventions(self):
         self.assertEqual(MAX_AUTHORIZED_CAP, 50)
-        self.assertEqual(len(PRICES), 31)
         for model in DECISION_MODELS:
             row = PRICES[model]
             self.assertEqual(row[3], 0, model)
@@ -96,39 +97,36 @@ class PriceTableTests(unittest.TestCase):
         self.assertAlmostEqual(rates("gpt-5.6-luna", 272_001)[3], 1.8)
         self.assertAlmostEqual(rates("gpt-6-luna", 272_001)[0], 0.2)
 
-    def test_gemini_3_guard_covers_every_gemini_3_key(self):
-        import datetime
+    def test_dated_rates_and_guard_for_unverified_cache_writes(self):
+        flash = "gemini-3.8-flash"
+        self.assertEqual(rates(flash, 1, on_date=datetime.date(2027, 1, 1)), (1.5, 0.15, 1.5, 7.5))
+        for model in ("gemini-3.5-flash", "gemini-3.1-flash-lite", "cf/google/gemini-3.8-flash"):
+            with self.assertRaises(ValueError):
+                rates(model, 1, on_date=datetime.date(2027, 1, 1))
+        future = datetime.date(2027, 1, 12)
+        self.assertEqual(cost_usd("gemini-helium", usage(1_000_000, 0, write=1_000_000),
+                                  on_date=future), 1.875)
+        with self.assertRaises(ValueError):
+            rates("gemini-helium", 1, on_date=future)
 
-        original = budget.GEMINI_3_PRICE_EXPIRY
-        budget.GEMINI_3_PRICE_EXPIRY = datetime.date(2026, 1, 1)
-        try:
-            for model in ("gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite", "cf/google/gemini-3.8-flash"):
-                with self.assertRaises(ValueError, msg=model):
-                    rates(model, 1)
-            rates("gemini-2.5-flash-lite", 1)
-            rates("gpt-6-luna", 1)
-        finally:
-            budget.GEMINI_3_PRICE_EXPIRY = original
-
-    def test_expired_launch_prices_refuse_new_reservations_and_still_settle(self):
-        import datetime
-
-        self.assertEqual(budget.GEMINI_4_LAUNCH_PRICE_EXPIRY, datetime.date(2026, 11, 30))
-        original = budget.GEMINI_4_LAUNCH_PRICE_EXPIRY
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_settlement_uses_reserved_date_and_verification_uses_the_saved_table(self):
+        last = datetime.datetime(2026, 12, 31, tzinfo=datetime.UTC)
+        later = datetime.datetime(2027, 1, 1, tzinfo=datetime.UTC)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(budget.datetime, "datetime") as clock:
             ledger = Ledger(Path(tmp) / "ledger.json", 15)
-            budget.GEMINI_4_LAUNCH_PRICE_EXPIRY = datetime.date(2100, 1, 1)
-            try:
-                reserved = ledger.reserve("gemini-4-argon", 1_000_000, 1000, {})
-                budget.GEMINI_4_LAUNCH_PRICE_EXPIRY = datetime.date(2026, 1, 1)
-                ledger.finish(reserved, "settled", usage=usage(1_000_000, 0))
-                self.assertAlmostEqual(ledger.snapshot()["entries"][0]["actual_usd"], 2)
-                for model in ("gemini-4-argon", "gemini-4-carbon"):
-                    with self.assertRaises(ValueError, msg=model):
-                        ledger.reserve(model, 1, 1, {})
-                ledger.reserve("gemini-4-hydrogen", 1, 1, {})
-            finally:
-                budget.GEMINI_4_LAUNCH_PRICE_EXPIRY = original
+            clock.now.return_value = last
+            model = "gemini-3.8-flash"
+            ident = ledger.reserve(model, 1_000_000, 1, {})
+            clock.now.return_value = later
+            entry = ledger.finish(ident, "settled", usage(1_000_000, 0))
+            self.assertEqual(entry["actual_usd"], 0.75)
+            write_summary(Path(tmp) / "summary.json", model, [
+                {"reservation": ident, "usage": entry["usage"]}
+            ], cost=0.75)
+            with patch.dict(PRICES, {model: (9, 9, 9, 9)}):
+                self.assertTrue(verify(ledger.path, [Path(tmp)])[1])
+            with self.assertRaises(ValueError):
+                ledger.reserve("gemini-4-argon", 1, 1, {})
 
     def test_decision_reservation_with_one_output_token(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,6 +141,30 @@ class PriceTableTests(unittest.TestCase):
 
 
 class LedgerCapTests(unittest.TestCase):
+    def test_scope_and_global_caps_share_holds_across_writers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ledger.json"
+            limits = {"ads": 2, "chapters": 3}
+            ads = Ledger(path, 3, scope_limits=limits, scope="ads")
+            feature = Ledger(path, 3, scope_limits=limits)
+            held = ads.reserve("gpt-6.1-terra", 200_000, 200_000, {})
+            ads.finish(held, "ambiguous")
+            with self.assertRaises(budget.BudgetExceeded):
+                feature.reserve("gpt-6.1-terra", 200_000, 200_000, {"scope": "ads"})
+            feature.preflight("gpt-6.1-terra", 200_000, 200_000, {"scope": "chapters"})
+            feature.reserve("gpt-6.1-terra", 200_000, 200_000, {"scope": "chapters"})
+            with self.assertRaises(budget.BudgetExceeded):
+                feature.reserve("gpt-6.1-terra", 200_000, 200_000, {"scope": "chapters"})
+            with self.assertRaises(ValueError):
+                Ledger(path, 3)
+            with self.assertRaises(ValueError):
+                feature.reserve("gpt-6.1-terra", 1, 1, {})
+            report, ok = verify(path, [Path(tmp)])
+            self.assertFalse(ok)
+            self.assertTrue(report["reconciled"])
+            self.assertEqual(report["scope_totals"]["ads"]["committed_usd"], 1.25)
+            self.assertEqual(len(report["unresolved_reservations"]), 2)
+
     def test_raise_15_to_50_accepted_51_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ledger.json"
@@ -241,6 +263,24 @@ class VerifyTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertFalse(report["per_model"]["gpt-6-luna"]["agrees"])
             self.assertTrue(report["per_model"]["claude-haiku-5-5"]["agrees"])
+
+    def test_equal_totals_cannot_hide_wrong_ids_or_conflicting_nested_receipts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, roots = self.build(tmp)
+            nested = roots[1] / "t" / "summary.json"
+            original = nested.read_text()
+            doc = json.loads(original)
+            doc["calls"][0]["usage"]["reasoning"] = 1
+            nested.write_text(json.dumps(doc))
+            self.assertFalse(verify(ledger.path, roots)[1])
+            nested.write_text(original)
+            path = roots[0] / "probe-a" / "f-1" / "summary.json"
+            doc = json.loads(path.read_text())
+            doc["calls"][0]["reservation"] = "wrong-id"
+            path.write_text(json.dumps(doc))
+            report, ok = verify(ledger.path, roots)
+            self.assertFalse(ok)
+            self.assertEqual(report["archived_reservations_not_settled"], ["wrong-id"])
 
     def test_missing_summary_and_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as tmp:

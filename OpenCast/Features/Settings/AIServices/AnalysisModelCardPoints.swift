@@ -5,14 +5,24 @@ struct AnalysisModelCardPoints: View {
     let weaknesses: [String]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(strengths.indices, id: \.self) { index in
-                Label(strengths[index], systemImage: "plus.circle")
-                    .accessibilityLabel(AIServicesCopy.strength(strengths[index]))
+                Label {
+                    Text(strengths[index])
+                } icon: {
+                    Image(systemName: "plus.circle")
+                        .foregroundStyle(.green)
+                }
+                .accessibilityLabel(AIServicesCopy.strength(strengths[index]))
             }
             ForEach(weaknesses.indices, id: \.self) { index in
-                Label(weaknesses[index], systemImage: "minus.circle")
-                    .accessibilityLabel(AIServicesCopy.weakness(weaknesses[index]))
+                Label {
+                    Text(weaknesses[index])
+                } icon: {
+                    Image(systemName: "minus.circle")
+                        .foregroundStyle(.orange)
+                }
+                .accessibilityLabel(AIServicesCopy.weakness(weaknesses[index]))
             }
         }
         .font(.subheadline)

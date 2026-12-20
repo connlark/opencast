@@ -563,6 +563,7 @@ def main(argv=None):
     parser.add_argument("--model", required=True, help="systemone model key, or the stub name with --stub")
     parser.add_argument("--stub", choices=sorted(STUB_MODELS), help="offline answers, no network, cost 0")
     parser.add_argument("--key-file", type=Path)
+    lane_a("budget").add_scope_arguments(parser)
     parser.add_argument("--ledger", type=Path, help="the ONE shared ledger (must already exist)")
     parser.add_argument("--max-spend", type=float, help="the ledger's current cap")
     parser.add_argument("--providers", type=Path, help="ROOT/providers.json for context and question limits")
@@ -618,7 +619,7 @@ def _run(args, parser, spec, params, manifest, manifest_sha, names, vendor_overr
             parser.error("--key-file, --ledger and --max-spend are required for paid models")
         if not args.ledger.exists():
             parser.error("The shared ledger must already exist; this driver never creates one")
-        ledger = lane_a("budget").Ledger(args.ledger, args.max_spend)
+        ledger = lane_a("budget").Ledger.from_args(args)
         key_text = args.key_file.read_text().strip()
         model_label, model_key = f"{limits['vendor']}:{args.model}", args.model
     hybrid_runner = None

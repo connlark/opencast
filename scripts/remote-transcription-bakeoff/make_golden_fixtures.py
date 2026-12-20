@@ -16,7 +16,7 @@ import json
 from functools import cache
 from pathlib import Path
 
-from evaluate import normalized_tokens
+from evaluate import file_sha256, normalized_tokens, worker_stitch
 
 
 PIPELINE_VERSION = "stitch-v2"
@@ -387,6 +387,32 @@ def fixture_from_debug_results(results_dir: Path, job_id: str) -> dict:
     )
 
 
+def compare_worker(path: Path, bridge: Path) -> dict:
+    fixture = json.loads(path.read_bytes())
+    contract = fixture["contract"]
+    length = contract["chunk_seconds"]
+    duration = fixture["source"].get(
+        "duration_seconds", fixture["chunks"][-1]["requested_start_seconds"] + length
+    )
+    chunks = []
+    for item in fixture["chunks"]:
+        start = item["requested_start_seconds"]
+        end = min(start + item.get("requested_duration_seconds", length), duration)
+        for segment in item["response"]["segments"]:
+            for word in segment["words"]:
+                word["word"] = word.pop("text")
+        chunks.append(dict(start=start, end=end, response=item["response"]))
+    result = worker_stitch(bridge, chunks, contract["overlap_seconds"], duration)
+    expected = fixture["expected"]
+    result.update(
+        fixtureSHA256=file_sha256(path), segmentCount=len(result.pop("segments")),
+        matchesGoldenText=result["normalizedSHA256"] == expected["normalized_transcript_sha256"],
+        wordDelta=result["words"] - expected["stitched_word_count"],
+        deduplicationDelta=result["deduplicated"] - expected["deduplicated_word_count"],
+    )
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sources = parser.add_mutually_exclusive_group(required=True)
@@ -396,7 +422,18 @@ def main() -> None:
     parser.add_argument("--results-dir", type=Path)
     parser.add_argument("--debug-job-id")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--worker-bridge", type=Path)
     arguments = parser.parse_args()
+
+    if arguments.worker_bridge:
+        if not arguments.input_fixture:
+            parser.error("--worker-bridge requires --input-fixture")
+        report = compare_worker(arguments.input_fixture, arguments.worker_bridge)
+        arguments.output.parent.mkdir(parents=True, exist_ok=True)
+        with arguments.output.open("x") as output:
+            json.dump(report, output, indent=2, allow_nan=False)
+        print(report["pipeline"], report["words"], report["deduplicated"], report["matchesGoldenText"])
+        return
 
     if arguments.manifest:
         if arguments.results_dir is None:

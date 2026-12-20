@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::analysis_policy::{
-    check_feature_entries, google_label, ModelEntry, MAX_TEXT_FIELD_BYTES, OPENAI_GOLDEN_LABEL,
-    OPENAI_GOLDEN_MODEL,
+    check_feature_entries, model_label, ModelEntry, MAX_TEXT_FIELD_BYTES, SOL_MODEL,
 };
 
 pub const INSTRUCTION_FILE: &str = include_str!("../policy/playlist-builder/instruction.md");
@@ -17,12 +16,9 @@ pub const LIMITS_FILE: &str = include_str!("../policy/playlist-builder/limits.js
 pub const POLICY: &str = "playlist_builder_v1";
 pub const REVISION: &str = "2026-11-27.1";
 
-/// One default entry per provider, with the thinking level it was qualified
-/// at. Both models are listed by the other features too, so they need no card
-/// of their own.
 pub const MODELS: &[(&str, &str, &str)] = &[
     ("google", "gemini-4-hydrogen", "medium"),
-    ("openai", OPENAI_GOLDEN_MODEL, "medium"),
+    ("openai", SOL_MODEL, "medium"),
 ];
 
 /// The app refuses a block that declares any other tool.
@@ -120,15 +116,10 @@ pub fn generate() -> Result<PlaylistBuilder, String> {
     let models = MODELS
         .iter()
         .map(|(provider, model_id, thinking)| {
-            let label = match *provider {
-                "google" => google_label(model_id)?,
-                _ if *model_id == OPENAI_GOLDEN_MODEL => OPENAI_GOLDEN_LABEL,
-                _ => return Err(format!("no picker label for {model_id}")),
-            };
             Ok(ModelEntry {
                 provider: (*provider).to_string(),
                 model_id: (*model_id).to_string(),
-                label: label.to_string(),
+                label: model_label(provider, model_id)?.to_string(),
                 thinking: (*thinking).to_string(),
                 max_output_tokens: limits.max_output_tokens,
                 per_call_timeout_seconds: u64::from(limits.per_call_timeout_seconds),

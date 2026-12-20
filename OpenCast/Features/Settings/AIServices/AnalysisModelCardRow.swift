@@ -4,19 +4,23 @@ struct AnalysisModelCardRow: View {
     let card: AnalysisModelCardContent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
+        DisclosureGroup {
+            AnalysisModelCardPoints(strengths: card.strengths, weaknesses: card.weaknesses)
+                .padding(.vertical, 4)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(card.title)
                     .font(.headline)
-                Text(card.providerName)
+                    .foregroundStyle(Color.primary)
+                Text("\(card.providerName) · \(card.price)")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
-            Text(card.price)
-                .font(.subheadline)
-            AnalysisModelCardPoints(strengths: card.strengths, weaknesses: card.weaknesses)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("About \(card.title), \(card.providerName). \(card.price)")
         }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
     }
 }

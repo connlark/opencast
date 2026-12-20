@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import datetime
 import hashlib
 import json
 import os
@@ -28,7 +29,7 @@ import time
 import urllib.error
 from pathlib import Path
 
-from budget import PRICES, Ledger, cost_usd
+from budget import LONG_CONTEXT_TIERS, PRICE_FIELDS, Ledger, add_scope_arguments, cost_usd, rates
 from providers import (
     MODELS,
     ContextExceeded,
@@ -305,29 +306,47 @@ def provider_payload(model, payload, thinking, max_output):
 DEFINITE_HTTP_ERRORS = (400, 401, 403, 404, 413, 422, 429)
 
 
-def call(model, payload, key, ledger, out, context, max_output, thinking=None):
-    """One metered model call for one window.
+def served_model(adapter, response):
+    if adapter.route != "direct" or adapter.provider not in ("gemini", "openai"):
+        return {}
+    field = "modelVersion" if adapter.provider == "gemini" else "model"
+    value = response.get(field) if isinstance(response, dict) else None
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9@./_-]{1,160}", value):
+        return {"served_model": None, "served_model_match": False, "served_model_alias": False}
+    canonical = value.removeprefix("models/")
+    expected = adapter.vendor_model
+    match = re.fullmatch(re.escape(expected) + r"(?:[-@]v?[0-9]+(?:[.-][0-9]+)*)?", canonical)
+    return {
+        "served_model": value,
+        "served_model_match": bool(match),
+        "served_model_alias": bool(match and value != expected),
+    }
 
-    `payload` is the Gemini-shaped canonical window payload when `thinking`
-    is given (the adapter builds the wire; `request.json` keeps the canonical
-    and `wire-request.json` the body actually sent when it differs), or an
-    already-built wire from `provider_payload` when `thinking` is None (the
-    historical contract of boundary_probe/recall_audit: archived as-is).
-    """
+
+def call(model, payload, key, ledger, out, context, max_output, thinking=None):
     adapter = adapter_for(model)
     creds = adapter.credentials(key)
     secrets = adapter.secrets(creds)
     if thinking is None:
-        wire, request_doc, wire_doc = payload, payload, None
+        wire = canonical = payload
     else:
         canonical = copy.deepcopy(payload)
         canonical["generationConfig"]["maxOutputTokens"] = max_output
         wire = adapter.build(payload, thinking, max_output)
-        request_doc, wire_doc = adapter.archived_request(canonical, wire)
-    tokens = adapter.count(wire, creds)
+    request_doc, wire_doc = adapter.archived_request(canonical, wire)
+    allowance = adapter.schema_allowance(wire)
+    output_bound = adapter.reserved_output(wire, max_output) or 1
+    byte_bound = len(json.dumps(wire, ensure_ascii=False).encode())
+    ledger.preflight(model, byte_bound + allowance, output_bound, context)
+    try:
+        tokens = adapter.count(wire, creds)
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(safe_error(error, key, secrets)) from None
     estimated = tokens is None
-    if estimated:
+    if estimated and adapter.route != "direct":
         tokens = adapter.estimate(wire)
+    if type(tokens) is not int or tokens <= 0:
+        raise ValueError("Invalid provider input count")
     details = {
         **adapter.describe(),
         "input_count": tokens,
@@ -346,17 +365,12 @@ def call(model, payload, key, ledger, out, context, max_output, thinking=None):
             context_limit=exceeded.limit,
         )
         return None, details
-    ident = ledger.reserve(
-        model,
-        tokens + adapter.schema_allowance(wire),
-        adapter.reserved_output(wire, max_output) or 1,
-        context,
-    )
     write(out / "request.json", request_doc)
     if wire_doc is not None:
         write(out / "wire-request.json", wire_doc)
     if adapter.rate_limiter:
         adapter.rate_limiter.wait()
+    ident = ledger.reserve(model, tokens + allowance, output_bound, context)
     start = time.monotonic()
     try:
         response = adapter.call(wire, creds)
@@ -373,15 +387,19 @@ def call(model, payload, key, ledger, out, context, max_output, thinking=None):
     answer = adapter.parse(response)
     usage = answer.usage
     try:
-        ledger.finish(ident, "settled" if usage else "ambiguous", usage=usage)
+        entry = ledger.finish(ident, "settled" if usage else "ambiguous", usage=usage)
     except (ValueError, TypeError):
         ledger.finish(ident, "ambiguous", error="Invalid usage metadata")
         raise
     if not usage:
         raise RuntimeError("Missing usage; reservation retained, stopping")
-    if any(e.get("reservation_exceeded") for e in ledger.snapshot()["entries"]):
-        raise RuntimeError("Provider exceeded reservation; stopping")
     details = {
+        "model": model,
+        "cost_usd": entry["actual_usd"],
+        "price_date": entry["at"][:10],
+        "prices": price_row(model, entry["at"][:10]),
+        "context": entry["context"],
+        **served_model(adapter, response),
         "elapsed_s": round(elapsed, 3),
         "usage": usage,
         "reservation": ident,
@@ -390,6 +408,14 @@ def call(model, payload, key, ledger, out, context, max_output, thinking=None):
         "finish_reason": answer.finish_reason,
         **({"answer_channel": answer.channel} if answer.channel else {}),
     }
+    write(out / "spend-receipt.json", {"model": model, "calls": [details]})
+    if entry.get("reservation_exceeded"):
+        raise RuntimeError("Provider exceeded reservation; stopping")
+    if details.get("served_model_match") is False and (
+        details["served_model"] or context.get("tag") == "smoke" or "scope" in entry["context"]
+    ):
+        details["transport_error"] = "served_model_mismatch"
+        return None, details
     if answer.error:
         details["answer_error"] = answer.error
         return None, details
@@ -496,7 +522,7 @@ def key_prefix(adapter, creds):
 def smoke(args, adapter, key, ledger):
     """One fixed synthetic window through the same metered path; one JSON line."""
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    out = args.out / "smoke" / sanitize(args.model) / stamp
+    out = args.out / "smoke" / sanitize(args.model) / f"{stamp}-{args.thinking}"
     if out.exists():
         raise RuntimeError(f"Smoke archive exists, refusing overwrite: {out}")
     creds = adapter.credentials(key)
@@ -568,6 +594,9 @@ def smoke(args, adapter, key, ledger):
             },
         )
         line.update(
+            served_model=details.get("served_model"),
+            served_model_match=details.get("served_model_match"),
+            served_model_alias=details.get("served_model_alias"),
             count_or_estimate=details.get("input_count"),
             input_estimated=bool(details.get("input_estimated")),
             usage=details.get("usage"),
@@ -616,26 +645,30 @@ def run_accounting(adapter, thinking, calls):
         **adapter.describe(),
         "provider_thinking": adapter.provider_thinking(thinking),
         "schema_enforcement": "strict" if adapter.strict_schema else "validator_only",
-        "prices": price_row(adapter.model),
+        "prices": price_row(adapter.model, billed[0].get("price_date") if billed else None),
         "input_estimated_calls": sum(1 for c in calls if c.get("input_estimated")),
-        "cost_usd": round(sum(cost_usd(adapter.model, c["usage"]) for c in billed), 9),
+        "cost_usd": round(sum(
+            c["cost_usd"] if "cost_usd" in c else cost_usd(adapter.model, c["usage"])
+            for c in billed
+        ), 9),
         **({"usage_notes": adapter.usage_notes} if getattr(adapter, "usage_notes", None) else {}),
     }
 
 
-def price_row(model):
-    from budget import LONG_CONTEXT_TIERS
-
-    row = {"per_million": dict(zip(("input", "cached", "write", "output"), PRICES[model]))}
+def price_row(model, price_date=None):
+    day = datetime.date.fromisoformat(price_date) if price_date else datetime.datetime.now(datetime.UTC).date()
+    values = rates(model, 0, for_inference=False, on_date=day)
+    row = {"as_of": day.isoformat(), "per_million": dict(zip(PRICE_FIELDS, values))}
     if model in LONG_CONTEXT_TIERS:
         threshold, tier = LONG_CONTEXT_TIERS[model]
         row["above_input_tokens"] = threshold
-        row["above_per_million"] = dict(zip(("input", "cached", "write", "output"), tier))
+        row["above_per_million"] = dict(zip(PRICE_FIELDS, tier))
     return row
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    add_scope_arguments(parser)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--key-file", type=Path, help="Provider API key (paid providers)")
@@ -716,11 +749,7 @@ def main():
             parser.error(f"--key-file does not hold {adapter.provider} credentials")
         helper_hash = None
     binary_hash = verify_bridge()
-    ledger = (
-        None
-        if pcc
-        else Ledger(args.ledger or args.out / "budget-ledger.json", args.max_spend)
-    )
+    ledger = None if pcc else Ledger.from_args(args)
     if args.smoke:
         smoke(args, adapter, key, ledger)
         return

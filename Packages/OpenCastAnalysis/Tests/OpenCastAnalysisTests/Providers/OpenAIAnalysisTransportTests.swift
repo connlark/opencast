@@ -34,30 +34,30 @@ struct OpenAIAnalysisTransportTests {
         #expect(client.timeouts == [90])
     }
 
-    @Test("Chapters maps to one user turn, a closed strict schema, no sampling settings")
-    func chaptersMapping() throws {
-        let settings = AnalysisPolicyBundle.baked.features.chaptersSummary
-        let payload = ChaptersCanonicalPayload.payload(
-            try Self.chaptersRequest(),
-            policy: settings,
-            maxOutputTokens: 32_768,
-            thinking: "high"
-        )
-        var entry = model
-        entry.maxOutputTokens = 32_768
-        let request = AnalysisProviderRequest(
-            feature: .chaptersSummary, purpose: .chapters(attempt: 1), model: entry, payload: payload,
-            payloadText: JSONWriter.string(payload), thinking: "high", timeoutSeconds: 300, sendIndex: 0
-        )
-        let body = try #require(OpenAIResponsesMapping.body(for: request))
-        #expect(body["model"] == .string("gpt-6.1-sol"))
-        #expect(body["reasoning"] == .object(["effort": .string("high")]))
+    @Test("Chapters sends one strict user turn and escalates effort on truncation")
+    func chaptersMapping() async throws {
+        let snapshot = AnalysisPolicySnapshot(bundle: .baked, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
+        let policy = try #require(snapshot.chaptersSummary(provider: .openai))
+        let client = ScriptedHTTPClient([
+            ConversationTransportTests.answered(Self.response(status: "incomplete", incomplete: "max_output_tokens", text: nil)),
+            ConversationTransportTests.answered(Self.completed(text: AnalysisRunnerTests.validChapters)),
+        ])
+        let runner = AnalysisRunner(transport: try ProviderTestSupport.openAITransport(client), clock: AnalysisFrozenClock())
+        let request = AnalysisRunnerTests.chapters
+        _ = await runner.generateChapters(request, policy: policy)
+        let bodies = try client.requests.map { try JSONParser.parse(String(decoding: try #require($0.body), as: UTF8.self)) }
+        #expect(bodies.map { $0["reasoning"] } == [
+            .object(["effort": .string("medium")]),
+            .object(["effort": .string("high")]),
+        ])
+        #expect(bodies.map { $0["model"]?.stringValue } == ["gpt-6.1-terra", "gpt-6.1-terra"])
+        let body = try #require(bodies.first)
         #expect(body["max_output_tokens"] == .integer(32_768))
         #expect(body["instructions"] == nil)
         #expect(body["temperature"] == nil && body["top_p"] == nil)
         let input = try #require(body["input"]?.arrayValue)
         #expect(input.count == 1)
-        #expect(input[0]["content"]?.arrayValue?.first?["text"] == payload["contents"]?.arrayValue?.first?["parts"]?.arrayValue?.first?["text"])
+        #expect(input[0]["content"]?.arrayValue?.first?["text"] == .string(ChaptersCanonicalPayload.prompt(request, policy: policy.settings)))
         let format = try #require(body["text"]?["format"])
         #expect(format["name"] == .string("podcast_chapters_summary"))
         #expect(format["strict"] == .bool(true))

@@ -9,20 +9,16 @@ run, every page in order) and the per-episode sum of call latencies (vendor
 time only), min pod coverage, raw
 and calibrated FP seconds, negative hits (> 1 s), whole-pod misses
 (coverage < 0.5), junk zones, editorial runs (> 60 s), pods below the 0.8
-floor, repeatability (jitter.json in the tag dir: max |delta p| on pod chunks,
+floor, repeatability (max |delta p| on pod chunks,
 boundary drift), fallback rate (incomplete runs) and complete %, $/day at 50
-episodes (the actual $/episode mean x 50) and the same from 2027-01-01, when
-Gemini 3.x list prices double (every `gemini-3.` call's cost counted twice);
-for hybrids the localiser and generative $/episode, neighbourhoods per
-episode, the neighbourhoods' share of the audio and the final whole-request
-validate pass rate; and a `disqualifiers`
-column copied from compare_pcc_eval's `comparison.json` when given (else the
-local equivalents from `oracle.evaluate`). Reported, never gated.
+episodes and a forecast for 2027-01-01. Local gate checks and the separate
+September overlays both use the supplied manifest. Reported, never gated.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import statistics
 import sys
 from pathlib import Path
@@ -32,14 +28,19 @@ if __package__ in (None, ""):
     __package__ = "decision"  # noqa: A001
 
 from .common import load_manifest, percentile, read, write  # noqa: E402
+from .jitter import compare  # noqa: E402
 from .oracle import evaluate  # noqa: E402
+import ad_qualification  # noqa: E402
+import ad_scoring  # noqa: E402
+import budget  # noqa: E402
+import run as harness  # noqa: E402
 
 # Billed tokens per added question with this question set (criteria included):
 # 2026-10-18 pplx-flash bugged-tiny, 1-question requests 19,986 vs 32-question
 # pages 22,917-22,969 (31 extra questions). Step 0's 39 had no criteria.
 TOKENS_PER_EXTRA_QUESTION = 95
 EPISODES_PER_DAY = 50
-GEMINI_3_PREFIXES = ("gemini-3.", "cf/google/gemini-3.")
+FORECAST_DATE = datetime.date(2027, 1, 1)
 
 
 def per_question_cost(calls):
@@ -54,44 +55,79 @@ def per_question_cost(calls):
     return total
 
 
-def row(label, directory, manifest, comparison=None):
-    runs = []
+def row(label, directory, manifest, *, seen=None):
+    runs, reviews, withheld = [], {}, {}
+    repeats = {}
+    if seen is None:
+        seen = {}
     for path in sorted(directory.glob("*/summary.json")):
         summary = read(path)
         name = path.parent.name.rpartition("-")[0]
         if name not in manifest:
             continue
         fixture, request, _ = manifest[name]
-        judged = evaluate(name, request, fixture["ground_truth"], summary["validation"], summary["metrics"])
-        runs.append((path.parent.name, name, summary, judged))
+        source = path.parent.name
+        ad_qualification.claim(seen, "source", path.resolve(), path)
+        for call in summary["calls"]:
+            if call.get("reservation"):
+                ad_qualification.claim(seen, "reservation", call["reservation"], path)
+        metadata = read(path.with_name("fixture.json"))
+        if metadata["request_sha256"] != fixture["request_sha256"] or metadata["fixture"]["name"] != name:
+            raise ValueError(f"fixture mismatch: {path}")
+        truth, validation = fixture["ground_truth"], summary["validation"]
+        judged = None
+        if validation["complete"] and not summary.get("error"):
+            metrics = harness.measure(request, validation["spans"], truth)
+            if path.with_name("probabilities.json").exists() and (summary.get("metrics") or {}).get("zones") == metrics["zones"]:
+                repeats.setdefault(name, []).append(path.parent)
+            summary["metrics"] = metrics
+            judged = evaluate(name, request, truth, validation, metrics)
+            reviews[source] = ad_scoring.review(name, request, truth, metrics)
+        else:
+            withheld[source] = truth.get("pods", [])
+        runs.append((source, name, summary, judged))
     if not runs:
         return None
     hours = [max(1e-9, (s.get("audio_duration_s") or 3600) / 3600) for _, _, s, _ in runs]
     costs = [s.get("cost_usd") or 0.0 for _, _, s, _ in runs]
     alt = [per_question_cost(s["calls"]) for _, _, s, _ in runs]
     elapsed = [c.get("elapsed_s") for _, _, s, _ in runs for c in s["calls"] if c.get("elapsed_s") is not None]
-    coverages = [p["coverage"] for _, _, s, _ in runs for p in s["metrics"]["pods"]]
-    jitter_path = directory / "jitter.json"
-    jitter = read(jitter_path) if jitter_path.exists() else {}
-    dq = []
-    if comparison and label in comparison.get("configurations", {}):
-        for r in comparison["configurations"][label]["runs"]:
-            dq += [f"{r['run']}: {d}" for d in r["disqualifiers"]]
-        calibrated = [r["calibrated_false_skip_s"] for r in comparison["configurations"][label]["runs"] if r["complete"]]
-    else:
-        dq = [f"{run}: {d}" for run, _, _, j in runs for d in j["disqualifiers"]]
-        calibrated = None
+    complete = [item for item in runs if item[3] is not None]
+    coverages = [p["coverage"] for _, _, s, _ in complete for p in s["metrics"]["pods"]]
+    jitter = {
+        name: compare(dirs, manifest[name][1], manifest[name][0]["ground_truth"])
+        for name, dirs in repeats.items() if len(dirs) >= 2
+    }
+    dq = [f"{source}: {d}" for source, _, _, j in complete for d in j["disqualifiers"]]
+    calibrated = [
+        round(max(0, j["false_skip_s"] - reviews[source]["september_overlay_only_s"]), 3)
+        for source, _, _, j in complete
+    ]
     first = runs[0][2]
     summaries = [s for _, _, s, _ in runs]
 
     def stage_cost(s, stage):
         return sum(c.get("cost_usd") or 0.0 for c in s["calls"] if c.get("stage") == stage)
 
-    gemini3 = [sum(c.get("cost_usd") or 0.0 for c in s["calls"] if str(c.get("model", "")).startswith(GEMINI_3_PREFIXES)) for s in summaries]
+    try:
+        projection = sum(
+            budget.cost_usd(c["model"], c["usage"], on_date=FORECAST_DATE)
+            for s in summaries for c in s["calls"]
+        )
+    except (KeyError, ValueError, TypeError):
+        projection = None
     hybrid = [s["hybrid"] for s in summaries if s.get("hybrid")]
-    fallback = sum(not s["validation"]["complete"] or bool(s["error"]) for s in summaries) / len(summaries)
+    fallback = len(withheld) / len(summaries)
     return {
         "configuration": label,
+        "suite_sha256": ad_scoring.suite_digest(fixture for fixture, _, _ in manifest.values()),
+        "reviews": reviews,
+        "unknown_speech_runs": sum(bool(r["unknown_ids"]) for r in reviews.values()),
+        "delayed_handoff_runs": sum(r["delayed_handoff"] for r in reviews.values()),
+        "withheld": withheld,
+        "withheld_episodes": len(withheld),
+        "withheld_pods": sum(map(len, withheld.values())),
+        "missed_ad_s_complete": round(sum(s["metrics"]["missed_ad_s"] for _, _, s, _ in complete), 3),
         "model": first["model"],
         "design": first["design"],
         "chunking": first["chunking"].get("id"),
@@ -101,7 +137,7 @@ def row(label, directory, manifest, comparison=None):
         "usd_per_60min": round(statistics.mean(c / h for c, h in zip(costs, hours)), 6),
         "usd_per_60min_one_question_per_request": round(statistics.mean(a / h for a, h in zip(alt, hours)), 6),
         "usd_per_day_50": round(statistics.mean(costs) * EPISODES_PER_DAY, 4),
-        "usd_per_day_50_2027": round(statistics.mean(c + g for c, g in zip(costs, gemini3)) * EPISODES_PER_DAY, 4),
+        "usd_per_day_50_2027": round(projection * EPISODES_PER_DAY / len(runs), 4) if projection is not None else None,
         "localiser": first.get("localiser"),
         "localiser_usd_per_episode": round(statistics.mean(stage_cost(s, "decision") for s in summaries), 6) if hybrid else None,
         "generative_usd_per_episode": round(statistics.mean(stage_cost(s, "generative") for s in summaries), 6) if hybrid else None,
@@ -116,18 +152,18 @@ def row(label, directory, manifest, comparison=None):
             statistics.mean(sum(c.get("elapsed_s") or 0.0 for c in s["calls"]) for _, _, s, _ in runs), 3
         ),
         "min_pod_coverage": round(min(coverages), 4) if coverages else None,
-        "raw_fp_s_max": max(s["metrics"]["false_skip_s"] for _, _, s, _ in runs),
+        "raw_fp_s_max": max((j["false_skip_s"] for _, _, _, j in complete), default=None),
         "calibrated_fp_s_max": max(calibrated) if calibrated else None,
-        "negative_hits": sum(len(j["negative_hits"]) for _, _, _, j in runs),
-        "whole_pod_misses": sum(p["coverage"] < 0.5 for p in (p for _, _, s, _ in runs for p in s["metrics"]["pods"])),
-        "junk_zones": sum(d.startswith("junk zone") for _, _, _, j in runs for d in j["disqualifiers"]),
-        "editorial_runs": sum(d.startswith("editorial run") for _, _, _, j in runs for d in j["disqualifiers"]),
-        "pods_below_floor": sum(j["pods_below_floor"] for _, _, _, j in runs),
+        "negative_hits": sum(len(j["negative_hits"]) for _, _, _, j in complete),
+        "whole_pod_misses": sum(value < 0.5 for value in coverages),
+        "junk_zones": sum(d.startswith("junk zone") for _, _, _, j in complete for d in j["disqualifiers"]),
+        "editorial_runs": sum(d.startswith("editorial run") for _, _, _, j in complete for d in j["disqualifiers"]),
+        "pods_below_floor": sum(j["pods_below_floor"] for _, _, _, j in complete),
         "max_pod_jitter": max((v["max_abs_delta_p_pod"] for v in jitter.values()), default=None),
         "boundary_drift_s": max((v["boundary_drift_s"] for v in jitter.values()), default=None),
         "fallback_rate": round(fallback, 3),
         "complete_pct": round(100 * (1 - fallback), 1),
-        "gates_passed": f"{sum(j['passed'] for _, _, _, j in runs)}/{len(runs)}",
+        "gates_passed": f"{sum(j['passed'] for _, _, _, j in complete)}/{len(runs)}",
         "disqualifiers": dq,
     }
 
@@ -138,6 +174,8 @@ COLUMNS = [
     ("usd_per_60min_one_question_per_request", "$/60min 1q/req"),
     ("requests_per_episode", "req/ep"), ("call_p95_s", "call p95 s"), ("serial_elapsed_s_max", "serial s max"), ("call_s_sum_per_episode", "call s/ep"),
     ("min_pod_coverage", "min pod cov"), ("raw_fp_s_max", "raw FP s"), ("calibrated_fp_s_max", "cal FP s"),
+    ("withheld_episodes", "withheld maps"), ("withheld_pods", "withheld pods"),
+    ("unknown_speech_runs", "unknown speech"), ("delayed_handoff_runs", "delayed handoff"),
     ("negative_hits", "neg hits"), ("whole_pod_misses", "whole misses"), ("junk_zones", "junk"),
     ("editorial_runs", "editorial"), ("pods_below_floor", "<0.8 pods"), ("max_pod_jitter", "pod jitter"),
     ("boundary_drift_s", "drift s"), ("complete_pct", "complete %"), ("gates_passed", "gates"),
@@ -161,17 +199,24 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--runs", action="append", required=True, help="LABEL=DIR (a tag directory)")
-    parser.add_argument("--comparison", type=Path, help="compare_pcc_eval comparison.json")
+    parser.add_argument("--comparison", type=Path, help="deprecated, previous judgments are ignored")
     parser.add_argument("--out", type=Path, required=True, help="markdown path; JSON sidecar beside it")
     args = parser.parse_args(argv)
     manifest = load_manifest(args.manifest)
-    comparison = read(args.comparison) if args.comparison else None
+    if args.comparison:
+        print("Ignoring --comparison. Recomputing all scores from the supplied manifest.", file=sys.stderr)
+    if len(manifest) != len(read(args.manifest)["fixtures"]):
+        parser.error("duplicate fixture name")
+    seen = {}
     rows = []
     for item in args.runs:
         label, _, directory = item.partition("=")
-        r = row(label, Path(directory), manifest, comparison)
-        if r:
-            rows.append(r)
+        if not label or not directory or any(r["configuration"] == label for r in rows):
+            parser.error(f"invalid or duplicate label: {label}")
+        r = row(label, Path(directory), manifest, seen=seen)
+        if not r:
+            parser.error(f"no matching results: {directory}")
+        rows.append(r)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(render(rows))
     write(args.out.with_suffix(".json"), rows)

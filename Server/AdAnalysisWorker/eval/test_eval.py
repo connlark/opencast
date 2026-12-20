@@ -586,7 +586,7 @@ class GoldenTests(unittest.TestCase):
                     {
                         "url": base + ":generateContent",
                         "headers": ["content-type", "x-goog-api-key"],
-                        "body": GOLDEN_GEMINI_38_LOW,
+                        "body": {**GOLDEN_GEMINI_38_LOW, "store": False},
                     },
                 ],
             )
@@ -597,6 +597,7 @@ class GoldenTests(unittest.TestCase):
             )
             self.assertLessEqual({"elapsed_s", "usage", "reservation"}, set(details))
             self.assertEqual(json.loads((out / "request.json").read_text()), GOLDEN_GEMINI_38_LOW)
+            self.assertEqual(json.loads((out / "wire-request.json").read_text()), fake.requests[1]["body"])
             self.assertEqual(json.loads((out / "response.json").read_text()), GOLDEN_GEMINI_DOC)
             entry = ledger.snapshot()["entries"][0]
             self.assertEqual(
@@ -688,6 +689,16 @@ class GoldenTests(unittest.TestCase):
         incomplete["status"] = "incomplete"
         with self.assertRaises(ValueError):
             answer_of("gpt-5.6-luna", incomplete)
+        mixed = json.loads(json.dumps(GOLDEN_OPENAI_DOC))
+        mixed["output"].append({"type": "message", "status": "incomplete", "content": []})
+        with self.assertRaises(ValueError):
+            answer_of("gpt-6.1-terra", mixed)
+        mixed["output"][-1] = {"type": "message", "status": "completed", "content": [{"type": "refusal"}]}
+        with self.assertRaises(ValueError):
+            answer_of("gpt-6.1-terra", mixed)
+        mixed["output"][-1] = {"type": "reasoning", "status": "incomplete"}
+        with self.assertRaises(ValueError):
+            answer_of("gpt-6.1-terra", mixed)
         no_usage = {"candidates": GOLDEN_GEMINI_DOC["candidates"], "usageMetadata": {}}
         self.assertIsNone(usage_of("gemini-3.8-flash", no_usage))
         self.assertIsNone(usage_of("gpt-5.6-luna", {"status": "completed"}))

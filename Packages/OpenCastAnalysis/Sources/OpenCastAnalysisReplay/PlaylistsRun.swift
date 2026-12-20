@@ -9,6 +9,36 @@ struct PlaylistsRun {
     let arguments: Arguments
 
     func run() async throws -> JSONValue {
+        let policyFiles = try PolicyFiles(directory: URL(filePath: try arguments.required("policy")))
+        let duration = arguments.options["duration"] ?? "minutes"
+        guard ["minutes", "seconds"].contains(duration) else {
+            throw AnalysisReplay.InputError(description: "--duration must be seconds or minutes")
+        }
+        let exact = duration == "seconds"
+        let policy = try policyFiles.policy()
+        let referenceDay = try arguments.options["reference-date"].map { text throws(AnalysisReplay.InputError) -> PlaylistBuilderDay in
+            guard let day = PlaylistBuilderDay(iso: text) else { throw AnalysisReplay.InputError(description: "--reference-date must be YYYY-MM-DD") }
+            return day
+        }
+        let libraryPath = try arguments.required("library")
+        let categories = arguments.options["categories"] ?? "off"
+        guard ["on", "off"].contains(categories) else {
+            throw AnalysisReplay.InputError(description: "--categories must be on or off")
+        }
+        let includesCategories = categories == "on"
+        let library = try FixtureLibrary(path: libraryPath, referenceDay: referenceDay, includesCategories: includesCategories, exactDurations: exact)
+        if let inspect = arguments.options["inspect"] {
+            guard inspect == "yes" else { throw AnalysisReplay.InputError(description: "--inspect requires yes") }
+            return try await inspectLibrary(library, policy: policy, exact: exact, categories: includesCategories)
+        }
+
+        var requests = [try arguments.required("request")]
+        if let path = arguments.options["follow-ups"] {
+            guard let entries = try readJSON(path).arrayValue, !entries.isEmpty,
+                  entries.allSatisfy({ $0.stringValue?.isEmpty == false })
+            else { throw AnalysisReplay.InputError(description: "--follow-ups must contain an array of requests") }
+            requests += entries.compactMap(\.stringValue)
+        }
         let live = LiveRun(arguments: arguments)
         let provider = try live.provider
         let key: AnalysisProviderKey
@@ -26,19 +56,6 @@ struct PlaylistsRun {
         let out = URL(filePath: try arguments.required("out"), directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
 
-        let policyFiles = try PolicyFiles(directory: URL(filePath: try arguments.required("policy"), directoryHint: .isDirectory))
-        let policy = try policyFiles.policy()
-        var requests = [try arguments.required("request")]
-        if let path = arguments.options["follow-ups"] {
-            requests += (try readJSON(path).arrayValue ?? []).compactMap(\.stringValue)
-        }
-        let referenceDay = try arguments.options["reference-date"].map { text throws(AnalysisReplay.InputError) -> PlaylistBuilderDay in
-            guard let day = PlaylistBuilderDay(iso: text) else { throw AnalysisReplay.InputError(description: "--reference-date must be YYYY-MM-DD") }
-            return day
-        }
-        let libraryPath = try arguments.required("library")
-        let includesCategories = arguments.options["categories"] != "off"
-        let library = try FixtureLibrary(path: libraryPath, referenceDay: referenceDay, includesCategories: includesCategories)
         let probe = try arguments.options["probe"].map { name throws(AnalysisReplay.InputError) -> ProbeHTTPClient.Probe in
             guard let probe = ProbeHTTPClient.Probe(rawValue: name) else {
                 throw AnalysisReplay.InputError(description: "--probe must be strip-signature or count-reasoning")
@@ -73,6 +90,7 @@ struct PlaylistsRun {
             context: [
                 "provider": provider.rawValue, "feature": "playlist_builder", "library": library.cut,
                 "probe": probe?.rawValue ?? "", "out": out.lastPathComponent,
+                "thinking": thinking ?? "none", "duration": duration, "categories": categories,
             ],
             recordsConversation: true,
             additionalVerifiers: additionalVerifiers
@@ -108,6 +126,7 @@ struct PlaylistsRun {
                 "reference_date": .string(library.referenceDay.iso),
             ]),
             "categories": .bool(includesCategories),
+            "duration": .string(duration),
             "probe": probe.map { .string($0.rawValue) } ?? .null,
             "max_sends": .integer(maxSends),
             "policy": policyFiles.digests,
@@ -119,7 +138,7 @@ struct PlaylistsRun {
             modelID: modelID,
             thinking: thinking,
             today: library.referenceDay,
-            transport: transport,
+            transport: DurationTransport(inner: transport, exact: exact),
             library: library
         )
         let started = ContinuousClock.now
@@ -131,7 +150,7 @@ struct PlaylistsRun {
         var results: [Engine.Result] = []
         for (index, text) in requests.enumerated() {
             for await event in await engine.run(text) {
-                if let recorded = Self.json(event) {
+                if let recorded = Self.json(event, exact: exact) {
                     transcript.append(.object([JSONMember("request", .integer(index)), JSONMember("seconds", .double(elapsed()))] + recorded))
                 }
                 if case .finished(let result) = event { results.append(result) }
@@ -179,6 +198,27 @@ struct PlaylistsRun {
         var digests: JSONValue
 
         init(directory: URL) throws {
+            if directory.pathExtension == "json" {
+                let text = try String(contentsOf: directory, encoding: .utf8)
+                let bundle = try JSONParser.parse(text)
+                guard bundle["schema_version"] == .integer(1),
+                      case .number(.unsigned(let version)) = bundle["bundle_version"], version > 0,
+                      let block = bundle["features"]?["playlist_builder"],
+                      block["policy"] == .string("playlist_builder_v1"),
+                      let prompt = block["prompt"]?.stringValue,
+                      let toolsText = block["tools"]?.stringValue,
+                      let limitsText = block["limits"]?.stringValue
+                else { throw AnalysisReplay.InputError(description: "expected a gateway bundle with a v1 playlist builder policy") }
+                instruction = prompt
+                tools = try JSONParser.parse(toolsText)
+                limits = try JSONParser.parse(limitsText)
+                digests = .object([
+                    "folder": .string("v\(version)"), "bundle_sha256": .string(Self.digest(text)),
+                    "instruction_sha256": .string(Self.digest(prompt)), "tools_sha256": .string(Self.digest(toolsText)),
+                    "limits_sha256": .string(Self.digest(limitsText)),
+                ])
+                return
+            }
             func text(_ name: String) throws -> String {
                 try String(contentsOf: directory.appending(path: name), encoding: .utf8)
             }
@@ -277,7 +317,7 @@ struct PlaylistsRun {
 
     // MARK: Records
 
-    static func json(_ event: Engine.Event) -> [JSONMember]? {
+    static func json(_ event: Engine.Event, exact: Bool) -> [JSONMember]? {
         switch event {
         case .toolStarted:
             return nil
@@ -288,7 +328,7 @@ struct PlaylistsRun {
                 JSONMember("event", .string("tool")),
                 JSONMember("name", .string(call.name)),
                 JSONMember("arguments", call.arguments),
-                JSONMember("output", output),
+                JSONMember("output", exact ? DurationTransport.convert(output) : output),
             ]
         case .drafted(let draft, let replacing):
             return [

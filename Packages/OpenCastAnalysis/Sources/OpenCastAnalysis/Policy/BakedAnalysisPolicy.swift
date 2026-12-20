@@ -5,14 +5,14 @@
 /// The analysis policy bundle this build ships with, used until a newer
 /// signed bundle is downloaded and accepted.
 enum BakedAnalysisPolicy {
-    static let bundleVersion = 6
+    static let bundleVersion = 7
     /// SHA-256 of `json`'s UTF-8 bytes.
-    static let sha256 = "d5f2b13572bc628341546c18e4688687a809305510ad768f3ce65b45954162c6"
+    static let sha256 = "47b7aa83511edf04985178d2d8336917a3ba930acf71110ae25f9dbffea0aaea"
     static let json = ##"""
 {
   "schema_version": 1,
-  "bundle_version": 6,
-  "generated_at": "2026-11-29T20:55:55Z",
+  "bundle_version": 7,
+  "generated_at": "2026-12-19T06:14:07Z",
   "min_app_build": 301,
   "features": {
     "ad_detection": {
@@ -104,9 +104,9 @@ enum BakedAnalysisPolicy {
         },
         {
           "provider": "openai",
-          "model_id": "gpt-6.1-sol",
-          "label": "GPT-6.1 Sol",
-          "thinking": "medium",
+          "model_id": "gpt-6.1-terra",
+          "label": "GPT-6.1 Terra",
+          "thinking": "high",
           "max_output_tokens": 16384,
           "per_call_timeout_seconds": 120,
           "run_budget_seconds": 570
@@ -117,6 +117,15 @@ enum BakedAnalysisPolicy {
           "provider": "google",
           "model_id": "gemini-4-hydrogen",
           "label": "Gemini 4 Hydrogen",
+          "thinking": "medium",
+          "max_output_tokens": 16384,
+          "per_call_timeout_seconds": 120,
+          "run_budget_seconds": 570
+        },
+        {
+          "provider": "openai",
+          "model_id": "gpt-6.1-sol",
+          "label": "GPT-6.1 Sol",
           "thinking": "medium",
           "max_output_tokens": 16384,
           "per_call_timeout_seconds": 120,
@@ -220,8 +229,8 @@ enum BakedAnalysisPolicy {
         },
         {
           "provider": "openai",
-          "model_id": "gpt-6.1-sol",
-          "label": "GPT-6.1 Sol",
+          "model_id": "gpt-6.1-terra",
+          "label": "GPT-6.1 Terra",
           "thinking": "medium",
           "max_output_tokens": 32768,
           "per_call_timeout_seconds": 120,
@@ -233,6 +242,15 @@ enum BakedAnalysisPolicy {
           "provider": "google",
           "model_id": "gemini-4-hydrogen",
           "label": "Gemini 4 Hydrogen",
+          "thinking": "medium",
+          "max_output_tokens": 32768,
+          "per_call_timeout_seconds": 120,
+          "run_budget_seconds": 540
+        },
+        {
+          "provider": "openai",
+          "model_id": "gpt-6.1-sol",
+          "label": "GPT-6.1 Sol",
           "thinking": "medium",
           "max_output_tokens": 32768,
           "per_call_timeout_seconds": 120,
@@ -301,12 +319,12 @@ enum BakedAnalysisPolicy {
       "model_id": "gemini-3.8-flash",
       "price": "About 6¢ an episode. About 12¢ from 1 January 2027.",
       "strengths": [
-        "Lowest cost today.",
+        "Costs less than Hydrogen until January.",
         "The model opencast has used longest."
       ],
       "weaknesses": [
         "Slowest: an episode can take a few minutes.",
-        "Its price doubles in January."
+        "Can skip conversation between promos."
       ]
     },
     {
@@ -320,6 +338,19 @@ enum BakedAnalysisPolicy {
       "weaknesses": [
         "Costs more than 3.8 Flash until January.",
         "Can run a little past the end of a host-read ad."
+      ]
+    },
+    {
+      "provider": "openai",
+      "model_id": "gpt-6.1-terra",
+      "price": "About 4¢ an episode.",
+      "strengths": [
+        "Lowest cost in our tests.",
+        "Writes clear summaries."
+      ],
+      "weaknesses": [
+        "Some chapters start early.",
+        "Can skip conversation between promos."
       ]
     },
     {

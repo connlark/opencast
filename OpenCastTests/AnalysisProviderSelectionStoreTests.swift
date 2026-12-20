@@ -172,7 +172,7 @@ struct AnalysisProviderSelectionStoreTests {
         openAISecond.modelID = "gemini-second"
         collidingBundle.features.chaptersSummary.additionalModels.append(openAISecond)
         let colliding = AnalysisPolicySnapshot(bundle: collidingBundle, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
-        #expect(store.effectiveModel(for: .chaptersSummary, presences: openAIOnly, snapshot: colliding)?.modelID == "gpt-6.1-sol")
+        #expect(store.effectiveModel(for: .chaptersSummary, presences: openAIOnly, snapshot: colliding)?.modelID == "gpt-6.1-terra")
         #expect(store.storedChoice(for: .chaptersSummary) == .init(provider: .google, modelID: "gemini-second"))
         #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: snapshot)?.modelID == "gemini-second")
         #expect(store.effectiveModel(for: .chaptersSummary, presences: noKeys, snapshot: snapshot) == nil)
