@@ -513,7 +513,7 @@ describe("the forward", () => {
 
   it("consumes no unit when counting fails after the flip", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2027-01-17T12:00:00Z"));
+    vi.setSystemTime(new Date("2099-01-17T12:00:00Z"));
     const identity = await makeIdentity();
     countReplies.push(reply({ error: { code: 503 } }, 503));
     const refused = await attestedAnalyze(identity, wrapper(DEVICE_BODY));
@@ -606,7 +606,7 @@ describe("status", () => {
       expect(await response.json()).toEqual({
         mode: "open",
         units_remaining: 5,
-        starts_at: "2027-01-01T00:00:00Z",
+        starts_at: "2099-01-01T00:00:00Z",
         month_paused: false,
       });
     }
@@ -624,14 +624,14 @@ describe("status", () => {
 
   it("reads the ledger once trial mode is on", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2027-01-20T12:00:00Z"));
+    vi.setSystemTime(new Date("2099-01-20T12:00:00Z"));
     const response = await SELF.fetch(`${BASE}/v1/trial/status`, {
       headers: { authorization: `Bearer ${BEARER}` },
     });
     expect(await response.json()).toEqual({
       mode: "trial",
       units_remaining: 5,
-      starts_at: "2027-01-01T00:00:00Z",
+      starts_at: "2099-01-01T00:00:00Z",
       month_paused: false,
     });
   });
@@ -646,7 +646,7 @@ describe("App Attest", () => {
     expect(await first.json()).toEqual({
       mode: "open",
       units_remaining: 5,
-      starts_at: "2027-01-01T00:00:00Z",
+      starts_at: "2099-01-01T00:00:00Z",
       month_paused: false,
     });
     const replay = await post("/v1/trial/status", body);
@@ -694,7 +694,7 @@ describe("App Attest", () => {
 
   it("counts units per install, across that install's keys", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2027-01-16T12:00:00Z"));
+    vi.setSystemTime(new Date("2099-01-16T12:00:00Z"));
     const first = await makeIdentity();
     // A rotated key under the same install id.
     const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
@@ -748,7 +748,7 @@ describe("App Attest", () => {
 
   it("counts lifetime units per install after the flip", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2027-01-15T12:00:00Z"));
+    vi.setSystemTime(new Date("2099-01-15T12:00:00Z"));
     const identity = await makeIdentity();
     for (let run = 0; run < 5; run += 1) {
       generateReplies.push(reply(REPLY));
@@ -758,7 +758,7 @@ describe("App Attest", () => {
     expect(await status.json()).toEqual({
       mode: "trial",
       units_remaining: 0,
-      starts_at: "2027-01-01T00:00:00Z",
+      starts_at: "2099-01-01T00:00:00Z",
       month_paused: false,
     });
     const exhausted = await attestedAnalyze(identity, wrapper(DEVICE_BODY));
@@ -1166,7 +1166,7 @@ async function flush(stub = ledger()) {
 describe('install deregistration', () => {
   it('keeps the entitlement and reservations, forgets unit-free runs and converges the mirror', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-20T12:00:00Z'));
+    vi.setSystemTime(new Date('2098-12-20T12:00:00Z'));
     const identity = await makeIdentity();
     await makeIdentity(identity.installID);
     const other = await makeIdentity();
@@ -1220,7 +1220,7 @@ describe('install deregistration', () => {
     expect((await dumpLedger()).runs.filter(row => row.subject === subject).map(row => row.run_id)).toEqual([paid]);
     // Seed a replacement key under the kept install ID (not Apple registration).
     const replacement = await makeIdentity(identity.installID);
-    vi.setSystemTime(new Date('2027-01-15T12:00:00Z'));
+    vi.setSystemTime(new Date('2099-01-15T12:00:00Z'));
     const status = await attestedStatus(replacement);
     expect(status.status).toBe(200);
     expect((await status.json()).units_remaining).toBe(3);
@@ -1328,7 +1328,7 @@ describe('install deregistration', () => {
 
   it.each(['open', 'trial'])('documents an already-authenticated late admission in %s mode', async (mode) => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date(mode === 'trial' ? '2027-02-15T12:00:00Z' : '2026-12-21T12:00:00Z'));
+    vi.setSystemTime(new Date(mode === 'trial' ? '2099-02-15T12:00:00Z' : '2098-12-21T12:00:00Z'));
     const identity = await makeIdentity();
     const subject = await subjectFor(identity);
     let release;
@@ -1350,7 +1350,7 @@ describe('install deregistration', () => {
 
 it('expires a reservation after forgetting its run without recreating it or resetting units', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
+  vi.setSystemTime(new Date('2098-12-22T12:00:00Z'));
   const identity = await makeIdentity();
   const subject = await subjectFor(identity);
   await seedForgetRows(subject);
