@@ -41,6 +41,10 @@ struct SheetDestinationView: View {
                 .presentationDragIndicator(.visible)
         case .importOPMLFile(let url):
             OPMLFileImportView(url: url)
+        case .notice(let notice, let onAct, let onDismissNotice):
+            NoticeDetailSheet(notice: notice, onAct: onAct, onDismissNotice: onDismissNotice)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         case .nukeConfirmation:
             NukeConfirmationSheet()
         case .onboarding:

@@ -8,6 +8,7 @@ final class OnboardingStateStore {
     private static let completedPreferenceValue = "true"
 
     private(set) var isCompleted = false
+    private(set) var completedAt: Date?
     private(set) var lastErrorMessage: String?
 
     var shouldPresentOnboarding: Bool {
@@ -16,14 +17,16 @@ final class OnboardingStateStore {
 
     func load(modelContext: ModelContext) {
         do {
-            let value = try LocalPreferenceRecord.preference(
+            let record = try LocalPreferenceRecord.preference(
                 forKey: Self.completedPreferenceKey,
                 modelContext: modelContext
-            )?.value
-            isCompleted = value == Self.completedPreferenceValue
+            )
+            isCompleted = record?.value == Self.completedPreferenceValue
+            completedAt = isCompleted ? record?.updatedAt : nil
             lastErrorMessage = nil
         } catch {
             isCompleted = false
+            completedAt = nil
             lastErrorMessage = "Unable to load onboarding state: \(error.localizedDescription)"
         }
     }
@@ -37,6 +40,7 @@ final class OnboardingStateStore {
         isCompleted = true
         do {
             try persistCompletedPreference(modelContext: modelContext)
+            completedAt = .now
             lastErrorMessage = nil
             return true
         } catch {
@@ -62,6 +66,7 @@ final class OnboardingStateStore {
             }
             try modelContext.save()
             isCompleted = false
+            completedAt = nil
             lastErrorMessage = nil
             return true
         } catch {

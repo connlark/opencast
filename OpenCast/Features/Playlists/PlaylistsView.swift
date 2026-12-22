@@ -305,7 +305,7 @@ struct PlaylistsView: View {
         }
         if pendingAIServicesSettingsRequest {
             pendingAIServicesSettingsRequest = false
-            appModel.requestAIServicesSettingsPresentation()
+            appModel.requestSettingsPresentation(.aiServices)
         }
         presentPendingOrganizer()
     }

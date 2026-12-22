@@ -8,7 +8,7 @@ struct OpenCastRootRoutingModifier: ViewModifier {
     let pruneNavigationPaths: () -> Void
     let presentNowPlaying: () -> Void
     let dismissNowPlaying: () -> Void
-    let openAIServicesSettings: () -> Void
+    let openSettings: (SettingsPresentationRequest) -> Void
     let openExternalURL: (URL) -> Void
 
     func body(content: Content) -> some View {
@@ -36,10 +36,12 @@ struct OpenCastRootRoutingModifier: ViewModifier {
                     sheetDestination = .addToPlaylist(episodeID: request.episodeID)
                 }
             }
-            .onChange(of: appModel.aiServicesSettingsPresentationRequest) { _, _ in
-                sheetDestination = nil
-                dismissNowPlaying()
-                openAIServicesSettings()
+            .onChange(of: appModel.settingsPresentationRequest) { _, request in
+                if let request {
+                    sheetDestination = nil
+                    dismissNowPlaying()
+                    openSettings(request)
+                }
             }
             .onChange(of: appModel.analysisKeyRequired.request, initial: true) { _, request in
                 if let request {

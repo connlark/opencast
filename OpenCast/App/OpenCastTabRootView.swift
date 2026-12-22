@@ -38,6 +38,8 @@ struct OpenCastTabRootView: View {
 
     @Binding var selectedTab: AppSection
     @Binding var navigationPaths: AppNavigationPaths
+    let isRootSheetPresented: Bool
+    let isLaunchRefreshFinished: Bool
     let onAddByFeedURL: () -> Void
     let onImportOPMLFile: (URL) -> Void
     let onOpenUpNext: () -> Void
@@ -48,6 +50,8 @@ struct OpenCastTabRootView: View {
     init(
         selectedTab: Binding<AppSection>,
         navigationPaths: Binding<AppNavigationPaths>,
+        isRootSheetPresented: Bool,
+        isLaunchRefreshFinished: Bool,
         upNextTabSwitch: Bool,
         onAddByFeedURL: @escaping () -> Void,
         onImportOPMLFile: @escaping (URL) -> Void,
@@ -58,6 +62,8 @@ struct OpenCastTabRootView: View {
         _navigationPaths = navigationPaths
         _showsUpNextTab = State(initialValue: upNextTabSwitch)
         _showsSettingsTab = State(initialValue: !upNextTabSwitch)
+        self.isRootSheetPresented = isRootSheetPresented
+        self.isLaunchRefreshFinished = isLaunchRefreshFinished
         self.onAddByFeedURL = onAddByFeedURL
         self.onImportOPMLFile = onImportOPMLFile
         self.onOpenUpNext = onOpenUpNext
@@ -182,6 +188,8 @@ struct OpenCastTabRootView: View {
                         onOpenEpisode: { openFromRoot(on: .inbox)(.episodeDetail(id: $0)) },
                         onOpenAdDetectionQueue: { openFromRoot(on: .inbox)(.adDetectionQueue) }
                     )
+                    .environment(\.isInboxRootFrontmost, isInboxRootFrontmost)
+                    .environment(\.isLaunchRefreshFinished, isLaunchRefreshFinished)
                 }
                 .publishesActiveTabBarPlacement()
             }
@@ -730,6 +738,12 @@ struct OpenCastTabRootView: View {
         { playlistID in
             navigationPaths[section].append(.playlistDetail(id: playlistID))
         }
+    }
+
+    private var isInboxRootFrontmost: Bool {
+        selectedTab == .inbox
+            && !isRootSheetPresented
+            && (rootContainer == .split || navigationPaths[.inbox].isEmpty)
     }
 
     private var showsTabAccessory: Bool {

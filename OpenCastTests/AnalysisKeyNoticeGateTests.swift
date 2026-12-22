@@ -140,7 +140,7 @@ struct AnalysisKeyNoticeGateTests {
         let appModel = await makeAppModel(reachable: true)
         let modelContext = try makeModelContext()
         let gate = AnalysisKeyNoticeGate()
-        let requestsBefore = appModel.aiServicesSettingsPresentationRequest
+        let requestBefore = appModel.settingsPresentationRequest
         var runs = 0
 
         gate.run(appModel: appModel) { runs += 1 }
@@ -152,7 +152,7 @@ struct AnalysisKeyNoticeGateTests {
         #expect(runs == 0)
         #expect(gate.pending == nil)
         #expect(gate.helpDestination?.id == SheetDestination.helpTopic(id: "ai-keys").id)
-        #expect(appModel.aiServicesSettingsPresentationRequest == requestsBefore)
+        #expect(appModel.settingsPresentationRequest == requestBefore)
 
         gate.helpDestination = nil
         gate.didDismiss()

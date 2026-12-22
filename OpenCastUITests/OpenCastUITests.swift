@@ -1319,6 +1319,25 @@ final class OpenCastUITests: XCTestCase {
         assertExists(seededEpisodeRow(in: app), named: "unarchived episode back in the Inbox")
     }
 
+    @MainActor
+    func testInboxNoticeOpensItsSetting() throws {
+        let app = makeSeededApp()
+        app.launchArguments += ["--opencast-force-notice", "accurate-model-tip"]
+        app.launch()
+
+        let notice = app.buttons["inbox-notice-accurate-model-tip"]
+        assertExists(notice, named: "forced Inbox notice", timeout: 15)
+        notice.tap()
+        let switchToAccurate = app.buttons["Switch to Accurate"]
+        assertHittable(switchToAccurate, named: "notice primary button")
+        switchToAccurate.tap()
+        XCTAssertTrue(waitForScreen("Transcription", in: app, timeout: 10), "Acting on the notice should open Settings › Transcription")
+
+        openInbox(in: app)
+        assertExists(seededEpisodeRow(in: app), named: "Inbox episode after acting on the notice")
+        assertDoesNotExist(notice, named: "Inbox notice after acting on it")
+    }
+
     /// A swipe action draws a disabled button like an enabled one, so the
     /// episode in the player gets a working Archive and no Play Next.
     @MainActor

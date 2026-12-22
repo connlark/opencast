@@ -33,7 +33,7 @@ struct AnalysisKeyRequiredView: View {
 
     private func openSettings() {
         dismiss()
-        appModel.requestAIServicesSettingsPresentation()
+        appModel.requestSettingsPresentation(.aiServices)
     }
 
     private func endRequest() {

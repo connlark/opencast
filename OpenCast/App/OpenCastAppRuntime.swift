@@ -132,6 +132,7 @@ final class OpenCastAppRuntime {
                 analysisPolicy: analysisPolicy,
                 analysisKeys: Self.analysisKeyStore(launchConfiguration: launchConfiguration),
                 analysisKeyNotice: AnalysisKeyNoticeStore(trialStatus: launchConfiguration.uiTestAnalysisTrialStatus),
+                notices: NoticeCenter(mode: launchConfiguration.noticeMode),
                 analysisKeyRequired: Self.analysisKeyRequiredPresenter(launchConfiguration: launchConfiguration),
                 analysisKeyTester: Self.analysisKeyTester(launchConfiguration: launchConfiguration),
                 analysisRuns: Self.analysisRunRecordStore(launchConfiguration: launchConfiguration),

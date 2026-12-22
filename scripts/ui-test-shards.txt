@@ -9,7 +9,7 @@
 # Balanced by measured per-test wall-clock (log 'passed (N seconds)' lines), NOT the
 # .xcresult duration field — that reports 0.0s for screenshot-matrix tests. Regenerate
 # with scripts/gen-ui-test-shards.py <run-dir> after a fresh run.
-# Current assignments: shard1 76 tests | shard2 74 tests | serial 6 tests | exclude 15 tests
+# Current assignments: shard1 77 tests | shard2 75 tests | serial 6 tests | exclude 15 tests
 # Timing estimates are omitted until these scenarios are remeasured.
 
 # --- shard1 ---
@@ -117,6 +117,7 @@ shard2 OpenCastUITests/OpenCastUITests/testSeededInboxHideUpNextToggleHidesQueue
 shard2 OpenCastUITests/OpenCastUITests/testSeededInboxShowArchivedListsOnlyArchivedRowsAndUnarchiveReturnsThem
 shard2 OpenCastUITests/OpenCastUITests/testSeededInboxSwipeArchivesEpisodeOutOfInbox
 shard2 OpenCastUITests/OpenCastUITests/testSeededInboxSwipeArchivesThePlayingEpisode
+shard2 OpenCastUITests/OpenCastUITests/testInboxNoticeOpensItsSetting
 shard2 OpenCastUITests/OpenCastUITests/testSeededInboxFilteredEmptyShowAllIgnoresTapsBesideIt
 shard2 OpenCastUITests/OpenCastUITests/testSeededInboxArchiveEmptyShowInboxIgnoresTapsBesideIt
 shard2 OpenCastUITests/OpenCastUITests/testSeededIncompleteFeedNoticeButtonsDoOnlyTheirOwnJob

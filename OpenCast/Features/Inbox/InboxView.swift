@@ -8,6 +8,7 @@ struct InboxView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(SceneLibraryLayouts.self) private var sceneLibraryLayouts: SceneLibraryLayouts?
     @State private var visibleEpisodeCount = EpisodeCatalogContinuation.pageSize
+    @State private var noticeState = InboxNoticeSceneState()
 
     let onSearchForPodcasts: () -> Void
     let onOpenEpisode: (String) -> Void
@@ -49,6 +50,9 @@ struct InboxView: View {
         let rowIDs = groups?.map(\.id) ?? visibleEpisodes.map(\.episodeID)
         let showsFilter = appModel.coreStoresHydrated && !inboxEpisodes.isEmpty
         let layout = groupedLayout
+        // Archived episodes are listed by the same branches, and a notice above them would read as one.
+        let isListingInbox = showsFilter && !model.isFilteredEmpty && !showsArchivedEpisodes
+        let notice = isListingInbox ? appModel.notices.current : nil
 
         content(
             model: model,
@@ -58,13 +62,21 @@ struct InboxView: View {
             showsArchivedEpisodes: showsArchivedEpisodes,
             groups: groups,
             visibleEpisodes: visibleEpisodes,
-            layout: layout
+            layout: layout,
+            notice: notice
         )
         .animation(listAnimation, value: rowIDs)
+        .animation(listAnimation, value: notice?.id)
         .animation(listAnimation, value: appModel.library.state)
         .animation(listAnimation, value: groupsByPodcast)
         .animation(listAnimation, value: layout)
         .animation(listAnimation, value: appModel.library.lastRefreshWasOffline)
+        .modifier(InboxNoticeBehavior(state: noticeState))
+        .background {
+            if appModel.notices.showsTips {
+                InboxNoticeTrigger(isListingInbox: isListingInbox)
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             SettingsErrorBanner(message: appModel.inboxEpisodeListSettings.lastErrorMessage)
         }
@@ -108,7 +120,8 @@ struct InboxView: View {
         showsArchivedEpisodes: Bool,
         groups: [InboxPodcastGroup]?,
         visibleEpisodes: [EpisodeListItemSnapshot],
-        layout: LibraryLayout
+        layout: LibraryLayout,
+        notice: Notice?
     ) -> some View {
         if !appModel.coreStoresHydrated {
             inboxList {
@@ -156,13 +169,25 @@ struct InboxView: View {
                     if appModel.library.lastRefreshWasOffline {
                         LibraryOfflineNotice()
                     }
+                    if let notice {
+                        InboxNoticeCard(notice: notice, state: noticeState)
+                    }
+                }
+                .onScrollPhaseChange { _, phase in
+                    noticeState.isGridScrolling = phase.isScrolling
+                }
+                // A grid that goes away mid-scroll never reports idle.
+                .onDisappear {
+                    noticeState.isGridScrolling = false
                 }
                 .transition(.opacity)
             } else {
-                inboxList {
-                    ForEach(groups) { group in
-                        InboxPodcastGroupLink(group: group, episodeListOverride: episodeListOverride) {
-                            SubscriptionRowView(subscription: group.subscription, badgeCount: group.episodeCount)
+                inboxList(notice: notice) {
+                    Section {
+                        ForEach(groups) { group in
+                            InboxPodcastGroupLink(group: group, episodeListOverride: episodeListOverride) {
+                                SubscriptionRowView(subscription: group.subscription, badgeCount: group.episodeCount)
+                            }
                         }
                     }
                 }
@@ -170,23 +195,33 @@ struct InboxView: View {
                 .transition(.opacity)
             }
         } else {
-            inboxList {
-                ForEach(visibleEpisodes) { episode in
-                    EpisodeRowButton(
-                        episode: episode,
-                        onOpenEpisode: onOpenEpisode
-                    )
-                    .modifier(PodcastEpisodeSwipeActionsModifier(episode: episode, showsArchiveAction: true))
-                    .twoPaneRootSelection(.episodeDetail(id: episode.episodeID))
+            inboxList(notice: notice) {
+                Section {
+                    ForEach(visibleEpisodes) { episode in
+                        EpisodeRowButton(
+                            episode: episode,
+                            onOpenEpisode: onOpenEpisode
+                        )
+                        .modifier(PodcastEpisodeSwipeActionsModifier(episode: episode, showsArchiveAction: true))
+                        .twoPaneRootSelection(.episodeDetail(id: episode.episodeID))
+                    }
+                    EpisodeCatalogContinuation(hasMore: model.hasMore, visibleCount: $visibleEpisodeCount)
                 }
-                EpisodeCatalogContinuation(hasMore: model.hasMore, visibleCount: $visibleEpisodeCount)
             }
         }
     }
 
-    private func inboxList<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    /// The rows under a notice need their own `Section`: when one appears above sectionless rows,
+    /// List cross-fades them all instead of moving them down.
+    private func inboxList<Content: View>(
+        notice: Notice? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         List {
             offlineNoticeSection
+            if let notice {
+                InboxNoticeSection(notice: notice, state: noticeState)
+            }
             content()
         }
         .listSectionSpacing(12)

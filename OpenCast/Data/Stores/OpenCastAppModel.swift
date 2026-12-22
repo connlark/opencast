@@ -47,6 +47,7 @@ final class OpenCastAppModel {
     let analysisUsage: AnalysisUsageStore
     let analysisKeyTier: AnalysisKeyTierStore
     let analysisKeyNotice: AnalysisKeyNoticeStore
+    let notices: NoticeCenter
     let analysisKeyRequired: AnalysisKeyRequiredPresenter
     let analysisKeyTester: any AnalysisKeyTesting
     let analysisRuns: AnalysisRunRecordStore
@@ -123,7 +124,7 @@ final class OpenCastAppModel {
     }
     var onboardingPresentationRequest = 0
     var dataNukeConfirmationPresentationRequest = 0
-    var aiServicesSettingsPresentationRequest = 0
+    private(set) var settingsPresentationRequest: SettingsPresentationRequest?
     var lastPlaybackError: String?
     var lastUpNextError: String?
     var lastPlaylistError: String?
@@ -240,6 +241,7 @@ final class OpenCastAppModel {
         analysisUsage: AnalysisUsageStore = AnalysisUsageStore(),
         analysisKeyTier: AnalysisKeyTierStore = AnalysisKeyTierStore(),
         analysisKeyNotice: AnalysisKeyNoticeStore = AnalysisKeyNoticeStore(),
+        notices: NoticeCenter = NoticeCenter(),
         analysisKeyRequired: AnalysisKeyRequiredPresenter = AnalysisKeyRequiredPresenter(),
         analysisKeyTester: any AnalysisKeyTesting = AnalysisProviderKeyTester(),
         adFreePass: EpisodeAdFreePassCoordinator = EpisodeAdFreePassCoordinator(),
@@ -398,6 +400,7 @@ final class OpenCastAppModel {
         self.analysisUsage = analysisUsage
         self.analysisKeyTier = analysisKeyTier
         self.analysisKeyNotice = analysisKeyNotice
+        self.notices = notices
         self.analysisKeyRequired = analysisKeyRequired
         self.analysisKeyTester = analysisKeyTester
         self.analysisRuns = analysisRuns
@@ -806,6 +809,7 @@ final class OpenCastAppModel {
             analysisUsage.load(modelContext: modelContext)
             analysisKeyTier.load(modelContext: modelContext)
             analysisKeyNotice.load(modelContext: modelContext)
+            notices.load(modelContext: modelContext)
             analysisTrialReachability.start()
             let didLoadLibrary = await library.load(modelContext: modelContext)
             hasLoadedLibrary = didLoadLibrary
@@ -2877,8 +2881,12 @@ final class OpenCastAppModel {
         dataNukeConfirmationPresentationRequest += 1
     }
 
-    func requestAIServicesSettingsPresentation() {
-        aiServicesSettingsPresentationRequest += 1
+    func requestSettingsPresentation(_ route: SettingsRoute, highlight: SettingsHighlight? = nil) {
+        settingsPresentationRequest = SettingsPresentationRequest(
+            sequence: (settingsPresentationRequest?.sequence ?? 0) + 1,
+            route: route,
+            highlight: highlight
+        )
     }
 
     func refreshAnalysisPolicyIfDue() async {
@@ -3044,7 +3052,13 @@ final class OpenCastAppModel {
     }
 
     func nukeAllData(modelContext: ModelContext) async throws {
-        try await dataNuke.run(modelContext: modelContext)
+        do {
+            try await dataNuke.run(modelContext: modelContext)
+        } catch {
+            // A run that fails partway has reset the notices and not loaded them again.
+            notices.load(modelContext: modelContext)
+            throw error
+        }
     }
 
     func clearDataNukeError() {
@@ -3055,6 +3069,8 @@ final class OpenCastAppModel {
     /// suspended on the store's change stream, which would otherwise start a fresh network
     /// analysis mid-nuke.
     private func prepareRuntimeForDataNuke() async {
+        // Ahead of the first suspension: a notice's clock would write into the store being erased.
+        notices.resetForDataNuke()
         autoDownloads.cancelPendingWork()
         transcriptionRequests.resetForDataNuke()
         await notificationSettings.deleteInstallIfRegistered()
@@ -3490,6 +3506,7 @@ final class OpenCastAppModel {
         analysisUsage.load(modelContext: modelContext)
         analysisKeyTier.load(modelContext: modelContext)
         analysisKeyNotice.load(modelContext: modelContext)
+        notices.load(modelContext: modelContext)
         recentSearches.load(modelContext: modelContext)
         playbackSettings.load(modelContext: modelContext, playback: playback)
         notificationSettings.resetAfterDataNuke()

@@ -4,6 +4,7 @@ import OpenCastAnalysisProviders
 
 struct OpenCastLaunchConfiguration {
     static let seedVoiceBoostModeEnvironmentKey = "OPENCAST_SEED_VOICE_BOOST_MODE"
+    private static let listenerNoticeMode = NoticeMode.suppressed
 
     var usesInMemoryStore: Bool
     var seedsUITestData: Bool
@@ -55,6 +56,7 @@ struct OpenCastLaunchConfiguration {
     var uiTestChaptersSummarySession: UITestAnalysisContinuedTaskScheduler.Mode?
     var seedsAnalysisKeyNoticeSeen: Bool
     var seedsUpNextTab = false
+    var noticeMode = NoticeMode.suppressed
     // Release benchmark seams, deliberately not gated on UI testing.
     var runsSearchColdStartProbe = false
     var seedsSearchColdStartCorpus = false
@@ -112,6 +114,10 @@ struct OpenCastLaunchConfiguration {
         let chaptersSummarySession = BenchmarkHarnessSupport.argumentValue(
             from: arguments,
             flag: "--opencast-ui-test-chapters-session"
+        )
+        let forcedNoticeRuleID = BenchmarkHarnessSupport.argumentValue(
+            from: arguments,
+            flag: "--opencast-force-notice"
         )
         let arguments = Set(arguments)
         let isUITesting = arguments.contains("--opencast-ui-testing")
@@ -245,6 +251,18 @@ struct OpenCastLaunchConfiguration {
                 light: shouldForceLightAppearance
             )
             : .system
+        let isFrameProbeRequested = arguments.contains("--opencast-frame-probe")
+            || environment["OPENCAST_FRAME_PROBE"] == "1"
+        let forcedNotice = isUITesting
+            ? forcedNoticeRuleID.flatMap(NoticeUITestFixtures.notice(ruleID:))
+            : nil
+        let noticeMode: NoticeMode = if let forcedNotice {
+            .forced(forcedNotice, runsClock: arguments.contains("--opencast-force-notice-clock"))
+        } else if isUITesting || isFrameProbeRequested {
+            .suppressed
+        } else {
+            Self.listenerNoticeMode
+        }
 
         return OpenCastLaunchConfiguration(
             usesInMemoryStore: isUITesting || requestsEvaluation,
@@ -321,6 +339,7 @@ struct OpenCastLaunchConfiguration {
                 : nil,
             seedsAnalysisKeyNoticeSeen: isUITesting && !shouldForceAnalysisKeyNotice,
             seedsUpNextTab: isUITesting && shouldSeedUpNextTab,
+            noticeMode: noticeMode,
             runsSearchColdStartProbe: arguments.contains(
                 SearchColdStartProbe.probeArgument
             ),
