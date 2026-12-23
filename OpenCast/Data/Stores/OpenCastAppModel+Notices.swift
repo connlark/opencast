@@ -2,31 +2,22 @@ import Foundation
 import SwiftData
 
 extension OpenCastAppModel {
-    func evaluateNotices(modelContext: ModelContext) async {
+    func evaluateNotices() async {
         await notices.evaluate(
-            quiet: { noticeQuietFacts },
-            signals: { noticeSignals },
-            modelContext: modelContext
+            onboardingCompletedAt: { onboardingState.completedAt },
+            isQuiet: {
+                !isNowPlayingPresented
+                    && !parakeetPreparer.isToastPresented
+                    && analysisKeyRequired.request == nil
+                    && library.state == .idle
+            },
+            signals: { noticeSignals }
         )
     }
 
-    func actOnNotice(ruleID: String, modelContext: ModelContext) {
-        switch notices.act(ruleID: ruleID, modelContext: modelContext) {
-        case .openSettings(let route, let highlight)?:
-            requestSettingsPresentation(route, highlight: highlight)
-        case nil:
-            break
-        }
-    }
-
-    private var noticeQuietFacts: NoticeQuietFacts {
-        NoticeQuietFacts(
-            onboardingCompletedAt: onboardingState.completedAt,
-            isNowPlayingPresented: isNowPlayingPresented,
-            isParakeetToastPresented: parakeetPreparer.isToastPresented,
-            hasKeyRequiredRequest: analysisKeyRequired.request != nil,
-            isLibraryIdle: library.state == .idle
-        )
+    func actOnNotice(_ notice: Notice, modelContext: ModelContext) {
+        notices.retire(ruleID: notice.id, modelContext: modelContext)
+        requestSettingsPresentation(notice.route)
     }
 
     private var noticeSignals: NoticeSignals {

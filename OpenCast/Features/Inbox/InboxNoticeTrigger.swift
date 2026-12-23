@@ -1,4 +1,3 @@
-import SwiftData
 import SwiftUI
 
 /// A view of its own, so what it reads never re-runs the Inbox body.
@@ -6,7 +5,6 @@ struct InboxNoticeTrigger: View {
     @Environment(OpenCastAppModel.self) private var appModel
     @Environment(\.isInboxRootFrontmost) private var isInboxRootFrontmost
     @Environment(\.isLaunchRefreshFinished) private var isLaunchRefreshFinished
-    @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
 
     let isListingInbox: Bool
@@ -25,7 +23,7 @@ struct InboxNoticeTrigger: View {
                 } catch {
                     return
                 }
-                await appModel.evaluateNotices(modelContext: modelContext)
+                await appModel.evaluateNotices()
             }
     }
 

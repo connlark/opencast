@@ -51,7 +51,7 @@ struct InboxView: View {
         let showsFilter = appModel.coreStoresHydrated && !inboxEpisodes.isEmpty
         let layout = groupedLayout
         // Archived episodes are listed by the same branches, and a notice above them would read as one.
-        let isListingInbox = showsFilter && !model.isFilteredEmpty && !showsArchivedEpisodes
+        let isListingInbox = showsFilter && !model.isFilteredEmpty && !showsArchivedEpisodes && !rowIDs.isEmpty
         let notice = isListingInbox ? appModel.notices.current : nil
 
         content(
@@ -71,7 +71,7 @@ struct InboxView: View {
         .animation(listAnimation, value: groupsByPodcast)
         .animation(listAnimation, value: layout)
         .animation(listAnimation, value: appModel.library.lastRefreshWasOffline)
-        .modifier(InboxNoticeBehavior(state: noticeState))
+        .modifier(InboxNoticeBehavior(state: $noticeState))
         .background {
             if appModel.notices.showsTips {
                 InboxNoticeTrigger(isListingInbox: isListingInbox)
@@ -172,13 +172,6 @@ struct InboxView: View {
                     if let notice {
                         InboxNoticeCard(notice: notice, state: noticeState)
                     }
-                }
-                .onScrollPhaseChange { _, phase in
-                    noticeState.isGridScrolling = phase.isScrolling
-                }
-                // A grid that goes away mid-scroll never reports idle.
-                .onDisappear {
-                    noticeState.isGridScrolling = false
                 }
                 .transition(.opacity)
             } else {

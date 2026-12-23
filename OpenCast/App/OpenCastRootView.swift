@@ -14,7 +14,6 @@ struct OpenCastRootView: View {
     @State private var selectedTab = AppSection.inbox
     @State private var navigationPaths = AppNavigationPaths()
     @State private var sheetDestination: SheetDestination?
-    @State private var settingsHighlight = SettingsHighlightState()
     @State private var isInitialSetupComplete = false
     @State private var isLaunchRefreshFinished = false
     @State private var initialSetupGate = InitialSetupGate()
@@ -62,7 +61,6 @@ struct OpenCastRootView: View {
                 onPresentNowPlaying: presentNowPlaying
             )
         }
-        .environment(settingsHighlight)
         .modifier(
             OpenCastRootLifecycleModifier(
                 hasFlushedProgressForLifecycleExit: $hasFlushedProgressForLifecycleExit,
@@ -318,7 +316,6 @@ struct OpenCastRootView: View {
     }
 
     private func openSettings(_ request: SettingsPresentationRequest) {
-        settingsHighlight.pending = request.highlight
         let opening = SettingsOpening.opening(
             request.route,
             showsUpNextTab: appModel.appearanceSettings.showsUpNextTab

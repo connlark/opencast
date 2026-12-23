@@ -26,6 +26,12 @@ struct SettingsLookAndFeelView: View {
             }
 
             Section {
+                SettingsShowTipsToggleRow()
+            } footer: {
+                Text("Tips suggest settings that fit how you listen.")
+            }
+
+            Section {
                 SettingsUpNextTabToggleRow()
             } footer: {
                 Text("Up Next takes the place of Settings on the tab bar. Settings opens from the Library.")

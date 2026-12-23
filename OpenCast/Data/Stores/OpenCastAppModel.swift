@@ -2881,11 +2881,10 @@ final class OpenCastAppModel {
         dataNukeConfirmationPresentationRequest += 1
     }
 
-    func requestSettingsPresentation(_ route: SettingsRoute, highlight: SettingsHighlight? = nil) {
+    func requestSettingsPresentation(_ route: SettingsRoute) {
         settingsPresentationRequest = SettingsPresentationRequest(
             sequence: (settingsPresentationRequest?.sequence ?? 0) + 1,
-            route: route,
-            highlight: highlight
+            route: route
         )
     }
 
@@ -3069,7 +3068,7 @@ final class OpenCastAppModel {
     /// suspended on the store's change stream, which would otherwise start a fresh network
     /// analysis mid-nuke.
     private func prepareRuntimeForDataNuke() async {
-        // Ahead of the first suspension: a notice's clock would write into the store being erased.
+        // Ahead of the first suspension: dismissing a notice would write into the store being erased.
         notices.resetForDataNuke()
         autoDownloads.cancelPendingWork()
         transcriptionRequests.resetForDataNuke()

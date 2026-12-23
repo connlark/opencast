@@ -6,7 +6,7 @@ struct NoticeRowContent: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            NoticeBadge(symbol: notice.symbol, tint: notice.kind.tint, size: 56)
+            NoticeBadge(symbol: notice.symbol, size: 56)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(notice.title)

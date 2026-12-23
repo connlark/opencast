@@ -13,7 +13,6 @@ struct SettingsHubGeneralSection: View {
                 value: notificationsValue
             )
             SettingsNavigationRow(title: "Look & Feel", systemImage: "paintpalette", route: .lookAndFeel)
-            SettingsNavigationRow(title: SettingsNoticesView.title, systemImage: "lightbulb", route: .notices)
         }
     }
 

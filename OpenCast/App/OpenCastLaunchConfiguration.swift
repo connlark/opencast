@@ -4,7 +4,7 @@ import OpenCastAnalysisProviders
 
 struct OpenCastLaunchConfiguration {
     static let seedVoiceBoostModeEnvironmentKey = "OPENCAST_SEED_VOICE_BOOST_MODE"
-    private static let listenerNoticeMode = NoticeMode.suppressed
+    private static let listenerNoticeMode = NoticeMode.live
 
     var usesInMemoryStore: Bool
     var seedsUITestData: Bool
@@ -253,11 +253,8 @@ struct OpenCastLaunchConfiguration {
             : .system
         let isFrameProbeRequested = arguments.contains("--opencast-frame-probe")
             || environment["OPENCAST_FRAME_PROBE"] == "1"
-        let forcedNotice = isUITesting
-            ? forcedNoticeRuleID.flatMap(NoticeUITestFixtures.notice(ruleID:))
-            : nil
-        let noticeMode: NoticeMode = if let forcedNotice {
-            .forced(forcedNotice, runsClock: arguments.contains("--opencast-force-notice-clock"))
+        let noticeMode: NoticeMode = if isUITesting, forcedNoticeRuleID == AccurateModelNoticeRule.notice.id {
+            .forced(AccurateModelNoticeRule.notice)
         } else if isUITesting || isFrameProbeRequested {
             .suppressed
         } else {

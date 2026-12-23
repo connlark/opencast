@@ -18,8 +18,6 @@ struct SettingsRouteDestinationView: View {
             SettingsLookAndFeelView()
         case .appIcon:
             SettingsAppIconView()
-        case .notices:
-            SettingsNoticesView()
         case .notifications:
             SettingsNotificationsView()
         case .transcription:

@@ -7,7 +7,7 @@ struct InboxNoticeCard: View {
     @Environment(\.modelContext) private var modelContext
 
     let notice: Notice
-    @Bindable var state: InboxNoticeSceneState
+    let state: InboxNoticeSceneState
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -21,14 +21,14 @@ struct InboxNoticeCard: View {
                     .frame(width: 44, height: 44)
                     .contentShape(.rect)
             }
-            .buttonStyle(InboxNoticeButtonStyle(isPressed: $state.isPressed, pressedOpacity: 0.75))
+            .buttonStyle(.plain)
         }
         .padding(.leading, 16)
         .padding(.trailing, 4)
         .padding(.vertical, 8)
         .background {
             if state.showsArrivalTint, !reduceMotion {
-                InboxNoticeArrivalTint(tint: notice.kind.tint, state: state)
+                InboxNoticeArrivalTint(state: state)
                     .clipShape(.rect(cornerRadius: 26))
             }
         }
@@ -38,6 +38,6 @@ struct InboxNoticeCard: View {
     }
 
     private func dismiss() {
-        appModel.notices.dismiss(modelContext: modelContext)
+        appModel.notices.retire(ruleID: notice.id, modelContext: modelContext)
     }
 }

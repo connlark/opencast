@@ -125,13 +125,13 @@ struct OpenCastLaunchConfigurationTests {
         #expect(enabledConfiguration.resetsAdAnalysisAppAttestCredential == true)
     }
 
-    @Test("No launch shows a live notice", arguments: [
-        (["OpenCast"], [String: String](), "suppressed"),
+    @Test("Only UI testing and the frame probe suppress notices", arguments: [
+        (["OpenCast"], [String: String](), "live"),
         (["OpenCast", "--opencast-ui-testing"], [:], "suppressed"),
         (["OpenCast"], ["OPENCAST_UI_TESTING": "1"], "suppressed"),
         (["OpenCast", "--opencast-frame-probe"], [:], "suppressed"),
         (["OpenCast"], ["OPENCAST_FRAME_PROBE": "1"], "suppressed"),
-        (["OpenCast", "--opencast-force-notice", "accurate-model-tip"], [:], "suppressed"),
+        (["OpenCast", "--opencast-force-notice", "accurate-model-tip"], [:], "live"),
     ])
     func noticeMode(arguments: [String], environment: [String: String], expected: String) {
         let configuration = OpenCastLaunchConfiguration.resolving(arguments: arguments, environment: environment)
@@ -139,18 +139,17 @@ struct OpenCastLaunchConfigurationTests {
         #expect(String(describing: configuration.noticeMode) == expected)
     }
 
-    @Test("UI testing can force a notice, with its clock stopped unless asked for", arguments: [
-        (["OpenCast", "--opencast-ui-testing", "--opencast-force-notice", "accurate-model-tip"], false),
-        (["OpenCast", "--opencast-ui-testing", "--opencast-force-notice", "accurate-model-tip", "--opencast-force-notice-clock"], true),
-    ])
-    func forcedNoticeMode(arguments: [String], runsClock: Bool) throws {
-        let configuration = OpenCastLaunchConfiguration.resolving(arguments: arguments, environment: [:])
+    @Test("UI testing can force a notice")
+    func forcedNoticeMode() {
+        let configuration = OpenCastLaunchConfiguration.resolving(
+            arguments: ["OpenCast", "--opencast-ui-testing", "--opencast-force-notice", "accurate-model-tip"],
+            environment: [:]
+        )
 
-        guard case .forced(let notice, let forcedRunsClock) = configuration.noticeMode else {
+        guard case .forced(let notice) = configuration.noticeMode else {
             Issue.record("Expected a forced notice, got \(configuration.noticeMode)")
             return
         }
         #expect(notice.id == "accurate-model-tip")
-        #expect(forcedRunsClock == runsClock)
     }
 }

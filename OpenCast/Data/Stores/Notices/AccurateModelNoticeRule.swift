@@ -1,12 +1,21 @@
 import Foundation
 
 struct AccurateModelNoticeRule: NoticeRule {
+    static let notice = Notice(
+        id: "accurate-model-tip",
+        symbol: "waveform",
+        title: "Sharper transcripts",
+        summary: "Try the Accurate transcript model",
+        body: "Accurate gets names and numbers right, for shows in English. You have Fast selected now. The model is about 465 MB.",
+        primaryTitle: "Switch to Accurate",
+        route: .transcription
+    )
+
     private static let minimumTranscripts = 3
     private static let recentPeriod: TimeInterval = 14 * 24 * 60 * 60
     private static let minimumFreeSpace: Int64 = 1_000_000_000
 
-    let id = "accurate-model-tip"
-    let action = NoticeAction.openSettings(.transcription, highlight: .accurateModel)
+    let id = Self.notice.id
 
     func notice(from signals: NoticeSignals) async -> Notice? {
         guard signals.transcriptionChoice == .fastTinyEnglish,
@@ -19,16 +28,7 @@ struct AccurateModelNoticeRule: NoticeRule {
         else {
             return nil
         }
-        return Notice(
-            id: id,
-            kind: .tip,
-            symbol: "waveform",
-            title: "Sharper transcripts",
-            summary: "Try the Accurate transcript model",
-            body: "Accurate gets names and numbers right, for shows in English. You have Fast selected now. The model is about 465 MB.",
-            primaryTitle: "Switch to Accurate",
-            action: action
-        )
+        return Self.notice
     }
 
     /// Fast covers Apple Speech too: with Fast selected, an ad-detection pass can transcribe with it.

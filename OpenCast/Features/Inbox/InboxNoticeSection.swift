@@ -16,12 +16,6 @@ struct InboxNoticeSection: View {
                 .swipeActions(edge: .trailing) {
                     Button("Dismiss", systemImage: "xmark", action: dismiss)
                         .tint(.indigo)
-                } onPresentationChanged: { isPresented in
-                    state.isDismissShowing = isPresented
-                }
-                // A full swipe removes the row without reporting that Dismiss went away.
-                .onDisappear {
-                    state.isDismissShowing = false
                 }
                 .listRowBackground(arrivalBackground)
         }
@@ -31,12 +25,12 @@ struct InboxNoticeSection: View {
     private var arrivalBackground: (some View)? {
         state.showsArrivalTint && !reduceMotion
             ? Color(uiColor: .secondarySystemGroupedBackground).overlay {
-                InboxNoticeArrivalTint(tint: notice.kind.tint, state: state)
+                InboxNoticeArrivalTint(state: state)
             }
             : nil
     }
 
     private func dismiss() {
-        appModel.notices.dismiss(modelContext: modelContext)
+        appModel.notices.retire(ruleID: notice.id, modelContext: modelContext)
     }
 }

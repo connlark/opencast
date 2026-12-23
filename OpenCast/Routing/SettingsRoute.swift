@@ -8,7 +8,6 @@ enum SettingsRoute: Hashable {
     case autoAddToUpNext
     case lookAndFeel
     case appIcon
-    case notices
     case notifications
     case transcription
     case adSkipping

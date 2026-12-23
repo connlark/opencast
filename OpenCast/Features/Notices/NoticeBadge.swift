@@ -1,8 +1,9 @@
 import SwiftUI
 
 struct NoticeBadge: View {
+    static let tint = Color.blue
+
     let symbol: String
-    let tint: Color
     let size: Double
 
     var body: some View {
@@ -10,10 +11,10 @@ struct NoticeBadge: View {
             .resizable()
             .scaledToFit()
             .fontWeight(.medium)
-            .foregroundStyle(tint)
+            .foregroundStyle(Self.tint)
             .frame(width: size * 0.48, height: size * 0.48)
             .frame(width: size, height: size)
-            .background(tint.opacity(0.16), in: .circle)
+            .background(Self.tint.opacity(0.16), in: .circle)
             .accessibilityHidden(true)
     }
 }

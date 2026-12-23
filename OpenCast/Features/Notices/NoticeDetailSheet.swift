@@ -9,7 +9,7 @@ struct NoticeDetailSheet: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 14) {
-                    NoticeBadge(symbol: notice.symbol, tint: notice.kind.tint, size: 84)
+                    NoticeBadge(symbol: notice.symbol, size: 84)
                     VStack(spacing: 4) {
                         Text(notice.title)
                             .font(.title2)
@@ -56,9 +56,7 @@ struct NoticeDetailSheet: View {
 #Preview {
     Text("Inbox")
         .sheet(isPresented: .constant(true)) {
-            if let notice = NoticeUITestFixtures.notice(ruleID: "accurate-model-tip") {
-                NoticeDetailSheet(notice: notice, onAct: {}, onDismissNotice: {})
-                    .presentationDetents([.medium, .large])
-            }
+            NoticeDetailSheet(notice: AccurateModelNoticeRule.notice, onAct: {}, onDismissNotice: {})
+                .presentationDetents([.medium, .large])
         }
 }
