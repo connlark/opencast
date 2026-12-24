@@ -477,12 +477,224 @@ struct PodcastAutoDownloadCoordinatorTests {
         #expect(reloaded.detectAdsPodcastIDs.isEmpty)
         #expect(reloaded.autoDownloadPodcastIDs.isEmpty)
     }
+
+    @Test(
+        "With Clever Speed on, a playing stream of a followed show downloads where automatic downloads may",
+        arguments: [
+            (AutoDownloadFixture.wiFi, true, true, true, true),
+            (AutoDownloadFixture.cellular, true, true, true, false),
+            (AutoDownloadFixture.lowDataMode, true, true, true, false),
+            (AutoDownloadFixture.wiFi, false, true, true, false),
+            (AutoDownloadFixture.wiFi, true, false, true, false),
+            (AutoDownloadFixture.cellular, true, true, false, true),
+        ]
+    )
+    func pauseShorteningDownloadsStream(
+        path: NetworkPathSnapshot,
+        isPauseShorteningOn: Bool,
+        isFollowed: Bool,
+        requiresWiFi: Bool,
+        starts: Bool
+    ) async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1], subscribes: isFollowed)
+        defer { fixture.tearDown() }
+        fixture.network.path = path
+        let appModel = fixture.makeAppModel()
+        defer { appModel.playback.unload() }
+        #expect(appModel.setPauseShorteningEnabled(isPauseShorteningOn, modelContext: fixture.context))
+        #expect(appModel.setAutoDownloadsRequireWiFi(requiresWiFi, modelContext: fixture.context))
+
+        try appModel.playEpisode(fixture.snapshot(0), modelContext: fixture.context)
+        await settle()
+
+        #expect(await waitUntil { fixture.startedEpisodeIDs.isEmpty != starts })
+        #expect(fixture.settings.pauseShorteningDownloadMarks.isEmpty != starts)
+    }
+
+    @Test(
+        "A show's own Clever Speed, not this device's, decides whether its stream downloads",
+        arguments: [(false, true, true), (true, false, false)]
+    )
+    func showPauseShorteningDecidesDownload(isOnForDevice: Bool, isOnForShow: Bool, starts: Bool) async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        let appModel = fixture.makeAppModel()
+        defer { appModel.playback.unload() }
+        try fixture.giveShowPauseShortening(isOnForShow)
+        #expect(appModel.setPauseShorteningEnabled(isOnForDevice, modelContext: fixture.context))
+
+        try appModel.playEpisode(fixture.snapshot(0), modelContext: fixture.context)
+        await settle()
+
+        #expect(await waitUntil { fixture.startedEpisodeIDs.isEmpty != starts })
+    }
+
+    @Test(
+        "Cancelling the download of a show that is not playing is remembered by that show's Clever Speed",
+        arguments: [(false, true, true), (true, false, false)]
+    )
+    func cancelIsRememberedByItsShow(isOnForDevice: Bool, isOnForShow: Bool, isRemembered: Bool) async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        let appModel = fixture.makeAppModel()
+        try fixture.giveShowPauseShortening(isOnForShow)
+        #expect(appModel.setPauseShorteningEnabled(isOnForDevice, modelContext: fixture.context))
+        #expect(appModel.downloads.startDownload(for: fixture.snapshot(0), modelContext: fixture.context))
+
+        appModel.downloads.cancelDownload(episodeID: fixture.id(0), modelContext: fixture.context)
+
+        #expect(fixture.settings.pauseShorteningDownloadMarks.isEmpty != isRemembered)
+    }
+
+    @Test("Clever Speed turned on during a restored stream on cellular downloads it once Wi-Fi arrives")
+    func pauseShorteningDownloadWaitsForWiFi() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        fixture.network.path = AutoDownloadFixture.cellular
+        let appModel = fixture.makeAppModel()
+        defer { appModel.playback.unload() }
+        try appModel.playback.load(fixture.episodes[0])
+        appModel.playback.play()
+        await settle()
+        #expect(appModel.setPauseShorteningEnabled(true, modelContext: fixture.context))
+        #expect(await waitUntil { fixture.network.isWatched })
+        #expect(fixture.startedEpisodeIDs.isEmpty)
+
+        fixture.network.path = AutoDownloadFixture.wiFi
+
+        #expect(await waitUntil { fixture.startedEpisodeIDs == [fixture.id(0)] })
+    }
+
+    @Test("Turning Clever Speed off ends its wait for Wi-Fi")
+    func pauseShorteningTurnedOffEndsWait() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        fixture.network.path = AutoDownloadFixture.cellular
+        let appModel = fixture.makeAppModel()
+        defer { appModel.playback.unload() }
+        #expect(appModel.setPauseShorteningEnabled(true, modelContext: fixture.context))
+        try appModel.playEpisode(fixture.snapshot(0), modelContext: fixture.context)
+        #expect(await waitUntil { fixture.network.isWatched })
+
+        #expect(appModel.setPauseShorteningEnabled(false, modelContext: fixture.context))
+        fixture.network.path = AutoDownloadFixture.wiFi
+        await settle()
+
+        #expect(fixture.downloads.records.isEmpty)
+    }
+
+    @Test("A download the listener starts and deletes during the wait for Wi-Fi does not start again")
+    func ownDownloadEndsPauseShorteningWait() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        fixture.network.path = AutoDownloadFixture.cellular
+        let appModel = fixture.makeAppModel()
+        defer { appModel.playback.unload() }
+        #expect(appModel.setPauseShorteningEnabled(true, modelContext: fixture.context))
+        try appModel.playEpisode(fixture.snapshot(0), modelContext: fixture.context)
+        #expect(await waitUntil { fixture.network.isWatched })
+
+        #expect(appModel.downloads.startDownload(for: fixture.snapshot(0), modelContext: fixture.context))
+        appModel.deleteDownload(
+            try #require(appModel.downloads.record(for: fixture.id(0))),
+            modelContext: fixture.context
+        )
+        fixture.network.path = AutoDownloadFixture.wiFi
+        await settle()
+
+        #expect(fixture.downloads.records.isEmpty)
+    }
+
+    @Test("Cancelling a download the listener started keeps Clever Speed from downloading that episode")
+    func cancelledOwnDownloadIsRemembered() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        fixture.network.path = AutoDownloadFixture.cellular
+        let appModel = fixture.makeAppModel()
+        defer { appModel.playback.unload() }
+        #expect(appModel.setPauseShorteningEnabled(true, modelContext: fixture.context))
+        try appModel.playEpisode(fixture.snapshot(0), modelContext: fixture.context)
+        #expect(await waitUntil { fixture.network.isWatched })
+
+        #expect(appModel.downloads.startDownload(for: fixture.snapshot(0), modelContext: fixture.context))
+        appModel.downloads.cancelDownload(episodeID: fixture.id(0), modelContext: fixture.context)
+        fixture.network.path = AutoDownloadFixture.wiFi
+        appModel.playback.pause()
+        await settle()
+        appModel.playback.play()
+        await settle()
+
+        #expect(fixture.downloads.records.isEmpty)
+    }
+
+    @Test(
+        "Clever Speed leaves a download the listener is running or has paused as it is",
+        arguments: [EpisodeDownloadState.downloading, .paused]
+    )
+    func pauseShorteningLeavesExistingDownload(state: EpisodeDownloadState) async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        let appModel = fixture.makeAppModel()
+        defer { appModel.playback.unload() }
+        #expect(fixture.downloads.startDownload(for: fixture.snapshot(0), modelContext: fixture.context))
+        #expect(await waitUntil { fixture.downloader.requestCount == 1 })
+        if state == .paused {
+            fixture.downloads.pauseDownload(episodeID: fixture.id(0), modelContext: fixture.context)
+        }
+        #expect(await waitUntil { fixture.downloads.record(for: fixture.id(0))?.state == state })
+
+        #expect(appModel.setPauseShorteningEnabled(true, modelContext: fixture.context))
+        try appModel.playEpisode(fixture.snapshot(0), modelContext: fixture.context)
+        await settle()
+
+        #expect(fixture.downloads.record(for: fixture.id(0))?.state == state)
+        #expect(fixture.downloader.requestCount == 1)
+        #expect(fixture.settings.pauseShorteningDownloadMarks.isEmpty)
+    }
+
+    @Test(
+        "A Clever Speed download the listener cancels or deletes does not start again, also once the episode counts as played",
+        arguments: [false, true], [false, true]
+    )
+    func turnedDownPauseShorteningDownloadStaysGone(isDeleted: Bool, isPlayed: Bool) async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        let appModel = fixture.makeAppModel()
+        defer { appModel.playback.unload() }
+        #expect(appModel.setPauseShorteningEnabled(true, modelContext: fixture.context))
+        try appModel.playEpisode(fixture.snapshot(0), modelContext: fixture.context)
+        #expect(await waitUntil { fixture.startedEpisodeIDs == [fixture.id(0)] })
+        if isPlayed {
+            #expect(fixture.library.markEpisodePlayed(fixture.snapshot(0), modelContext: fixture.context))
+        }
+
+        if isDeleted {
+            let record = try #require(fixture.downloads.record(for: fixture.id(0)))
+            appModel.deleteDownload(record, modelContext: fixture.context)
+        } else {
+            appModel.downloads.cancelDownload(episodeID: fixture.id(0), modelContext: fixture.context)
+        }
+        appModel.playback.pause()
+        await settle()
+        appModel.playback.play()
+        await settle()
+
+        #expect(fixture.downloads.records.isEmpty)
+    }
+
+    private func settle() async {
+        for _ in 0..<200 {
+            await Task.yield()
+        }
+    }
 }
 
 @MainActor
 private final class AutoDownloadFixture {
     static let base = Date(timeIntervalSince1970: 1_780_000_000)
-    static let wiFi = NetworkPathSnapshot(isSatisfied: true, isExpensive: false, isConstrained: false)
+    nonisolated static let wiFi = NetworkPathSnapshot(isSatisfied: true, isExpensive: false, isConstrained: false)
+    nonisolated static let cellular = NetworkPathSnapshot(isSatisfied: true, isExpensive: true, isConstrained: false)
+    nonisolated static let lowDataMode = NetworkPathSnapshot(isSatisfied: true, isExpensive: false, isConstrained: true)
 
     static func release(_ day: Int) -> Date {
         base.addingTimeInterval(Double(day) * 86_400)
@@ -538,7 +750,8 @@ private final class AutoDownloadFixture {
         let url = URL(string: feedURL)!
         let podcastID = URLCanonicalizer.podcastID(for: url)
         episodes = releaseDays.enumerated().map { index, day in
-            let audioURL = URL(string: "https://cdn.example.com/auto-\(index).mp3")
+            // Never answers, so a stream of it stays requested instead of failing.
+            let audioURL = URL(string: "https://192.0.2.1/auto-\(index).mp3")
             let publishedAt = Self.release(day)
             return Episode(
                 id: EpisodeIdentity.makeID(
@@ -575,6 +788,28 @@ private final class AutoDownloadFixture {
         library.episode(with: id(index))
     }
 
+    func snapshot(_ index: Int) -> EpisodeListItemSnapshot {
+        EpisodeListItemSnapshot(episode: episodes[index])
+    }
+
+    func giveShowPauseShortening(_ isOn: Bool) throws {
+        let subscription = try #require(library.subscriptions.first)
+        subscription.playbackRate = 1.5
+        subscription.pauseShortening = isOn ? 2 : 1
+        try context.save()
+    }
+
+    func makeAppModel() -> OpenCastAppModel {
+        let appModel = OpenCastAppModel(
+            library: library,
+            downloads: downloads,
+            downloadSettings: settings,
+            networkPathUpdates: { [network] in network.updates() }
+        )
+        appModel.restorePlaybackSurfaceIfNeeded(modelContext: context)
+        return appModel
+    }
+
     var watermark: Date? {
         settings.autoDownloadWatermark(forPodcastID: feedURL)
     }
@@ -609,10 +844,25 @@ private final class AutoDownloadFixture {
 
 @MainActor
 private final class NetworkPathProbe {
-    var path = AutoDownloadFixture.wiFi
+    var path = AutoDownloadFixture.wiFi {
+        didSet {
+            for update in updateContinuations {
+                update.yield(path)
+            }
+        }
+    }
+    private var updateContinuations: [AsyncStream<NetworkPathSnapshot>.Continuation] = []
+    var isWatched: Bool { !updateContinuations.isEmpty }
     var isHeld = false
     private(set) var callCount = 0
     private(set) var returnCount = 0
+
+    func updates() -> AsyncStream<NetworkPathSnapshot> {
+        let (stream, continuation) = AsyncStream.makeStream(of: NetworkPathSnapshot.self)
+        continuation.yield(path)
+        updateContinuations.append(continuation)
+        return stream
+    }
 
     func current() async -> NetworkPathSnapshot {
         callCount += 1

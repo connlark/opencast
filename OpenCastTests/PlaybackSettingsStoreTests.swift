@@ -351,6 +351,25 @@ struct PlaybackSettingsStoreTests {
         #expect(reloadedPlayback.appliedAutoSkipValues == [false])
     }
 
+    @Test("Pause shortening is off until set, and a saved choice reaches playback on load")
+    func pauseShorteningDefaultsOffAndAppliesOnLoad() throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let playback = PlaybackVoiceBoostControllerSpy()
+        let store = PlaybackSettingsStore()
+
+        store.load(modelContext: context, playback: playback)
+        store.setPauseShorteningEnabled(true, modelContext: context, playback: playback)
+
+        let reloadedPlayback = PlaybackVoiceBoostControllerSpy()
+        let reloadedStore = PlaybackSettingsStore()
+        reloadedStore.load(modelContext: ModelContext(container), playback: reloadedPlayback)
+
+        #expect(playback.appliedPauseShorteningValues == [false, true])
+        #expect(reloadedStore.isPauseShorteningEnabled)
+        #expect(reloadedPlayback.appliedPauseShorteningValues == [true])
+    }
+
     @Test("Skip Sound defaults to None, which gives the controller no cue and looks up no file")
     func skipSoundDefaultsToNone() throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

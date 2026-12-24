@@ -740,6 +740,33 @@ struct OpenCastModelTests {
         #expect(persisted.playbackRate == 1.25)
     }
 
+    @Test(
+        "A show's stored Clever Speed reads as off or on beside a speed of its own, and as none without one",
+        arguments: [
+            (1.5, 0, nil),
+            (1.5, 1, false),
+            (1.5, 2, true),
+            (1.5, 3, nil),
+            (0, 1, nil),
+            (0, 2, nil)
+        ] as [(Double, Int, Bool?)]
+    )
+    func podcastPauseShorteningOverrideNeedsOwnSpeed(playbackRate: Double, stored: Int, expected: Bool?) async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let feedURL = "https://example.com/clever-speed.xml"
+        context.insert(SubscriptionRecord(
+            feedURL: feedURL,
+            title: "Clever Speed Show",
+            playbackRate: playbackRate,
+            pauseShortening: stored
+        ))
+        try context.save()
+        let store = LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        await store.load(modelContext: context)
+
+        #expect(store.podcastPauseShorteningOverride(forPodcastID: feedURL) == expected)
+    }
+
     @Test("Stored per-show speeds follow the global clamp and merge to the greatest valid speed")
     func podcastPlaybackRateOverrideResolvesStoresAndMerges() {
         #expect(PodcastPlaybackRateOverride.resolved(0) == nil)
@@ -2491,6 +2518,32 @@ struct OpenCastModelTests {
         #expect(store.podcastPlaybackRateOverride(forPodcastID: feedURL) == 1.75)
     }
 
+    @Test("Synced data reload publishes a remote per-show Clever Speed change")
+    func syncedDataReloadPublishesPauseShorteningChanges() async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let feedURL = "https://example.com/remote-clever-speed.xml"
+        let subscribedAt = Date(timeIntervalSince1970: 1_780_000_000)
+        let subscription = SubscriptionRecord(feedURL: feedURL, title: "Remote Show", subscribedAt: subscribedAt, playbackRate: 1.5)
+        context.insert(subscription)
+        try context.save()
+        let store = LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        await store.load(modelContext: context)
+
+        // Every other field matches, so only the new one can tell the copies apart.
+        context.delete(subscription)
+        context.insert(SubscriptionRecord(
+            feedURL: feedURL,
+            title: "Remote Show",
+            subscribedAt: subscribedAt,
+            playbackRate: 1.5,
+            pauseShortening: 2
+        ))
+        try context.save()
+
+        #expect(try store.reloadSyncedUserData(modelContext: context).activeSubscriptionRecordsChanged)
+        #expect(store.podcastPauseShorteningOverride(forPodcastID: feedURL) == true)
+    }
+
     @Test("Synced data reload publishes a remote Add to Up Next change")
     func syncedDataReloadPublishesUpNextAutoAddChanges() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
@@ -3317,6 +3370,40 @@ struct OpenCastModelTests {
         #expect(result.subscriptionGroupsMerged == 2)
         #expect(store.podcastPlaybackRateOverride(forPodcastID: identifiedFeedURL) == 2)
         #expect(store.podcastPlaybackRateOverride(forPodcastID: legacyFeedURL) == 2)
+    }
+
+    @Test(
+        "Duplicate subscriptions merge Clever Speed on over off from twins with their own speed, legacy replacements included",
+        arguments: [
+            ([(1.5, 1), (2, 2), (1.5, 0)], 2),
+            ([(1.5, 2), (2, 1)], 2),
+            ([(0, 2), (1.5, 1)], 1),
+            ([(1.5, 0), (0, 2)], 0)
+        ] as [([(playbackRate: Double, stored: Int)], Int)]
+    )
+    func duplicateSubscriptionsMergePauseShortening(
+        twins: [(playbackRate: Double, stored: Int)],
+        expected: Int
+    ) async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let store = LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        for (index, twin) in twins.enumerated() {
+            for (feedURL, dedupeUUID) in [("https://example.com/a.xml", "twin-\(index)"), ("https://example.com/legacy.xml", "")] {
+                context.insert(SubscriptionRecord(
+                    feedURL: feedURL,
+                    title: "Clever Speed Twins",
+                    playbackRate: twin.playbackRate,
+                    pauseShortening: twin.stored,
+                    dedupeUUID: dedupeUUID
+                ))
+            }
+        }
+        try context.save()
+
+        _ = try await store.repairSyncDuplicates(modelContext: context)
+
+        let records = try context.fetch(FetchDescriptor<SubscriptionRecord>())
+        #expect(records.map(\.pauseShortening) == [expected, expected])
     }
 
     @Test(

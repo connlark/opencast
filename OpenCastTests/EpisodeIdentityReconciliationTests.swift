@@ -387,6 +387,164 @@ struct EpisodeIdentityReconciliationTests {
         #expect(store.record(for: "old-episode-id") == nil)
     }
 
+    @Test("A re-keyed Clever Speed download pushes out no saved download and still goes once played")
+    func rekeyedPauseShorteningDownloadStaysMarked() async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let v1 = makeSnapshot(episodes: [
+            makeEpisode(guid: "saved", audio: "https://example.com/audio/saved.mp3", title: "Saved", date: Self.dateOne),
+            makeEpisode(guid: "stream", audio: "https://example.com/audio/stream.mp3", title: "Stream", date: Self.dateTwo),
+        ])
+        let v2 = makeSnapshot(episodes: [
+            v1.episodes[0],
+            makeEpisode(guid: "stream-2", audio: "https://example.com/audio/stream.mp3", title: "Stream", date: Self.dateTwo),
+        ])
+        let savedID = v1.episodes[0].id.rawValue
+        let oldID = v1.episodes[1].id.rawValue
+        let newID = v2.episodes[1].id.rawValue
+        let appModel = try await makeAppModel(snapshots: [v1, v2], context: context)
+        for (episodeID, completedAt) in [(savedID, Self.dateOne), (oldID, Self.dateTwo)] {
+            context.insert(try makeCompletedDownload(episodeID: episodeID, completedAt: completedAt, in: appModel.downloads))
+        }
+        try context.save()
+        await appModel.downloads.load(modelContext: context)
+        #expect(appModel.downloadSettings.updatePauseShorteningDownloadMarks(
+            [oldID: PauseShorteningDownloadMark(state: .made, podcastID: Self.feedURL)],
+            modelContext: context
+        ))
+
+        await appModel.library.refresh(feedURL: Self.feedURL, modelContext: context)
+
+        let relaunched = DownloadSettingsStore()
+        relaunched.load(modelContext: context)
+        #expect(relaunched.pauseShorteningDownloadMarks == [
+            newID: PauseShorteningDownloadMark(state: .made, podcastID: Self.feedURL)
+        ])
+        #expect(appModel.setKeepLimitOverride(.one, forPodcastID: Self.feedURL, modelContext: context))
+        #expect(Set(appModel.downloads.records.map(\.episodeID)) == [savedID, newID])
+
+        #expect(appModel.markEpisodePlayed(EpisodeListItemSnapshot(episode: v2.episodes[1]), modelContext: context))
+        #expect(appModel.downloads.records.map(\.episodeID) == [savedID])
+    }
+
+    @Test(
+        "When a re-key finds two downloads, the Clever Speed mark is the surviving one's",
+        arguments: [
+            (oldIsMarked: true, successorState: EpisodeDownloadState.completed, survivorIsMarked: false),
+            (oldIsMarked: false, successorState: .completed, survivorIsMarked: true),
+            (oldIsMarked: true, successorState: .failed, survivorIsMarked: true),
+            (oldIsMarked: false, successorState: .failed, survivorIsMarked: false),
+        ]
+    )
+    func rekeyCollisionKeepsSurvivorsMark(
+        oldIsMarked: Bool,
+        successorState: EpisodeDownloadState,
+        survivorIsMarked: Bool
+    ) async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let v1 = makeSnapshot(episodes: [
+            makeEpisode(guid: "stream", audio: "https://example.com/audio/stream.mp3", title: "Stream", date: Self.dateOne)
+        ])
+        let v2 = makeSnapshot(episodes: [
+            makeEpisode(guid: "stream-2", audio: "https://example.com/audio/stream.mp3", title: "Stream", date: Self.dateOne)
+        ])
+        let oldID = v1.episodes[0].id.rawValue
+        let newID = v2.episodes[0].id.rawValue
+        let appModel = try await makeAppModel(snapshots: [v1, v2], context: context)
+        context.insert(try makeCompletedDownload(episodeID: oldID, completedAt: Self.dateOne, in: appModel.downloads))
+        let successor = try makeCompletedDownload(episodeID: newID, completedAt: Self.dateTwo, in: appModel.downloads)
+        successor.state = successorState
+        context.insert(successor)
+        try context.save()
+        await appModel.downloads.load(modelContext: context)
+        #expect(appModel.downloadSettings.updatePauseShorteningDownloadMarks(
+            [oldIsMarked ? oldID : newID: PauseShorteningDownloadMark(state: .made, podcastID: Self.feedURL)],
+            modelContext: context
+        ))
+
+        await appModel.library.refresh(feedURL: Self.feedURL, modelContext: context)
+
+        #expect(appModel.downloads.records.map(\.episodeID) == [newID])
+        #expect((appModel.downloadSettings.pauseShorteningDownloadMarks[newID] != nil) == survivorIsMarked)
+        #expect(appModel.downloadSettings.pauseShorteningDownloadMarks[oldID] == nil)
+    }
+
+    @Test("Deleting a re-keyed Clever Speed partial leaves the file saved for the returned old episode")
+    func deletingRekeyedPartialKeepsReturnedEpisodesFile() async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let audio = "https://example.com/audio/stream.mp3"
+        let old = makeEpisode(guid: "stream", audio: audio, title: "Stream", date: Self.dateOne)
+        let new = makeEpisode(guid: "stream-2", audio: audio, title: "Stream", date: Self.dateOne)
+        let oldID = old.id.rawValue
+        let newID = new.id.rawValue
+        let appModel = try await makeAppModel(
+            snapshots: [[old], [new], [new, old]].map { makeSnapshot(episodes: $0) },
+            downloader: ScriptedEpisodeAudioDownloader(contents: Data("saved audio".utf8)),
+            context: context
+        )
+        let paused = EpisodeDownloadRecord(
+            episodeID: oldID,
+            podcastID: Self.feedURL,
+            sourceAudioURL: audio,
+            localRelativePath: "EpisodeDownloads/\(oldID).mp3",
+            state: .paused,
+            bytesReceived: 7
+        )
+        let fileURL = try #require(appModel.downloads.diagnosticsFileURL(for: paused))
+        let directory = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("partial".utf8).write(to: directory.appending(path: "\(oldID).partial"))
+        context.insert(paused)
+        try context.save()
+        await appModel.downloads.load(modelContext: context)
+        #expect(appModel.downloadSettings.updatePauseShorteningDownloadMarks(
+            [oldID: PauseShorteningDownloadMark(state: .made, podcastID: Self.feedURL)],
+            modelContext: context
+        ))
+
+        await appModel.library.refresh(feedURL: Self.feedURL, modelContext: context)
+        try #require(appModel.downloads.record(for: newID)?.state == .paused)
+        await appModel.library.refresh(feedURL: Self.feedURL, modelContext: context)
+        try #require(Set(appModel.library.episodes.map(\.episodeID)) == [oldID, newID])
+        #expect(appModel.downloads.startDownload(for: EpisodeListItemSnapshot(episode: old), modelContext: context))
+        #expect(await waitUntil { appModel.downloads.record(for: oldID)?.state == .completed })
+        #expect(appModel.markEpisodePlayed(EpisodeListItemSnapshot(episode: new), modelContext: context))
+
+        #expect(appModel.downloads.records.map(\.episodeID) == [oldID])
+        #expect(appModel.downloads.record(for: oldID)?.state == .completed)
+        #expect(try Data(contentsOf: fileURL) == Data("saved audio".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["\(oldID).mp3"])
+    }
+
+    @Test("A cancelled Clever Speed download stays cancelled when its episode is re-keyed, also while it plays")
+    func rekeyedCancelledPauseShorteningDownloadStaysGone() async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        // Never answers, so a stream of it stays requested instead of failing.
+        let audio = "https://192.0.2.1/stream.mp3"
+        let v1 = makeSnapshot(episodes: [makeEpisode(guid: "stream", audio: audio, title: "Stream", date: Self.dateOne)])
+        let v2 = makeSnapshot(episodes: [makeEpisode(guid: "stream-2", audio: audio, title: "Stream", date: Self.dateOne)])
+        let oldID = v1.episodes[0].id.rawValue
+        let downloader = RecordingHangingEpisodeAudioDownloader()
+        let appModel = try await makeAppModel(snapshots: [v1, v2], downloader: downloader, context: context)
+        defer { appModel.playback.unload() }
+        appModel.restorePlaybackSurfaceIfNeeded(modelContext: context)
+        #expect(appModel.setPauseShorteningEnabled(true, modelContext: context))
+        try appModel.playEpisode(EpisodeListItemSnapshot(episode: v1.episodes[0]), modelContext: context)
+        #expect(await waitUntil { downloader.requestCount == 1 })
+        appModel.downloads.cancelDownload(episodeID: oldID, modelContext: context)
+
+        await appModel.library.refresh(feedURL: Self.feedURL, modelContext: context)
+        appModel.playback.pause()
+        await settle()
+        appModel.playback.play()
+        await settle()
+        try appModel.playEpisode(EpisodeListItemSnapshot(episode: v2.episodes[0]), modelContext: context)
+        await settle()
+
+        #expect(appModel.library.episode(with: oldID) == nil)
+        #expect(downloader.requestCount == 1)
+        #expect(appModel.downloads.records.isEmpty)
+    }
+
     @Test("Transcript records and per-episode directories re-key onto the successor ID")
     func transcriptSidecarMigration() throws {
         let temporaryDirectory = try makeTemporaryDirectory()
@@ -546,6 +704,55 @@ struct EpisodeIdentityReconciliationTests {
             audioURL: audioURL,
             guid: guid
         )
+    }
+
+    private func makeAppModel(
+        snapshots: [FeedSnapshot],
+        downloader: any EpisodeAudioDownloading = RecordingHangingEpisodeAudioDownloader(),
+        context: ModelContext
+    ) async throws -> OpenCastAppModel {
+        let appModel = OpenCastAppModel(
+            library: LibraryStore(
+                feedService: SequencedStubFeedService(snapshots: [Self.feedURL: snapshots]),
+                localCache: SQLiteLocalLibraryCacheStore.inMemory()
+            ),
+            downloads: DownloadStore(
+                downloader: downloader,
+                fileStore: EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+            ),
+            networkPathUpdates: {
+                AsyncStream { $0.yield(NetworkPathSnapshot(isSatisfied: true, isExpensive: false, isConstrained: false)) }
+            }
+        )
+        try await appModel.library.subscribe(to: Self.feedURL, modelContext: context)
+        return appModel
+    }
+
+    private func makeCompletedDownload(
+        episodeID: String,
+        completedAt: Date,
+        in downloads: DownloadStore
+    ) throws -> EpisodeDownloadRecord {
+        let audio = Data("audio \(episodeID)".utf8)
+        let record = EpisodeDownloadRecord(
+            episodeID: episodeID,
+            podcastID: Self.feedURL,
+            sourceAudioURL: "https://example.com/audio/\(episodeID).mp3",
+            localRelativePath: "EpisodeDownloads/\(episodeID).mp3",
+            state: .completed,
+            bytesReceived: Int64(audio.count),
+            completedAt: completedAt
+        )
+        let fileURL = try #require(downloads.localFileURL(for: record))
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try audio.write(to: fileURL)
+        return record
+    }
+
+    private func settle() async {
+        for _ in 0..<200 {
+            await Task.yield()
+        }
     }
 
     private func makeTemporaryDirectory() throws -> URL {

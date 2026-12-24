@@ -17,7 +17,7 @@ struct DownloadSettingsView: View {
                 Toggle("Wi-Fi Only for Automatic Downloads", isOn: requiresWiFiBinding)
                     .accessibilityIdentifier("download-settings-wifi-only-toggle")
             } footer: {
-                Text("Shows set to download new episodes wait for Wi-Fi. Downloads you start yourself use any connection.")
+                Text("When on, shows set to download new episodes and streams downloaded for Clever Speed wait for Wi-Fi. Downloads you start yourself use any connection.")
             }
 
             Section {

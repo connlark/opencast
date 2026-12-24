@@ -167,6 +167,52 @@ struct FeedMigrationTests {
         #expect(store.podcastPlaybackRateOverride(forPodcastID: Self.newFeedURL) == Float(expectedRate))
     }
 
+    @Test(
+        "A migration carries the show's Clever Speed, and a value without a speed beside it counts on neither side",
+        arguments: [
+            ((1.5, 2), nil, 2),
+            ((0, 2), nil, 0),
+            ((1.5, 2), (0, 0), 2),
+            ((1.5, 1), (0, 2), 1),
+            ((1.5, 0), (0, 2), 0),
+            ((1.5, 2), (2, 1), 1),
+            ((0, 2), (2, 0), 0)
+        ] as [((playbackRate: Double, stored: Int), (playbackRate: Double, stored: Int)?, Int)]
+    )
+    func migrationCarriesPauseShortening(
+        old: (playbackRate: Double, stored: Int),
+        new: (playbackRate: Double, stored: Int)?,
+        expected: Int
+    ) async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let service = OutcomeStubFeedService(outcomes: [
+            Self.newFeedURL: [FeedFetchOutcome(snapshot: makeSnapshot(feedURL: Self.newFeedURL, title: "Moving Show"))]
+        ])
+        let store = LibraryStore(feedService: service, localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        for (feedURL, show) in [(Self.oldFeedURL, old), (Self.newFeedURL, new)] {
+            if let show {
+                context.insert(SubscriptionRecord(
+                    feedURL: feedURL,
+                    title: "Moving Show",
+                    playbackRate: show.playbackRate,
+                    pauseShortening: show.stored
+                ))
+            }
+        }
+        try context.save()
+        await store.load(modelContext: context)
+
+        try await store.migrateSubscription(
+            from: Self.oldFeedURL,
+            toFeedURL: try #require(URL(string: Self.newFeedURL)),
+            modelContext: context
+        )
+
+        let subscriptions = try context.fetch(FetchDescriptor<SubscriptionRecord>())
+        #expect(subscriptions.map(\.feedURL) == [Self.newFeedURL])
+        #expect(subscriptions.map(\.pauseShortening) == [expected])
+    }
+
     @Test("A migration carries the show's Add to Up Next position to the new feed URL")
     func migrationCarriesUpNextAutoAdd() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

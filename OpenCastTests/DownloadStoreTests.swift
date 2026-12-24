@@ -1534,6 +1534,186 @@ struct DownloadStoreTests {
         #expect(fixture.episodeIDs(for: KeepLimitFixture.showA) == ["legacy-5", "modern-4"])
     }
 
+    @Test("A Clever Speed download goes once its episode is played; the listener's own stays")
+    func playedPauseShorteningDownloadIsDeleted() async throws {
+        let fixture = try await KeepLimitFixture.make()
+        for episodeID in ["stream-played", "stream-unplayed", "saved-played"] {
+            try fixture.insert(episodeID, podcastID: KeepLimitFixture.showA, completedDay: 1).createdAt = .now
+        }
+        try await fixture.reload()
+        let mark = PauseShorteningDownloadMark(state: .made, podcastID: KeepLimitFixture.showA)
+        #expect(fixture.appModel.downloadSettings.updatePauseShorteningDownloadMarks(
+            ["stream-played": mark, "stream-unplayed": mark],
+            modelContext: fixture.context
+        ))
+
+        for episodeID in ["stream-played", "saved-played"] {
+            #expect(fixture.appModel.markEpisodePlayed(
+                fixture.episode(episodeID, podcastID: KeepLimitFixture.showA),
+                modelContext: fixture.context
+            ))
+        }
+
+        #expect(!fixture.downloads.autoDeletesPlayedDownloads)
+        #expect(fixture.episodeIDs(for: KeepLimitFixture.showA) == ["saved-played", "stream-unplayed"])
+        #expect(fixture.appModel.downloadSettings.pauseShorteningDownloadMarks == ["stream-unplayed": mark])
+    }
+
+    @Test(
+        "An unfinished Clever Speed download goes once its episode is played, and the listener's own stays",
+        arguments: [EpisodeDownloadState.downloading, .paused, .failed]
+    )
+    func playedUnfinishedPauseShorteningDownloadIsDeleted(state: EpisodeDownloadState) async throws {
+        let fixture = try await KeepLimitFixture.make(
+            downloader: state == .failed
+                ? ScriptedEpisodeAudioDownloader(contents: nil)
+                : HangingEpisodeAudioDownloader()
+        )
+        let episodes = ["stream", "saved"].map { fixture.episode($0, podcastID: KeepLimitFixture.showA) }
+        for episode in episodes {
+            #expect(fixture.downloads.startDownload(for: episode, modelContext: fixture.context))
+        }
+        if state == .paused {
+            #expect(await waitUntil { fixture.downloads.byteProgress(for: "stream")?.bytesReceived == 7 })
+            #expect(await waitUntil { fixture.downloads.byteProgress(for: "saved")?.bytesReceived == 7 })
+            fixture.downloads.pauseDownload(episodeID: "stream", modelContext: fixture.context)
+            fixture.downloads.pauseDownload(episodeID: "saved", modelContext: fixture.context)
+        }
+        #expect(await waitUntil { fixture.downloads.records.allSatisfy { $0.state == state } })
+        #expect(fixture.appModel.downloadSettings.updatePauseShorteningDownloadMarks(
+            ["stream": PauseShorteningDownloadMark(state: .made, podcastID: KeepLimitFixture.showA)],
+            modelContext: fixture.context
+        ))
+
+        for episode in episodes {
+            #expect(fixture.appModel.markEpisodePlayed(episode, modelContext: fixture.context))
+        }
+
+        #expect(fixture.downloads.records.map(\.episodeID) == ["saved"])
+        #expect(!FileManager.default.fileExists(atPath: fixture.fileStore.pausedPartialFileURL(episodeID: "stream").path))
+        #expect(fixture.appModel.downloadSettings.pauseShorteningDownloadMarks.isEmpty)
+        fixture.downloads.cancelDownload(episodeID: "saved", modelContext: fixture.context)
+    }
+
+    enum AgedDownload {
+        case cleverSpeedCopy, currentEpisode, transcriptAudio, cancelledTranscriptionAudio, listenersOwn
+    }
+
+    @Test(
+        "A Clever Speed copy goes after a week without a listen, or once five others are more recent",
+        arguments: [
+            (AgedDownload.cleverSpeedCopy, [8.0], [String]()),
+            (.cleverSpeedCopy, [6], ["aged-0"]),
+            (.cleverSpeedCopy, [1, 3, 6, 2, 5, 4], ["aged-0", "aged-1", "aged-3", "aged-4", "aged-5"]),
+            (.currentEpisode, [8], ["aged-0"]),
+            (.transcriptAudio, [8], ["aged-0"]),
+            (.cancelledTranscriptionAudio, [8], []),
+            (.listenersOwn, [8, 1], ["aged-0", "aged-1"]),
+        ]
+    )
+    func abandonedPauseShorteningDownloadIsDeleted(
+        first: AgedDownload,
+        listenedDaysAgo: [Double],
+        remaining: [String]
+    ) async throws {
+        let transcriptFileStore = EpisodeTranscriptFileStore(baseDirectory: try makeTemporaryDirectory())
+        let transcriptions = EpisodeTranscriptionStore(fileStore: transcriptFileStore)
+        let fixture = try await KeepLimitFixture.make(transcriptions: transcriptions)
+        let show = KeepLimitFixture.showA
+        let records = try listenedDaysAgo.indices.map {
+            try fixture.insert("aged-\($0)", podcastID: show, completedDay: 0)
+        }
+        if first == .transcriptAudio {
+            try writeCompletedTranscript(for: records[0], fileStore: transcriptFileStore, context: fixture.context)
+        }
+        if first == .cancelledTranscriptionAudio {
+            fixture.context.insert(EpisodeTranscriptRecord(
+                episodeID: "aged-0",
+                podcastID: show,
+                sourceAudioURL: records[0].sourceAudioURL,
+                sourceFileSHA256: records[0].sourceFileSHA256,
+                state: .cancelled
+            ))
+        }
+        try await fixture.reload()
+        transcriptions.load(modelContext: fixture.context)
+        let copies = first == .listenersOwn ? records.dropFirst() : records[...]
+        let mark = PauseShorteningDownloadMark(state: .made, podcastID: show)
+        #expect(fixture.appModel.downloadSettings.updatePauseShorteningDownloadMarks(
+            Dictionary(uniqueKeysWithValues: copies.map { ($0.episodeID, mark) }),
+            modelContext: fixture.context
+        ))
+        if first == .currentEpisode {
+            try fixture.appModel.playDownloadedEpisode(
+                fixture.episode("aged-0", podcastID: show),
+                downloadRecord: records[0],
+                modelContext: fixture.context
+            )
+        }
+        defer { fixture.appModel.playback.unload() }
+        for (record, days) in zip(records, listenedDaysAgo) {
+            fixture.context.insert(EpisodeProgressRecord(
+                episodeID: record.episodeID,
+                podcastID: show,
+                position: 60,
+                duration: 3_600,
+                updatedAt: .now.addingTimeInterval(-days * 86_400)
+            ))
+        }
+        fixture.library.refreshProgressRecords(modelContext: fixture.context)
+
+        fixture.appModel.sweepPlayedDownloadsIfEnabled(modelContext: fixture.context)
+
+        #expect(!fixture.downloads.autoDeletesPlayedDownloads)
+        #expect(fixture.episodeIDs(for: show) == remaining)
+        #expect(fixture.appModel.downloadSettings.pauseShorteningDownloadMarks.keys.allSatisfy(remaining.contains))
+    }
+
+    @Test("Launch drops a Clever Speed mark whose download is gone and keeps a cancelled one")
+    func launchDropsOrphanedPauseShorteningMark() async throws {
+        let fixture = try await KeepLimitFixture.make()
+        try fixture.insert("stream", podcastID: KeepLimitFixture.showA, completedDay: 1)
+        for (episodeID, value) in [
+            ("stream", "made https://example.com/feed.xml"),
+            ("orphan", "made https://example.com/feed.xml"),
+            ("turned-down", "cancelled https://example.com/feed.xml"),
+        ] {
+            try LocalPreferenceRecord.upsert(
+                key: "downloads.pauseShorteningDownload.\(episodeID)",
+                value: value,
+                modelContext: fixture.context
+            )
+        }
+        try fixture.context.save()
+
+        await fixture.appModel.ensureCoreStoresLoaded(modelContext: fixture.context)
+
+        let relaunched = DownloadSettingsStore()
+        relaunched.load(modelContext: fixture.context)
+        #expect(relaunched.pauseShorteningDownloadMarks == [
+            "stream": PauseShorteningDownloadMark(state: .made, podcastID: KeepLimitFixture.showA),
+            "turned-down": PauseShorteningDownloadMark(state: .cancelled, podcastID: KeepLimitFixture.showA),
+        ])
+    }
+
+    @Test("The trim neither counts a Clever Speed download nor removes one")
+    func keepLimitIgnoresPauseShorteningDownloads() async throws {
+        let fixture = try await KeepLimitFixture.make()
+        for (day, episodeID) in ["stream-old", "saved-old", "saved-new", "stream-new"].enumerated() {
+            try fixture.insert(episodeID, podcastID: KeepLimitFixture.showA, completedDay: day)
+        }
+        try await fixture.reload()
+        let mark = PauseShorteningDownloadMark(state: .made, podcastID: KeepLimitFixture.showA)
+        #expect(fixture.appModel.downloadSettings.updatePauseShorteningDownloadMarks(
+            ["stream-old": mark, "stream-new": mark],
+            modelContext: fixture.context
+        ))
+
+        #expect(fixture.appModel.setKeepLimitOverride(.one, forPodcastID: KeepLimitFixture.showA, modelContext: fixture.context))
+
+        #expect(fixture.episodeIDs(for: KeepLimitFixture.showA) == ["saved-new", "stream-new", "stream-old"])
+    }
+
     @Test("The playing download is never trimmed and keeps its place above the limit")
     func keepLimitKeepsPlayingDownload() async throws {
         let fixture = try await KeepLimitFixture.make()

@@ -65,8 +65,74 @@ struct OpenCastAppModelPlaybackRateTests {
             fixture.appModel.playbackSettings.lastErrorMessage
                 == "Unable to update this show's speed: Simulated synced save failure"
         )
+        #expect(!fixture.appModel.setPauseShorteningEnabled(true, modelContext: fixture.context))
+        #expect(!fixture.appModel.playback.isPauseShorteningEnabled)
         #expect(fixture.appModel.library.lastErrorMessage == nil)
         #expect(try storedGlobalRate(fixture.context) == nil)
+    }
+
+    @Test("Clever Speed edits the playing show while it has its own speed and this device otherwise")
+    func pauseShorteningSwitchRoutesByShow() async throws {
+        let fixture = try await makeFixture()
+        let appModel = fixture.appModel
+        #expect(appModel.setPauseShorteningEnabled(true, modelContext: fixture.context))
+        try play(Self.customEpisodeID, fixture: fixture)
+        #expect(appModel.playback.isPauseShorteningEnabled)
+
+        #expect(appModel.setPauseShorteningEnabled(false, modelContext: fixture.context))
+
+        #expect(!appModel.playback.isPauseShorteningEnabled)
+        #expect(try savedSubscription(Self.customShowID, fixture: fixture).pauseShortening == 1)
+        #expect(try storedPauseShortening(fixture.context) == "true")
+
+        try play(Self.globalEpisodeID, fixture: fixture)
+        #expect(appModel.playback.isPauseShorteningEnabled)
+        #expect(appModel.setPauseShorteningEnabled(false, modelContext: fixture.context))
+
+        #expect(!appModel.playback.isPauseShorteningEnabled)
+        #expect(try savedSubscription(Self.globalShowID, fixture: fixture).pauseShortening == 0)
+        #expect(try storedPauseShortening(fixture.context) == "false")
+    }
+
+    @Test(
+        "Giving or clearing a show's speed leaves it no Clever Speed of its own, and changing the speed keeps the one it has",
+        arguments: [
+            ((0, 0), 1.5, (1.5, 0)),
+            ((0, 2), 1.5, (1.5, 0)),
+            ((2, 1), 1.5, (1.5, 1)),
+            ((2, 2), nil, (0, 0))
+        ] as [((playbackRate: Double, stored: Int), Float?, (playbackRate: Double, stored: Int))],
+        [false, true]
+    )
+    func showSpeedSaveNeverGivesPauseShortening(
+        row: ((playbackRate: Double, stored: Int), Float?, (playbackRate: Double, stored: Int)),
+        savesForm: Bool
+    ) async throws {
+        let (show, rate, expected) = row
+        let fixture = try await makeFixture()
+        let appModel = fixture.appModel
+        #expect(appModel.setPauseShorteningEnabled(true, modelContext: fixture.context))
+        let subscription = try #require(appModel.library.subscriptions.first { $0.feedURL == Self.globalShowID })
+        subscription.playbackRate = show.playbackRate
+        subscription.pauseShortening = show.stored
+        try fixture.context.save()
+
+        if savesForm {
+            #expect(appModel.setPodcastPlaybackSettings(
+                .disabled,
+                rateOverride: rate,
+                upNextAutoAdd: nil,
+                feedURL: Self.globalShowID,
+                modelContext: fixture.context
+            ) == nil)
+        } else {
+            #expect(appModel.setPodcastPlaybackRateOverride(rate, feedURL: Self.globalShowID, modelContext: fixture.context))
+        }
+
+        let saved = try savedSubscription(Self.globalShowID, fixture: fixture)
+        #expect(saved.playbackRate == expected.playbackRate)
+        #expect(saved.pauseShortening == expected.stored)
+        #expect(appModel.library.syncedStoreSelfSaveCount == 1)
     }
 
     @Test("Turning the show's speed off while it plays drops to the global speed at once")
@@ -228,7 +294,7 @@ struct OpenCastAppModelPlaybackRateTests {
         #expect(try storedGlobalRate(fixture.context) == nil)
     }
 
-    @Test("Activation refetches the playing show and applies the speed another device saved, the global speed untouched")
+    @Test("Activation refetches the playing show and applies the speed and Clever Speed another device saved, the global speed untouched")
     func activationRefetchAppliesAnImportedShowSpeed() async throws {
         let fixture = try await makeFixture()
         #expect(fixture.appModel.setPlaybackRate(1.25, modelContext: fixture.context))
@@ -239,11 +305,14 @@ struct OpenCastAppModelPlaybackRateTests {
             importContext.fetch(FetchDescriptor<SubscriptionRecord>()).first { $0.feedURL == Self.customShowID }
         )
         importedSubscription.playbackRate = 2
+        importedSubscription.pauseShortening = 2
         try importContext.save()
+        #expect(!fixture.appModel.playback.isPauseShorteningEnabled)
 
         fixture.appModel.refreshCurrentPlaybackSettingsFromStore(modelContext: fixture.context)
 
         #expect(fixture.appModel.playback.rate == 2)
+        #expect(fixture.appModel.playback.isPauseShorteningEnabled)
         #expect(fixture.appModel.library.podcastPlaybackRateOverride(forPodcastID: Self.customShowID) == 2)
         #expect(fixture.appModel.playbackSettings.globalPlaybackRate == 1.25)
         #expect(try storedGlobalRate(fixture.context) == "1.25")
@@ -318,6 +387,24 @@ struct OpenCastAppModelPlaybackRateTests {
             forKey: PlaybackSettingsStore.playbackRatePreferenceKey,
             modelContext: context
         )?.value
+    }
+
+    private func storedPauseShortening(_ context: ModelContext) throws -> String? {
+        try LocalPreferenceRecord.preference(
+            forKey: PlaybackSettingsStore.pauseShorteningPreferenceKey,
+            modelContext: context
+        )?.value
+    }
+
+    private func savedSubscription(
+        _ feedURL: String,
+        fixture: (appModel: OpenCastAppModel, context: ModelContext)
+    ) throws -> SubscriptionRecord {
+        try #require(
+            ModelContext(fixture.context.container)
+                .fetch(FetchDescriptor<SubscriptionRecord>())
+                .first { $0.feedURL == feedURL }
+        )
     }
 
     private func savedPlaybackRate(

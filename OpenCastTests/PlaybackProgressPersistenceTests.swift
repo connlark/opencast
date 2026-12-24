@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import OpenCastCore
 import SwiftData
@@ -111,6 +112,53 @@ struct PlaybackProgressPersistenceTests {
                     .position == 100
             }
         )
+    }
+
+    @Test("Dismissing an episode with shortened pauses saves what was heard", .timeLimit(.minutes(1)))
+    func dismissalSavesTheHeardPosition() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let appModel = OpenCastAppModel(
+            localLibraryCacheStore: SQLiteLocalLibraryCacheStore.inMemory(),
+            allowsAutomaticFeedRefresh: false
+        )
+        let audioURL = try writeTone(seconds: 10)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+        let playback = appModel.playback
+        playback.setPauseShorteningEnabled(true)
+        try playback.load(Episode(
+            id: EpisodeID(rawValue: "heard-position-episode"),
+            podcastID: PodcastID(rawValue: "https://example.com/feed.xml"),
+            podcastTitle: "Example Show",
+            title: "Example Episode",
+            audioURL: audioURL
+        ))
+        let clock = playback.mediaClockSamples()
+        playback.play()
+        // `position` moves once a second, so this is between two of its updates.
+        var heard: TimeInterval = 0
+        for await sample in clock where sample.position > playback.position + 0.5 {
+            heard = sample.position
+            break
+        }
+
+        appModel.dismissCurrentPlayback(modelContext: context)
+
+        let progress = try #require(context.fetch(FetchDescriptor<EpisodeProgressRecord>()).first)
+        #expect(progress.position >= heard)
+    }
+
+    private func writeTone(seconds: Double) throws -> URL {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(seconds * 44_100)))
+        buffer.frameLength = buffer.frameCapacity
+        let samples = try #require(buffer.floatChannelData)[0]
+        for frame in 0..<Int(buffer.frameLength) {
+            samples[frame] = 0.1 * sin(0.0627 * Float(frame))
+        }
+        let url = FileManager.default.temporaryDirectory.appending(path: "opencast-tone-\(UUID().uuidString).wav")
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+        return url
     }
 
     /// Deliberately shorter than the shared helper: these waits mean "sooner

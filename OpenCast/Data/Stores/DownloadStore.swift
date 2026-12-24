@@ -41,6 +41,19 @@ final class DownloadStore {
     @ObservationIgnored var onEpisodeStateChanged: (@MainActor (String) -> Void)?
     // Once per finished download, after its completed state is saved.
     @ObservationIgnored var onDownloadCompleted: (@MainActor (EpisodeDownloadRecord, ModelContext) -> Void)?
+    @ObservationIgnored var onDownloadCancelled: (
+        @MainActor (_ episodeID: String, _ podcastID: String, ModelContext) -> Void
+    )?
+    // Inside the identity migration, before its save.
+    @ObservationIgnored var onEpisodeMigrated: (
+        @MainActor (
+            _ oldEpisodeID: String,
+            _ newEpisodeID: String,
+            _ podcastID: String,
+            _ movedDownload: Bool,
+            ModelContext
+        ) throws -> Void
+    )?
     @ObservationIgnored var afterReconcileProbesForTesting: (@MainActor () async -> Void)?
 
     private static let minimumProgressPublicationInterval: TimeInterval = 0.25
@@ -458,15 +471,20 @@ final class DownloadStore {
             cleanupError = cleanupError ?? error
         }
 
+        var cancelledPodcastID: String?
         do {
             if let record = try fetchRecords(modelContext: modelContext).first(where: { $0.episodeID == episodeID }),
                record.state == .downloading || record.state == .paused {
+                cancelledPodcastID = record.podcastID
                 modelContext.delete(record)
             }
             try commit(episodeID: episodeID, modelContext: modelContext)
         } catch {
             recordFailure(error, episodeID: episodeID)
             return
+        }
+        if let cancelledPodcastID {
+            onDownloadCancelled?(episodeID, cancelledPodcastID, modelContext)
         }
 
         if let cleanupError {
@@ -564,9 +582,25 @@ final class DownloadStore {
         canonicalPodcastID: String,
         modelContext: ModelContext
     ) throws {
+        let movedDownload = try migrateDownload(
+            from: oldEpisodeID,
+            to: newEpisodeID,
+            canonicalPodcastID: canonicalPodcastID,
+            modelContext: modelContext
+        )
+        try onEpisodeMigrated?(oldEpisodeID, newEpisodeID, canonicalPodcastID, movedDownload, modelContext)
+    }
+
+    /// False when there was none to move, or the new ID's own was kept.
+    private func migrateDownload(
+        from oldEpisodeID: String,
+        to newEpisodeID: String,
+        canonicalPodcastID: String,
+        modelContext: ModelContext
+    ) throws -> Bool {
         let migratingRecords = try fetchAllRecords(episodeID: oldEpisodeID, modelContext: modelContext)
         guard !migratingRecords.isEmpty else {
-            return
+            return false
         }
 
         // Orphan any old-ID task before the re-key and file moves: with its token cleared, each
@@ -583,7 +617,7 @@ final class DownloadStore {
             // unclaimed sweep collects the old audio once the deletion is durable.
             duplicateRepairCount += 1
             removeRecordsForMigration(migratingRecords, modelContext: modelContext)
-            return
+            return false
         }
 
         if !targetRecords.isEmpty {
@@ -605,6 +639,7 @@ final class DownloadStore {
         // The keyed index rebuilds only when `records` is reassigned, not on an in-place re-key.
         try reload(modelContext: modelContext)
         stateChanges.notify()
+        return true
     }
 
     private func isMigrationKeeperTarget(_ record: EpisodeDownloadRecord) -> Bool {
@@ -1335,8 +1370,11 @@ final class DownloadStore {
         }
 
         var firstError: (any Error)?
+        // An identity migration can leave two records naming one file. Nil: the survivors are unknown.
+        var survivingRelativePaths: Set<String>?
         do {
             try reload(modelContext: modelContext)
+            survivingRelativePaths = Set(records.compactMap(\.localRelativePath))
         } catch {
             firstError = error
         }
@@ -1346,7 +1384,10 @@ final class DownloadStore {
             do {
                 try fileStore.removeTemporaryFiles(episodeID: cleanup.episodeID)
                 try fileStore.removePausedPartial(episodeID: cleanup.episodeID)
-                try fileStore.removeFile(relativePath: cleanup.localRelativePath)
+                if let relativePath = cleanup.localRelativePath,
+                   survivingRelativePaths?.contains(relativePath) == false {
+                    try fileStore.removeFile(relativePath: relativePath)
+                }
             } catch {
                 firstError = firstError ?? error
             }

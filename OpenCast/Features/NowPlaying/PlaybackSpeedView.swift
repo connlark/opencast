@@ -23,8 +23,19 @@ struct PlaybackSpeedView: View {
         subscribedPodcastID.flatMap(appModel.library.podcastPlaybackRateOverride(forPodcastID:)) != nil
     }
 
+    private var hasOwnPauseShortening: Bool {
+        subscribedPodcastID.flatMap(appModel.library.podcastPauseShorteningOverride(forPodcastID:)) != nil
+    }
+
     private var customForShowBinding: Binding<Bool> {
         Binding(get: { isCustomForShow }, set: { setCustomForShow($0) })
+    }
+
+    private var pauseShorteningBinding: Binding<Bool> {
+        Binding(
+            get: { appModel.playbackSettings.isPauseShorteningEnabled },
+            set: { setPauseShortening($0) }
+        )
     }
 
     var body: some View {
@@ -57,8 +68,15 @@ struct PlaybackSpeedView: View {
                     }
                 } footer: {
                     if isCustomForShow {
-                        Text("This show has its own speed. Other shows play at \(appModel.playbackSettings.globalPlaybackRate.formattedSpeed).")
+                        Text("This show has its own speed\(hasOwnPauseShortening ? " and Clever Speed" : ""). Other shows play at \(appModel.playbackSettings.globalPlaybackRate.formattedSpeed).")
                     }
+                }
+
+                Section {
+                    Toggle("Clever Speed", isOn: pauseShorteningBinding)
+                        .accessibilityIdentifier("playback-speed-pause-shortening-toggle")
+                } footer: {
+                    Text("Shortens pauses in speech. For shows you follow, a streamed episode is downloaded for it and removed once played.")
                 }
             }
             .navigationTitle("Speed")
@@ -85,6 +103,13 @@ struct PlaybackSpeedView: View {
             errorMessage = appModel.library.lastErrorMessage
                 ?? "This show’s speed could not be saved."
             appModel.library.clearLastError()
+        }
+    }
+
+    private func setPauseShortening(_ isOn: Bool) {
+        if !appModel.setPauseShorteningEnabled(isOn, modelContext: modelContext) {
+            errorMessage = "Clever Speed could not be saved."
+            appModel.playbackSettings.clearLastError()
         }
     }
 

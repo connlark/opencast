@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import SwiftData
 
-/// Published values change only after their save succeeds.
+/// An update that saves here publishes only after its save succeeds.
 @Observable
 final class DownloadSettingsStore {
     static let autoDownloadKeyPrefix = "downloads.autoDownloadNewEpisodes."
@@ -11,6 +11,7 @@ final class DownloadSettingsStore {
     static let detectAdsInNewEpisodesKeyPrefix = "downloads.detectAdsInNewEpisodes."
     /// Keyed by episode ID; the value is the show's podcast ID.
     static let detectAdsPendingKeyPrefix = "downloads.detectAdsPending."
+    static let pauseShorteningDownloadKeyPrefix = "downloads.pauseShorteningDownload."
     static let defaultKeepLimitPreferenceKey = "downloads.defaultKeepLimit"
     static let autoDownloadsWiFiOnlyPreferenceKey = "downloads.autoDownloadsWiFiOnly"
     static let listGroupingPreferenceKey = "downloads.listGrouping"
@@ -25,6 +26,7 @@ final class DownloadSettingsStore {
     private var keepLimitOverridesByPodcastID: [String: DownloadKeepLimit] = [:]
     @ObservationIgnored private var watermarksByPodcastID: [String: Date] = [:]
     @ObservationIgnored private(set) var detectAdsPendingPodcastIDsByEpisodeID: [String: String] = [:]
+    @ObservationIgnored private(set) var pauseShorteningDownloadMarks: [String: PauseShorteningDownloadMark] = [:]
 
     @ObservationIgnored private let save: (ModelContext) throws -> Void
 
@@ -52,6 +54,7 @@ final class DownloadSettingsStore {
             var loadedOverrides: [String: DownloadKeepLimit] = [:]
             var loadedDetectAdsPodcastIDs: Set<String> = []
             var loadedPendingPodcastIDs: [String: String] = [:]
+            var loadedPauseShorteningMarks: [String: PauseShorteningDownloadMark] = [:]
             for (key, value) in valuesByKey {
                 if let podcastID = Self.identifier(in: key, prefix: Self.autoDownloadKeyPrefix) {
                     if value == "true" {
@@ -68,6 +71,8 @@ final class DownloadSettingsStore {
                 } else if let episodeID = Self.identifier(in: key, prefix: Self.detectAdsPendingKeyPrefix),
                           !value.isEmpty {
                     loadedPendingPodcastIDs[episodeID] = value
+                } else if let episodeID = Self.identifier(in: key, prefix: Self.pauseShorteningDownloadKeyPrefix) {
+                    loadedPauseShorteningMarks[episodeID] = PauseShorteningDownloadMark(rawValue: value)
                 }
             }
 
@@ -76,6 +81,7 @@ final class DownloadSettingsStore {
             keepLimitOverridesByPodcastID = loadedOverrides
             detectAdsPodcastIDs = loadedDetectAdsPodcastIDs
             detectAdsPendingPodcastIDsByEpisodeID = loadedPendingPodcastIDs
+            pauseShorteningDownloadMarks = loadedPauseShorteningMarks
             defaultKeepLimit = valuesByKey[Self.defaultKeepLimitPreferenceKey]
                 .flatMap(DownloadKeepLimit.init(rawValue:)) ?? .noLimit
             autoDownloadsRequireWiFi = valuesByKey[Self.autoDownloadsWiFiOnlyPreferenceKey]
@@ -89,6 +95,7 @@ final class DownloadSettingsStore {
             keepLimitOverridesByPodcastID = [:]
             detectAdsPodcastIDs = []
             detectAdsPendingPodcastIDsByEpisodeID = [:]
+            pauseShorteningDownloadMarks = [:]
             defaultKeepLimit = .noLimit
             autoDownloadsRequireWiFi = true
             listGrouping = .flat
@@ -254,6 +261,65 @@ final class DownloadSettingsStore {
         return true
     }
 
+    /// Nil deletes the episode's row. Runs unattended, so a success must not clear an error the
+    /// user has not read yet.
+    @discardableResult
+    func updatePauseShorteningDownloadMarks(
+        _ changes: [String: PauseShorteningDownloadMark?],
+        modelContext: ModelContext
+    ) -> Bool {
+        guard !changes.isEmpty else {
+            return true
+        }
+        guard persist(
+            changes.map { (Self.pauseShorteningDownloadKeyPrefix + $0.key, $0.value?.rawValue) },
+            modelContext: modelContext,
+            failureDescription: "Unable to record a download for Clever Speed",
+            clearsErrorOnSuccess: false
+        ) else {
+            return false
+        }
+
+        for (episodeID, mark) in changes {
+            pauseShorteningDownloadMarks[episodeID] = mark
+        }
+        return true
+    }
+
+    /// The surviving download brings its own mark, published here before the migration's save.
+    func migratePauseShorteningDownloadMark(
+        from oldEpisodeID: String,
+        to newEpisodeID: String,
+        podcastID: String,
+        movedDownload: Bool,
+        modelContext: ModelContext
+    ) throws {
+        let oldMark = pauseShorteningDownloadMarks[oldEpisodeID]
+        let newMark = pauseShorteningDownloadMarks[newEpisodeID]
+        guard oldMark != nil || newMark != nil else {
+            return
+        }
+
+        let (survivor, other) = movedDownload ? (oldMark, newMark) : (newMark, oldMark)
+        let state = survivor?.state ?? (other?.state == .cancelled ? .cancelled : nil)
+        let mark = state.map { PauseShorteningDownloadMark(state: $0, podcastID: podcastID) }
+        for episodeID in [oldEpisodeID, newEpisodeID] {
+            try LocalPreferenceRecord.deletePreferences(
+                forKey: Self.pauseShorteningDownloadKeyPrefix + episodeID,
+                modelContext: modelContext
+            )
+        }
+        if let mark {
+            try LocalPreferenceRecord.upsert(
+                key: Self.pauseShorteningDownloadKeyPrefix + newEpisodeID,
+                value: mark.rawValue,
+                modelContext: modelContext
+            )
+        }
+        pauseShorteningDownloadMarks[oldEpisodeID] = nil
+        pauseShorteningDownloadMarks[newEpisodeID] = mark
+    }
+
     /// Runs unattended, so a success must not clear an error the user has not read yet.
     @discardableResult
     func setAutoDownloadWatermark(
@@ -356,13 +422,14 @@ final class DownloadSettingsStore {
 
     @discardableResult
     func removePreferences(forPodcastID podcastID: String, modelContext: ModelContext) -> Bool {
+        let markedEpisodeIDs = pauseShorteningDownloadMarks.filter { $0.value.podcastID == podcastID }.keys
         guard persist(
             [
                 (Self.autoDownloadKeyPrefix + podcastID, nil),
                 (Self.autoDownloadWatermarkKeyPrefix + podcastID, nil),
                 (Self.keepLimitKeyPrefix + podcastID, nil),
                 (Self.detectAdsInNewEpisodesKeyPrefix + podcastID, nil),
-            ],
+            ] + markedEpisodeIDs.map { (Self.pauseShorteningDownloadKeyPrefix + $0, nil) },
             deletingPendingMarkersForPodcastID: loadedMarkersPodcastID(podcastID),
             modelContext: modelContext,
             failureDescription: "Unable to remove this show's download settings"
@@ -374,6 +441,9 @@ final class DownloadSettingsStore {
         watermarksByPodcastID[podcastID] = nil
         keepLimitOverridesByPodcastID[podcastID] = nil
         forgetDetectAds(forPodcastID: podcastID)
+        for episodeID in markedEpisodeIDs {
+            pauseShorteningDownloadMarks[episodeID] = nil
+        }
         return true
     }
 

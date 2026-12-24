@@ -197,7 +197,8 @@ enum SyncDuplicateRepairer {
             skipOutroSeconds: mergedSkipSettings.skipOutroSeconds,
             // Order-independent merges, so every peer merges the group to the same value.
             playbackRate: PodcastPlaybackRateOverride.merged(records.map(\.playbackRate)),
-            autoAddToUpNext: UpNextAutoAddPosition.merged(records.map(\.autoAddToUpNext))
+            autoAddToUpNext: UpNextAutoAddPosition.merged(records.map(\.autoAddToUpNext)),
+            pauseShortening: PodcastPauseShorteningOverride.merged(records)
         )
 
         if let keep = deterministicWinner(in: records) {
@@ -215,6 +216,7 @@ enum SyncDuplicateRepairer {
             setIfChanged(keep, \.skipOutroSeconds, merged.skipOutroSeconds)
             setIfChanged(keep, \.playbackRate, merged.playbackRate)
             setIfChanged(keep, \.autoAddToUpNext, merged.autoAddToUpNext)
+            setIfChanged(keep, \.pauseShortening, merged.pauseShortening)
 
             for record in records where record !== keep {
                 modelContext.delete(record)
@@ -238,7 +240,8 @@ enum SyncDuplicateRepairer {
                     skipIntroSeconds: merged.skipIntroSeconds,
                     skipOutroSeconds: merged.skipOutroSeconds,
                     playbackRate: merged.playbackRate,
-                    autoAddToUpNext: merged.autoAddToUpNext
+                    autoAddToUpNext: merged.autoAddToUpNext,
+                    pauseShortening: merged.pauseShortening
                 )
             )
             for record in records {
@@ -381,6 +384,7 @@ enum SyncDuplicateRepairer {
         var skipOutroSeconds: Double
         var playbackRate: Double
         var autoAddToUpNext: Int
+        var pauseShortening: Int
     }
 
     private static func isBetterSubscription(

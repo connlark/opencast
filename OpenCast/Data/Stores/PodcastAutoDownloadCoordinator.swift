@@ -8,10 +8,12 @@ final class PodcastAutoDownloadCoordinator {
     private let downloads: DownloadStore
     private let settings: DownloadSettingsStore
     private let currentNetworkPath: () async -> NetworkPathSnapshot
+    private let networkPathUpdates: () -> AsyncStream<NetworkPathSnapshot>
     private let now: () -> Date
     private var passTask: Task<Void, Never>?
     private var passGeneration = 0
     private var rerunRequested = false
+    private var pauseShorteningRequest: (episodeID: String, task: Task<Void, Never>)?
     // Live per-scene activity: a caller deciding across awaits whether its scene is active can act
     // on a stale answer. Passes run while any scene is active.
     private var sceneActivity: [UUID: Bool] = [:]
@@ -22,12 +24,14 @@ final class PodcastAutoDownloadCoordinator {
         downloads: DownloadStore,
         settings: DownloadSettingsStore,
         currentNetworkPath: @escaping () async -> NetworkPathSnapshot = NetworkPathObserver.currentPath,
+        networkPathUpdates: @escaping () -> AsyncStream<NetworkPathSnapshot> = NetworkPathObserver.pathUpdates,
         now: @escaping () -> Date = { .now }
     ) {
         self.library = library
         self.downloads = downloads
         self.settings = settings
         self.currentNetworkPath = currentNetworkPath
+        self.networkPathUpdates = networkPathUpdates
         self.now = now
     }
 
@@ -178,6 +182,73 @@ final class PodcastAutoDownloadCoordinator {
         // A completion lands in a later turn, so each marker is in place
         // before its download can finish.
         settings.addDetectAdsPendingMarkers(detectAdsPodcastIDsByEpisodeID, modelContext: modelContext)
+    }
+
+    /// Outside the passes, which stop when the last scene leaves the foreground: a stream can start
+    /// from the car or the lock screen. Each request replaces the one before; nil only ends it.
+    func requestPauseShorteningDownload(of episode: EpisodeListItemSnapshot?, modelContext: ModelContext) {
+        endPauseShorteningRequest()
+        guard let episode, allowsPauseShorteningDownload(episodeID: episode.episodeID) else {
+            return
+        }
+
+        let requiresWiFi = settings.autoDownloadsRequireWiFi
+        let task = Task { [weak self, networkPathUpdates] in
+            if requiresWiFi {
+                guard await Self.waitForAutomaticDownloadNetwork(networkPathUpdates()) else {
+                    return
+                }
+            }
+            guard !Task.isCancelled else {
+                return
+            }
+            self?.startPauseShorteningDownload(of: episode, modelContext: modelContext)
+        }
+        pauseShorteningRequest = (episode.episodeID, task)
+    }
+
+    /// Anyone's download ends the wait for good: one gone again before the network allows ours was
+    /// turned down.
+    func downloadRecordChanged(episodeID: String) {
+        guard pauseShorteningRequest?.episodeID == episodeID, downloads.record(for: episodeID) != nil else {
+            return
+        }
+        endPauseShorteningRequest()
+    }
+
+    private func endPauseShorteningRequest() {
+        pauseShorteningRequest?.task.cancel()
+        pauseShorteningRequest = nil
+    }
+
+    private static func waitForAutomaticDownloadNetwork(_ updates: AsyncStream<NetworkPathSnapshot>) async -> Bool {
+        for await path in updates where path.allowsAutomaticDownloads {
+            return true
+        }
+        return false
+    }
+
+    private func startPauseShorteningDownload(of episode: EpisodeListItemSnapshot, modelContext: ModelContext) {
+        // Marked first: without its mark the download would pass for the listener's own.
+        guard allowsPauseShorteningDownload(episodeID: episode.episodeID),
+              settings.updatePauseShorteningDownloadMarks(
+                  [episode.episodeID: PauseShorteningDownloadMark(state: .made, podcastID: episode.podcastID)],
+                  modelContext: modelContext
+              )
+        else {
+            return
+        }
+        downloads.startDownload(for: episode, modelContext: modelContext)
+        if downloads.record(for: episode.episodeID) == nil {
+            settings.updatePauseShorteningDownloadMarks([episode.episodeID: nil], modelContext: modelContext)
+        }
+    }
+
+    private func allowsPauseShorteningDownload(episodeID: String) -> Bool {
+        // An episode re-keyed while it plays has left the library, and its mark moved to the new ID.
+        library.episode(with: episodeID) != nil
+            && downloads.record(for: episodeID) == nil
+            && settings.pauseShorteningDownloadMarks[episodeID]?.state != .cancelled
     }
 
     private func enabledPodcastIDs() -> [String] {

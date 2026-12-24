@@ -556,6 +556,11 @@ final class LibraryStore {
             .flatMap { PodcastPlaybackRateOverride.resolved($0.playbackRate) }
     }
 
+    func podcastPauseShorteningOverride(forPodcastID podcastID: String) -> Bool? {
+        subscriptions.first { $0.feedURL == podcastID }
+            .flatMap(PodcastPauseShorteningOverride.resolved(in:))
+    }
+
     func podcastUpNextAutoAddPosition(forPodcastID podcastID: String) -> UpNextAutoAddPosition? {
         subscriptions.first { $0.feedURL == podcastID }
             .flatMap { UpNextAutoAddPosition(stored: $0.autoAddToUpNext) }
@@ -604,10 +609,11 @@ final class LibraryStore {
         let previousSkipIntroSeconds = subscription.skipIntroSeconds
         let previousSkipOutroSeconds = subscription.skipOutroSeconds
         let previousPlaybackRate = subscription.playbackRate
+        let previousPauseShortening = subscription.pauseShortening
         let previousAutoAddToUpNext = subscription.autoAddToUpNext
         subscription.skipIntroSeconds = skipSettings.skipIntroSeconds
         subscription.skipOutroSeconds = skipSettings.skipOutroSeconds
-        subscription.playbackRate = playbackRate
+        Self.setPlaybackRate(playbackRate, on: subscription)
         if changesUpNextAutoAdd {
             subscription.autoAddToUpNext = UpNextAutoAddPosition.stored(upNextAutoAdd)
         }
@@ -620,6 +626,7 @@ final class LibraryStore {
             subscription.skipIntroSeconds = previousSkipIntroSeconds
             subscription.skipOutroSeconds = previousSkipOutroSeconds
             subscription.playbackRate = previousPlaybackRate
+            subscription.pauseShortening = previousPauseShortening
             subscription.autoAddToUpNext = previousAutoAddToUpNext
             modelContext.rollback()
             lastErrorMessage = "Unable to update playback settings: \(error.localizedDescription)"
@@ -648,7 +655,8 @@ final class LibraryStore {
         }
 
         let previousPlaybackRate = subscription.playbackRate
-        subscription.playbackRate = playbackRate
+        let previousPauseShortening = subscription.pauseShortening
+        Self.setPlaybackRate(playbackRate, on: subscription)
 
         do {
             try syncedStoreSelfSaveLedger.save(modelContext)
@@ -656,6 +664,7 @@ final class LibraryStore {
             return true
         } catch {
             subscription.playbackRate = previousPlaybackRate
+            subscription.pauseShortening = previousPauseShortening
             modelContext.rollback()
             lastErrorMessage = "Unable to update this show's speed: \(error.localizedDescription)"
             return false
@@ -663,6 +672,45 @@ final class LibraryStore {
     }
 
     private static let invalidPlaybackRateMessage = "Speed must be between 0.5x and 3x."
+
+    private static func setPlaybackRate(_ playbackRate: Double, on subscription: SubscriptionRecord) {
+        if PodcastPlaybackRateOverride.resolved(playbackRate) == nil
+            || PodcastPlaybackRateOverride.resolved(subscription.playbackRate) == nil {
+            subscription.pauseShortening = PodcastPauseShorteningOverride.stored(nil)
+        }
+        subscription.playbackRate = playbackRate
+    }
+
+    @discardableResult
+    func setPodcastPauseShorteningOverride(
+        _ isEnabled: Bool,
+        feedURL: String,
+        modelContext: ModelContext
+    ) -> Bool {
+        guard let subscription = subscriptions.first(where: { $0.feedURL == feedURL }) else {
+            lastErrorMessage = "Unable to find this podcast subscription."
+            return false
+        }
+        let pauseShortening = PodcastPauseShorteningOverride.stored(isEnabled)
+        guard subscription.pauseShortening != pauseShortening else {
+            lastErrorMessage = nil
+            return true
+        }
+
+        let previousPauseShortening = subscription.pauseShortening
+        subscription.pauseShortening = pauseShortening
+
+        do {
+            try syncedStoreSelfSaveLedger.save(modelContext)
+            lastErrorMessage = nil
+            return true
+        } catch {
+            subscription.pauseShortening = previousPauseShortening
+            modelContext.rollback()
+            lastErrorMessage = "Unable to update this show's Clever Speed: \(error.localizedDescription)"
+            return false
+        }
+    }
 
     @discardableResult
     func setPodcastUpNextAutoAddPosition(
@@ -1498,7 +1546,8 @@ final class LibraryStore {
                   lhsRecord.skipIntroSeconds == rhsRecord.skipIntroSeconds,
                   lhsRecord.skipOutroSeconds == rhsRecord.skipOutroSeconds,
                   lhsRecord.playbackRate == rhsRecord.playbackRate,
-                  lhsRecord.autoAddToUpNext == rhsRecord.autoAddToUpNext
+                  lhsRecord.autoAddToUpNext == rhsRecord.autoAddToUpNext,
+                  lhsRecord.pauseShortening == rhsRecord.pauseShortening
             else {
                 return false
             }

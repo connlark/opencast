@@ -6,6 +6,7 @@ enum AVFoundationPlaybackDiagnosticsFormatter {
         snapshot: PlaybackSnapshot,
         player: AVPlayer,
         item: AVPlayerItem?,
+        pauseShorteningEngine: (any PauseShorteningPlaying)?,
         isPlaybackRequested: Bool,
         isAudioSessionActive: Bool,
         protectedPlaybackPosition: TimeInterval?,
@@ -13,6 +14,7 @@ enum AVFoundationPlaybackDiagnosticsFormatter {
         automaticTransientFailureRetryLimit: Int,
         events: [String]
     ) -> String {
+        let asset = pauseShorteningEngine?.asset ?? item?.asset
         var lines: [String] = [
             "opencast Playback Diagnostics",
             "updated: \(Date.now.formatted(.dateTime.year().month().day().hour().minute().second()))",
@@ -33,8 +35,9 @@ enum AVFoundationPlaybackDiagnosticsFormatter {
             "protectedPlaybackPosition: \(time(protectedPlaybackPosition))",
             "failureRecovery.automaticTransientRetries: \(automaticTransientFailureRetryCount)/\(automaticTransientFailureRetryLimit)",
             "",
-            "playback.sourceMode: \(sourceModeDescription(for: item))",
-            "playback.item.assetURL: \((item?.asset as? AVURLAsset)?.url.absoluteString ?? "nil")",
+            "playback.transport: \(pauseShorteningEngine.map(transport) ?? "AVPlayer")",
+            "playback.sourceMode: \(sourceModeDescription(for: asset))",
+            "playback.item.assetURL: \((asset as? AVURLAsset)?.url.absoluteString ?? "nil")",
             "",
             "player.timeControlStatus: \(timeControlStatus(player.timeControlStatus))",
             "player.reasonForWaitingToPlay: \(player.reasonForWaitingToPlay?.rawValue ?? "nil")",
@@ -67,6 +70,11 @@ enum AVFoundationPlaybackDiagnosticsFormatter {
         }
 
         return lines.joined(separator: "\n")
+    }
+
+    static func transport(_ engine: any PauseShorteningPlaying) -> String {
+        let edits = engine.edits
+        return "pauseShortening edits=\(edits.count) removed=\(time(edits.removedSeconds))"
     }
 
     static func time(_ value: TimeInterval?) -> String {
@@ -193,8 +201,8 @@ enum AVFoundationPlaybackDiagnosticsFormatter {
 
     /// Read from the live item's asset, never episode metadata: only the item proves what is
     /// loaded.
-    private static func sourceModeDescription(for item: AVPlayerItem?) -> String {
-        guard let asset = item?.asset as? AVURLAsset else {
+    private static func sourceModeDescription(for asset: AVAsset?) -> String {
+        guard let asset = asset as? AVURLAsset else {
             return "nil"
         }
         return asset.url.isFileURL ? "local file" : "network stream"

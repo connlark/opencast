@@ -11,6 +11,7 @@ final class PlaybackSettingsStore {
     static let autoSkipSoundPreferenceKey = "playback.autoSkipSound"
     static let customSkipSoundFilePreferenceKey = "playback.autoSkipSound.customFile"
     static let customSkipSoundNamePreferenceKey = "playback.autoSkipSound.customName"
+    static let pauseShorteningPreferenceKey = "playback.pauseShortening"
     static let privateNoteButtonsPreferenceKey = "playback.privateNotes.showButtons"
     static let tapToPlayPreferenceKey = "playback.episodeRow.tapToPlay"
     static let requeueInterruptedEpisodePreferenceKey = "playback.upNext.requeueInterruptedEpisode"
@@ -31,6 +32,9 @@ final class PlaybackSettingsStore {
     /// Loaded when it is the choice or the picker opens. Whenever `autoSkipSound` is the custom
     /// sound, this holds it.
     private(set) var customSkipSound: CustomSkipSound?
+    /// The value in effect: the playing show's own, else this device's.
+    private(set) var isPauseShorteningEnabled = false
+    private(set) var isGlobalPauseShorteningEnabled = false
     private(set) var showsPrivateNoteButtons = false
     private(set) var isTapToPlayEnabled = true
     private(set) var isRequeueInterruptedEpisodeEnabled = false
@@ -67,6 +71,7 @@ final class PlaybackSettingsStore {
         episodeID: String? = nil,
         podcastID: String? = nil,
         rateOverride: Float? = nil,
+        pauseShorteningOverride: Bool? = nil,
         modelContext: ModelContext,
         playback: any PlaybackSettingsControlling
     ) {
@@ -91,6 +96,11 @@ final class PlaybackSettingsStore {
                 modelContext: modelContext
             ) ?? true
             try loadAutoSkipSound(modelContext: modelContext)
+            isGlobalPauseShorteningEnabled = try booleanPreference(
+                key: Self.pauseShorteningPreferenceKey,
+                modelContext: modelContext
+            ) ?? false
+            isPauseShorteningEnabled = pauseShorteningOverride ?? isGlobalPauseShorteningEnabled
             showsPrivateNoteButtons = try booleanPreference(
                 key: Self.privateNoteButtonsPreferenceKey,
                 modelContext: modelContext
@@ -117,6 +127,8 @@ final class PlaybackSettingsStore {
             skipForwardOption = .defaultForward
             isAutoSkipPromosAndAdsEnabled = true
             autoSkipSound = nil
+            isGlobalPauseShorteningEnabled = false
+            isPauseShorteningEnabled = false
             isTapToPlayEnabled = true
             isRequeueInterruptedEpisodeEnabled = false
             sleepTimerPresets = SleepTimerPresetDuration.defaults
@@ -426,6 +438,27 @@ final class PlaybackSettingsStore {
     func resetAfterDataNuke() {
         customSkipSound = nil
         dataNukeGeneration += 1
+    }
+
+    @discardableResult
+    func setPauseShorteningEnabled(
+        _ isEnabled: Bool,
+        modelContext: ModelContext,
+        playback: any PlaybackSettingsControlling
+    ) -> Bool {
+        guard updateBooleanPreference(
+            isEnabled,
+            key: Self.pauseShorteningPreferenceKey,
+            current: \.isGlobalPauseShorteningEnabled,
+            assign: { isGlobalPauseShorteningEnabled = $0 },
+            failureDescription: "Clever Speed",
+            modelContext: modelContext
+        ) else {
+            return false
+        }
+        isPauseShorteningEnabled = isEnabled
+        playback.setPauseShorteningEnabled(isEnabled)
+        return true
     }
 
     @discardableResult
@@ -823,6 +856,7 @@ final class PlaybackSettingsStore {
         applyVoiceBoost(to: playback)
         applySkipIntervals(to: playback)
         applyAutoSkip(to: playback)
+        playback.setPauseShorteningEnabled(isPauseShorteningEnabled)
     }
 
     private func applyVoiceBoost(to playback: any PlaybackSettingsControlling) {

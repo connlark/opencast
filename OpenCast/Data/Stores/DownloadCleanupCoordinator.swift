@@ -5,6 +5,9 @@ import SwiftData
 /// Every deletion goes through the transcription store's deletion hook, so a transcript never
 /// outlives its audio without knowing.
 final class DownloadCleanupCoordinator {
+    private static let pauseShorteningCopyLifetime: TimeInterval = 7 * 24 * 60 * 60
+    private static let maximumPauseShorteningCopyCount = 5
+
     private let downloads: DownloadStore
     private let transcriptions: EpisodeTranscriptionStore
     private let library: LibraryStore
@@ -35,22 +38,34 @@ final class DownloadCleanupCoordinator {
     }
 
     func deleteDownload(_ record: EpisodeDownloadRecord, modelContext: ModelContext) {
+        defer { settlePauseShorteningMarks(turnedDown: true, modelContext: modelContext) }
         let localFileURL = downloads.localFileURL(for: record)
         transcriptions.handleDownloadDeletion(record, localFileURL: localFileURL, modelContext: modelContext)
         downloads.deleteDownload(record, modelContext: modelContext)
     }
 
     func deleteDownloads(_ records: [EpisodeDownloadRecord], modelContext: ModelContext) {
+        deleteDownloads(records, turnedDown: true, modelContext: modelContext)
+    }
+
+    private func deleteDownloads(
+        _ records: [EpisodeDownloadRecord],
+        turnedDown: Bool,
+        modelContext: ModelContext
+    ) {
+        defer { settlePauseShorteningMarks(turnedDown: turnedDown, modelContext: modelContext) }
         handleTranscriptionCleanup(forDeletedDownloads: records, modelContext: modelContext)
         downloads.deleteDownloads(records, modelContext: modelContext)
     }
 
     func deleteAllDownloads(modelContext: ModelContext) {
+        defer { settlePauseShorteningMarks(turnedDown: true, modelContext: modelContext) }
         transcriptions.handleAllDownloadsDeleted(modelContext: modelContext)
         downloads.deleteAllDownloads(modelContext: modelContext)
     }
 
     func deleteCompletedDownloads(forPodcastID podcastID: String, modelContext: ModelContext) throws {
+        defer { settlePauseShorteningMarks(turnedDown: true, modelContext: modelContext) }
         let completedRecords = downloads.records.filter {
             $0.podcastID == podcastID && $0.state == .completed
         }
@@ -59,17 +74,38 @@ final class DownloadCleanupCoordinator {
     }
 
     func deleteDownloads(forPodcastID podcastID: String, modelContext: ModelContext) throws {
+        defer { settlePauseShorteningMarks(turnedDown: true, modelContext: modelContext) }
         let records = downloads.records.filter { $0.podcastID == podcastID }
         handleTranscriptionCleanup(forDeletedDownloads: records, modelContext: modelContext)
         try downloads.deleteDownloads(forPodcastID: podcastID, modelContext: modelContext)
     }
 
+    func settlePauseShorteningMarks(turnedDown: Bool, modelContext: ModelContext) {
+        let changes = settings.pauseShorteningDownloadMarks
+            .filter { $0.value.state == .made && downloads.record(for: $0.key) == nil }
+            .mapValues { mark in
+                turnedDown ? PauseShorteningDownloadMark(state: .cancelled, podcastID: mark.podcastID) : nil
+            }
+        settings.updatePauseShorteningDownloadMarks(changes, modelContext: modelContext)
+    }
+
     func sweepPlayedDownloadsIfEnabled(modelContext: ModelContext) {
-        guard downloads.autoDeletesPlayedDownloads else {
+        let sweepsEveryDownload = downloads.autoDeletesPlayedDownloads
+        guard sweepsEveryDownload || !settings.pauseShorteningDownloadMarks.isEmpty else {
             return
         }
 
-        deletePlayedDownloads(modelContext: modelContext)
+        let remoteJobEpisodeIDs = remoteJobEpisodeIDs()
+        lazy var abandonedEpisodeIDs = abandonedPauseShorteningEpisodeIDs()
+        let removableRecords = downloads.records.filter { record in
+            guard isMadeForPauseShortening(record) else {
+                return sweepsEveryDownload
+                    && isRemovablePlayedDownload(record, remoteJobEpisodeIDs: remoteJobEpisodeIDs)
+            }
+            return (isPlayed(record) || abandonedEpisodeIDs.contains(record.episodeID))
+                && !isInUse(record, remoteJobEpisodeIDs: remoteJobEpisodeIDs)
+        }
+        deleteDownloads(removableRecords, turnedDown: false, modelContext: modelContext)
     }
 
     /// The sweep's file I/O and saves must not land in the tap-to-audio turn; one main-actor turn
@@ -110,7 +146,7 @@ final class DownloadCleanupCoordinator {
         }
 
         let completedRecords = downloads.records.filter {
-            $0.podcastID == podcastID && $0.state == .completed
+            $0.podcastID == podcastID && $0.state == .completed && !isMadeForPauseShortening($0)
         }
         guard completedRecords.count > maximumCount else {
             return
@@ -161,8 +197,35 @@ final class DownloadCleanupCoordinator {
         remoteJobEpisodeIDs: Set<String>
     ) -> Bool {
         record.state == .completed
-            && library.progressRecord(for: record.episodeID)?.isPlayed == true
+            && isPlayed(record)
             && !isInUse(record, remoteJobEpisodeIDs: remoteJobEpisodeIDs)
+    }
+
+    private func isPlayed(_ record: EpisodeDownloadRecord) -> Bool {
+        library.progressRecord(for: record.episodeID)?.isPlayed == true
+    }
+
+    private func abandonedPauseShorteningEpisodeIDs() -> Set<String> {
+        let copies = downloads.records
+            .filter(isMadeForPauseShortening)
+            .map { record in
+                let createdAt = record.createdAt.timeIntervalSinceReferenceDate
+                let progressedAt = library.progressRecord(for: record.episodeID)?
+                    .updatedAt.timeIntervalSinceReferenceDate
+                return (record: record, listenedAt: max(createdAt, progressedAt ?? createdAt))
+            }
+            .sorted { ($0.listenedAt, $0.record.episodeID) > ($1.listenedAt, $1.record.episodeID) }
+        let cutoff = Date.now.timeIntervalSinceReferenceDate - Self.pauseShorteningCopyLifetime
+        let abandoned = copies.enumerated().filter { rank, copy in
+            (rank >= Self.maximumPauseShorteningCopyCount || copy.listenedAt < cutoff)
+                && !(isUnheardTranscriptAsset(copy.record)
+                    && transcriptions.hasCompletedDocument(for: copy.record.episodeID))
+        }
+        return Set(abandoned.map(\.element.record.episodeID))
+    }
+
+    private func isMadeForPauseShortening(_ record: EpisodeDownloadRecord) -> Bool {
+        settings.pauseShorteningDownloadMarks[record.episodeID]?.state == .made
     }
 
     private func isInUse(
@@ -188,7 +251,7 @@ final class DownloadCleanupCoordinator {
         TranscriptSourceAlignment.downloadMatchesTranscript(
             trustedDownloadSHA256: record.sourceFileSHA256,
             documentSHA256: transcriptions.record(for: record.episodeID)?.sourceFileSHA256 ?? ""
-        ) && library.progressRecord(for: record.episodeID)?.isPlayed != true
+        ) && !isPlayed(record)
     }
 
     private static func isMoreRecentlyCompleted(_ lhs: EpisodeDownloadRecord, _ rhs: EpisodeDownloadRecord) -> Bool {

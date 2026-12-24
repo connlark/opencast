@@ -185,6 +185,14 @@ struct DownloadSettingsStoreTests {
             #expect(store.setDetectsAdsInNewEpisodes(true, forPodcastID: show, modelContext: context))
         }
         #expect(store.addDetectAdsPendingMarkers(["a-1": showA, "a-2": showA, "b-1": showB], modelContext: context))
+        #expect(store.updatePauseShorteningDownloadMarks(
+            [
+                "a-1": PauseShorteningDownloadMark(state: .made, podcastID: showA),
+                "b-1": PauseShorteningDownloadMark(state: .made, podcastID: showB),
+                "b-2": PauseShorteningDownloadMark(state: .cancelled, podcastID: showB),
+            ],
+            modelContext: context
+        ))
         #expect(store.setDefaultKeepLimit(.ten, modelContext: context))
 
         #expect(store.removePreferences(forPodcastID: showA, modelContext: context))
@@ -197,6 +205,10 @@ struct DownloadSettingsStoreTests {
             #expect(reloaded.keepLimitOverride(forPodcastID: showB) == .three)
             #expect(reloaded.detectAdsPodcastIDs == [showB])
             #expect(reloaded.detectAdsPendingPodcastIDsByEpisodeID == ["b-1": showB])
+            #expect(reloaded.pauseShorteningDownloadMarks == [
+                "b-1": PauseShorteningDownloadMark(state: .made, podcastID: showB),
+                "b-2": PauseShorteningDownloadMark(state: .cancelled, podcastID: showB),
+            ])
             #expect(reloaded.defaultKeepLimit == .ten)
         }
         for prefix in [
@@ -211,6 +223,9 @@ struct DownloadSettingsStoreTests {
         #expect(try storedValues(forKey: DownloadSettingsStore.detectAdsPendingKeyPrefix + "a-1", in: container).isEmpty)
         #expect(try storedValues(forKey: DownloadSettingsStore.detectAdsPendingKeyPrefix + "a-2", in: container).isEmpty)
         #expect(try storedValues(forKey: DownloadSettingsStore.detectAdsPendingKeyPrefix + "b-1", in: container) == [showB])
+        #expect(try storedValues(forKey: "downloads.pauseShorteningDownload.a-1", in: container).isEmpty)
+        #expect(try storedValues(forKey: "downloads.pauseShorteningDownload.b-1", in: container) == ["made https://example.com/b.xml"])
+        #expect(try storedValues(forKey: "downloads.pauseShorteningDownload.b-2", in: container) == ["cancelled https://example.com/b.xml"])
     }
 
     @Test("Detect Ads in New Episodes needs Download New Episodes, round-trips, and off deletes the show's markers")
@@ -302,6 +317,7 @@ struct DownloadSettingsStoreTests {
             DownloadSettingsStore.keepLimitKeyPrefix,
             DownloadSettingsStore.detectAdsInNewEpisodesKeyPrefix,
             DownloadSettingsStore.detectAdsPendingKeyPrefix,
+            DownloadSettingsStore.pauseShorteningDownloadKeyPrefix,
         ]
         let keys = prefixes + [
             DownloadSettingsStore.defaultKeepLimitPreferenceKey,

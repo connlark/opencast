@@ -224,6 +224,7 @@ final class OpenCastAppModel {
         downloadSettings: DownloadSettingsStore = DownloadSettingsStore(),
         upNextAutoAddSettings: UpNextAutoAddSettingsStore = UpNextAutoAddSettingsStore(),
         currentNetworkPath: @escaping () async -> NetworkPathSnapshot = NetworkPathObserver.currentPath,
+        networkPathUpdates: @escaping () -> AsyncStream<NetworkPathSnapshot> = NetworkPathObserver.pathUpdates,
         transcriptionModels: TranscriptionModelStore = TranscriptionModelStore(),
         transcriptionEngineSettings: TranscriptionEngineSettingsStore = TranscriptionEngineSettingsStore(),
         adDetectionSettings: AdDetectionSettingsStore = AdDetectionSettingsStore(),
@@ -535,7 +536,8 @@ final class OpenCastAppModel {
             library: resolvedLibrary,
             downloads: downloads,
             settings: downloadSettings,
-            currentNetworkPath: currentNetworkPath
+            currentNetworkPath: currentNetworkPath,
+            networkPathUpdates: networkPathUpdates
         )
         upNextAutoAdd = UpNextAutoAddCoordinator(
             library: resolvedLibrary,
@@ -590,11 +592,24 @@ final class OpenCastAppModel {
         self.downloads.onEpisodeStateChanged = { [weak self] episodeID in
             self?.skipZones.refreshIfCurrentEpisode(episodeID: episodeID)
             self?.chapters.refreshIfCurrentEpisode(episodeID: episodeID)
+            self?.autoDownloads.downloadRecordChanged(episodeID: episodeID)
         }
         self.downloads.onDownloadCompleted = { [weak self] record, modelContext in
             // First: a queue entry made now keeps the download from the trim.
             self?.newEpisodeAdDetection.downloadCompleted(episodeID: record.episodeID, modelContext: modelContext)
             self?.downloadCleanup.deferTrim(forPodcastID: record.podcastID, modelContext: modelContext)
+        }
+        self.downloads.onDownloadCancelled = { [weak self] episodeID, podcastID, modelContext in
+            self?.rememberCancelledDownload(episodeID: episodeID, podcastID: podcastID, modelContext: modelContext)
+        }
+        self.downloads.onEpisodeMigrated = { [downloadSettings] old, new, podcastID, movedDownload, modelContext in
+            try downloadSettings.migratePauseShorteningDownloadMark(
+                from: old,
+                to: new,
+                podcastID: podcastID,
+                movedDownload: movedDownload,
+                modelContext: modelContext
+            )
         }
         self.transcriptAnalyses.producer = makeChaptersSummaryProducer()
         self.transcriptAnalyses.dispatchedRunLookup = { [analysisRuns] episodeID in
@@ -766,6 +781,7 @@ final class OpenCastAppModel {
     deinit {
         siriMediaUserContextObservationTask?.cancel()
         unattendedQueueWorkObservationTask?.cancel()
+        pauseShorteningDownloadObservationTask?.cancel()
     }
 
     func ensureCoreStoresLoaded(modelContext: ModelContext) async {
@@ -815,6 +831,10 @@ final class OpenCastAppModel {
             hasLoadedLibrary = didLoadLibrary
             await downloads.load(modelContext: modelContext)
             downloadSettings.load(modelContext: modelContext)
+            // After a failed load no download has a record, and every mark would look orphaned.
+            if downloads.lastErrorMessage == nil {
+                downloadCleanup.settlePauseShorteningMarks(turnedDown: false, modelContext: modelContext)
+            }
             upNextAutoAddSettings.load(modelContext: modelContext)
             playbackSettings.load(modelContext: modelContext, playback: playback)
             podcastEpisodeListSettings.load(modelContext: modelContext)
@@ -973,6 +993,7 @@ final class OpenCastAppModel {
         playbackSurfaceRestorationCount += 1
         startPlaybackProgressPersistence(modelContext: modelContext)
         startResumeWidgetPublication()
+        updatePauseShorteningDownloadObservation(modelContext: modelContext)
         restorePreviousPlaybackIfAvailable(modelContext: modelContext)
         restoreAdFreePassQueue(modelContext: modelContext)
     }
@@ -2328,6 +2349,7 @@ final class OpenCastAppModel {
     }
     @ObservationIgnored var unattendedQueueWorkPlaybackStateOverride: PlaybackState?
     @ObservationIgnored var unattendedQueueWorkObservationTask: Task<Void, Never>?
+    @ObservationIgnored var pauseShorteningDownloadObservationTask: Task<Void, Never>?
 
     func armBackgroundContinuationForActiveQueue() {
         guard adFreePass.queueState == .running,
@@ -2770,17 +2792,18 @@ final class OpenCastAppModel {
         guard let episode = playback.currentEpisode else {
             return false
         }
+        let heardPosition = playback.positionToSave
         // A restored, untouched episode sits at the smart-resume rewind. Persisting it would walk
         // the synced resume point back on every browse-only open and export to CloudKit each time.
         if let restored = restoredUnplayedPlayback, restored.episodeID == episode.id.rawValue {
-            if playback.state != .playing, abs(playback.position - restored.position) < 1.0 {
+            if playback.state != .playing, abs(heardPosition - restored.position) < 1.0 {
                 return false
             }
             restoredUnplayedPlayback = nil
         }
 
         let duration = sanitizedDuration(playback.duration ?? episode.duration)
-        let position = sanitizedPosition(playback.position, duration: duration)
+        let position = sanitizedPosition(heardPosition, duration: duration)
         let didSave = library.updateProgress(
             episodeID: episode.id.rawValue,
             podcastID: episode.podcastID.rawValue,
@@ -3200,14 +3223,7 @@ final class OpenCastAppModel {
     }
 
     func refreshCurrentPlaybackSettings(modelContext: ModelContext) {
-        let podcastID = playback.currentEpisode?.podcastID.rawValue
-        playbackSettings.load(
-            episodeID: playback.currentEpisode?.id.rawValue,
-            podcastID: podcastID,
-            rateOverride: podcastID.flatMap(library.podcastPlaybackRateOverride(forPodcastID:)),
-            modelContext: modelContext,
-            playback: playback
-        )
+        applyPlaybackSettings(for: playback.currentEpisode, modelContext: modelContext)
     }
 
     /// The refetch lays a speed another device saved over the live record the library reads; a
@@ -3337,6 +3353,34 @@ final class OpenCastAppModel {
             modelContext: modelContext,
             playback: playback
         )
+    }
+
+    @discardableResult
+    func setPauseShorteningEnabled(
+        _ isEnabled: Bool,
+        modelContext: ModelContext
+    ) -> Bool {
+        guard let feedURL = playback.currentEpisode?.podcastID.rawValue,
+              library.podcastPlaybackRateOverride(forPodcastID: feedURL) != nil
+        else {
+            defer { updatePauseShorteningDownloadObservation(modelContext: modelContext) }
+            return playbackSettings.setPauseShorteningEnabled(
+                isEnabled,
+                modelContext: modelContext,
+                playback: playback
+            )
+        }
+
+        guard library.setPodcastPauseShorteningOverride(
+            isEnabled,
+            feedURL: feedURL,
+            modelContext: modelContext
+        ) else {
+            library.clearLastError()
+            return false
+        }
+        refreshCurrentPlaybackSettings(modelContext: modelContext)
+        return true
     }
 
     @discardableResult
@@ -3508,6 +3552,7 @@ final class OpenCastAppModel {
         notices.load(modelContext: modelContext)
         recentSearches.load(modelContext: modelContext)
         playbackSettings.load(modelContext: modelContext, playback: playback)
+        updatePauseShorteningDownloadObservation(modelContext: modelContext)
         notificationSettings.resetAfterDataNuke()
         onboardingState.load(modelContext: modelContext)
         hasLoadedLibrary = true
@@ -3667,14 +3712,20 @@ final class OpenCastAppModel {
         )
     }
 
-    private func applyPlaybackSettings(for episode: Episode, modelContext: ModelContext) {
+    private func applyPlaybackSettings(for episode: Episode?, modelContext: ModelContext) {
+        let podcastID = episode?.podcastID.rawValue
+        let wasPauseShorteningEnabled = playbackSettings.isPauseShorteningEnabled
         playbackSettings.load(
-            episodeID: episode.id.rawValue,
-            podcastID: episode.podcastID.rawValue,
-            rateOverride: library.podcastPlaybackRateOverride(forPodcastID: episode.podcastID.rawValue),
+            episodeID: episode?.id.rawValue,
+            podcastID: podcastID,
+            rateOverride: podcastID.flatMap(library.podcastPlaybackRateOverride(forPodcastID:)),
+            pauseShorteningOverride: podcastID.flatMap(library.podcastPauseShorteningOverride(forPodcastID:)),
             modelContext: modelContext,
             playback: playback
         )
+        if playbackSettings.isPauseShorteningEnabled != wasPauseShorteningEnabled {
+            updatePauseShorteningDownloadObservation(modelContext: modelContext)
+        }
     }
 
     func playbackEpisodeBoundaries(forPodcastID podcastID: String) -> PlaybackEpisodeBoundaries {

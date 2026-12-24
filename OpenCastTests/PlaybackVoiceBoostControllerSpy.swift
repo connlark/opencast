@@ -17,6 +17,7 @@ final class PlaybackVoiceBoostControllerSpy: @MainActor PlaybackSettingsControll
     private(set) var appliedAutoSkipValues: [Bool] = []
     private(set) var autoSkipCalls: [AutoSkipCall] = []
     private(set) var previewedAutoSkipCues: [URL] = []
+    private(set) var appliedPauseShorteningValues: [Bool] = []
 
     var appliedAutoSkipCues: [URL?] {
         autoSkipCalls.compactMap { call -> URL?? in
@@ -51,5 +52,9 @@ final class PlaybackVoiceBoostControllerSpy: @MainActor PlaybackSettingsControll
 
     func previewAutoSkipCue(_ url: URL) {
         previewedAutoSkipCues.append(url)
+    }
+
+    func setPauseShorteningEnabled(_ isEnabled: Bool) {
+        appliedPauseShorteningValues.append(isEnabled)
     }
 }

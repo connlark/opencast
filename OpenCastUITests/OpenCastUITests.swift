@@ -3008,6 +3008,41 @@ final class OpenCastUITests: XCTestCase {
         assertValue(of: speedButton, becomes: "1.25x", named: "Playback Speed after saving 1.25x for the show")
     }
 
+    /// Playback falls back to AVPlayer without a message, so only the diagnostics text tells
+    /// which transport plays. The seeded tone has no pauses, so no edit is expected.
+    @MainActor
+    func testSeededCleverSpeedPlaysADownloadThroughPauseShorteningAndBack() throws {
+        let app = makeSeededApp(seedsCompletedDownload: true, audioDurationSeconds: 600)
+        app.launch()
+
+        openSettingsScreen("Diagnostics", in: app)
+        let debugArtwork = app.switches["Playback Debug Artwork"]
+        scrollUntilHittable(debugArtwork, in: app)
+        tapToggle(debugArtwork, to: true)
+
+        openSection("Downloads", in: app)
+        let downloadedRow = app.buttons.matching(identifier: Self.seededEpisodeRowIdentifier).firstMatch
+        assertHittable(downloadedRow, named: "downloaded episode")
+        downloadedRow.tap()
+        assertNowPlayingOverlay(in: app)
+        var position = assertPlaybackAdvances(from: 0, through: "AVPlayer", in: app)
+
+        setCleverSpeed(true, in: app)
+        position = assertPlaybackAdvances(from: position, through: "pauseShortening", in: app)
+
+        let overlay = nowPlayingOverlay(in: app)
+        overlay.buttons["Pause"].firstMatch.tap()
+        XCTAssertTrue(waitUntil { playbackDiagnostics(in: app).state == "paused" }, "Pause should pause")
+        position = playbackDiagnostics(in: app).position
+        RunLoop.current.run(until: Date.now.addingTimeInterval(2))
+        XCTAssertEqual(playbackDiagnostics(in: app).position, position, "Pause should hold the position")
+        overlay.buttons["Play"].firstMatch.tap()
+        position = assertPlaybackAdvances(from: position, through: "pauseShortening", in: app)
+
+        setCleverSpeed(false, in: app)
+        assertPlaybackAdvances(from: position, through: "AVPlayer", in: app)
+    }
+
     @MainActor
     func testSeededAdDetectionIndicatorOpensQueueScreenWithConsentAffordance() throws {
         let app = makeSeededApp()
@@ -9311,6 +9346,89 @@ final class OpenCastUITests: XCTestCase {
             file: file,
             line: line
         )
+    }
+
+    @MainActor
+    private func setCleverSpeed(
+        _ isOn: Bool,
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        app.buttons["Playback Speed"].tap()
+        assertScreen("Speed", named: "Speed sheet", in: app, file: file, line: line)
+        expandSheetToLargeDetent(in: app, file: file, line: line)
+        let cleverSpeed = app.switches["playback-speed-pause-shortening-toggle"]
+        assertHittable(cleverSpeed, named: "Clever Speed toggle", file: file, line: line)
+        tapToggle(cleverSpeed, to: isOn, file: file, line: line)
+
+        let speedBar = app.navigationBars["Speed"]
+        speedBar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+            forDuration: 0.05,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
+        )
+        assertDoesNotExist(speedBar, named: "Speed sheet after dismissal", timeout: 10, file: file, line: line)
+    }
+
+    @MainActor
+    private func playbackDiagnostics(
+        in app: XCUIApplication
+    ) -> (transport: String, state: String, position: Double) {
+        let text = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "opencast Playback Diagnostics")
+        ).firstMatch
+        let lines = text.exists ? text.label.split(separator: "\n") : []
+        func value(of name: String) -> String {
+            let line = lines.first { $0.hasPrefix("\(name): ") }
+            return String(line?.dropFirst(name.count + 2) ?? "")
+        }
+        return (value(of: "playback.transport"), value(of: "state"), Double(value(of: "position")) ?? -1)
+    }
+
+    @MainActor
+    @discardableResult
+    private func assertPlaybackAdvances(
+        from position: Double,
+        through transport: String,
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> Double {
+        var start = playbackDiagnostics(in: app)
+        XCTAssertTrue(
+            waitUntil(timeout: 30) {
+                start = playbackDiagnostics(in: app)
+                return start.transport.hasPrefix(transport) && start.state == "playing"
+            },
+            "Playback should go on through \(transport), got \(start)",
+            file: file,
+            line: line
+        )
+        XCTAssertGreaterThanOrEqual(
+            start.position,
+            position,
+            "Playback should not go back",
+            file: file,
+            line: line
+        )
+
+        var reached = start
+        XCTAssertTrue(
+            waitUntil(timeout: 30) {
+                reached = playbackDiagnostics(in: app)
+                return reached.position >= start.position + 2
+            },
+            "The position should advance from \(start), got \(reached)",
+            file: file,
+            line: line
+        )
+        XCTAssertTrue(
+            reached.transport.hasPrefix(transport),
+            "Playback should stay on \(transport), got \(reached)",
+            file: file,
+            line: line
+        )
+        return reached.position
     }
 
     @MainActor

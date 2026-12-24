@@ -13,6 +13,7 @@ protocol PlaybackSettingsControlling: PlaybackVoiceBoostControlling {
     func setAutoSkipEnabled(_ isEnabled: Bool)
     func setAutoSkipCue(_ url: URL?)
     func previewAutoSkipCue(_ url: URL)
+    func setPauseShorteningEnabled(_ isEnabled: Bool)
 }
 
 extension AVFoundationPlaybackController: PlaybackSettingsControlling {}

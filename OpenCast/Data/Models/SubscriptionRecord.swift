@@ -21,6 +21,8 @@ final class SubscriptionRecord {
     /// Pocket Casts' raw values: 0 off, 1 bottom, 2 top. Read it through
     /// `UpNextAutoAddPosition(stored:)`.
     var autoAddToUpNext: Int = 0
+    /// 0 none of its own, 1 off, 2 on. Read it through `PodcastPauseShorteningOverride`.
+    var pauseShortening: Int = 0
     /// Never reassigned: duplicate repair keeps the smallest non-empty UUID on every device.
     var dedupeUUID: String = ""
 
@@ -39,6 +41,7 @@ final class SubscriptionRecord {
         skipOutroSeconds: Double = 0,
         playbackRate: Double = 0,
         autoAddToUpNext: Int = 0,
+        pauseShortening: Int = 0,
         dedupeUUID: String = UUID().uuidString
     ) {
         self.feedURL = feedURL
@@ -55,6 +58,7 @@ final class SubscriptionRecord {
         self.skipOutroSeconds = skipOutroSeconds
         self.playbackRate = playbackRate
         self.autoAddToUpNext = autoAddToUpNext
+        self.pauseShortening = pauseShortening
         self.dedupeUUID = dedupeUUID
     }
 }

@@ -376,6 +376,7 @@ final class FeedWriteCoordinator {
             let migrationUpNextAutoAdd = UpNextAutoAddPosition.merged(
                 oldSubscriptionRecords.map(\.autoAddToUpNext)
             )
+            let migrationPauseShortening = PodcastPauseShorteningOverride.merged(oldSubscriptionRecords)
             if !hasNewSubscription {
                 // A stamp strictly newer than the old URL's tombstone keeps the record safe if
                 // canonicalization ever maps both URLs to one key.
@@ -394,7 +395,8 @@ final class FeedWriteCoordinator {
                         skipIntroSeconds: migrationSkipSettings.skipIntroSeconds,
                         skipOutroSeconds: migrationSkipSettings.skipOutroSeconds,
                         playbackRate: migrationPlaybackRate,
-                        autoAddToUpNext: migrationUpNextAutoAdd
+                        autoAddToUpNext: migrationUpNextAutoAdd,
+                        pauseShortening: migrationPauseShortening
                     )
                 )
             } else {
@@ -405,6 +407,8 @@ final class FeedWriteCoordinator {
                         migrationSkipSettings,
                         into: record
                     )
+                    // Ahead of the speed, which would bring a leftover value of the record's to life.
+                    Self.mergePauseShortening(migrationPauseShortening, into: record)
                     Self.mergePodcastPlaybackRate(migrationPlaybackRate, into: record)
                     Self.mergeUpNextAutoAdd(migrationUpNextAutoAdd, into: record)
                 }
@@ -462,6 +466,16 @@ final class FeedWriteCoordinator {
 
         record.playbackRate = incoming
         return true
+    }
+
+    private static func mergePauseShortening(_ incoming: Int, into record: SubscriptionRecord) {
+        guard PodcastPauseShorteningOverride.resolved(in: record) == nil,
+              record.pauseShortening != incoming
+        else {
+            return
+        }
+
+        record.pauseShortening = incoming
     }
 
     private static func mergeUpNextAutoAdd(_ incoming: Int, into record: SubscriptionRecord) {

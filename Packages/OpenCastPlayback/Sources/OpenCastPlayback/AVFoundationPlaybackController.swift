@@ -49,6 +49,7 @@ public final class AVFoundationPlaybackController {
     public private(set) var skipBackwardInterval: TimeInterval = PlaybackSkipInterval.backward
     public private(set) var skipForwardInterval: TimeInterval = PlaybackSkipInterval.forward
     public private(set) var playbackDiagnosticsText = ""
+    public private(set) var isPauseShorteningEnabled = false
     /// `currentEpisode` and `position` for readers off the main thread.
     public nonisolated let playheadMirror = PlaybackPlayheadMirror()
 
@@ -60,6 +61,9 @@ public final class AVFoundationPlaybackController {
     private var needsNewPlayer: Bool {
         isPlayerOrphaned || PlaybackFailureRecoveryPolicy.isMediaServicesReset(player.currentItem?.error)
     }
+    /// While it is set it plays the current item, and `player` has none.
+    @ObservationIgnored private var pauseShorteningEngine: (any PauseShorteningPlaying)?
+    @ObservationIgnored private var hasPauseShorteningFailed = false
     @ObservationIgnored private let mediaSession: SystemPlaybackMediaSession
     @ObservationIgnored private var timeObserver: PlayerTimeObserver?
     @ObservationIgnored private var outroBoundaryObserver: PlayerTimeObserver?
@@ -71,6 +75,8 @@ public final class AVFoundationPlaybackController {
     @ObservationIgnored private var mediaClockObservers: [UUID: PlayerTimeObserver] = [:]
     @ObservationIgnored private var mediaClockIntervals: [UUID: TimeInterval] = [:]
     @ObservationIgnored private var mediaClockContinuations: [UUID: AsyncStream<PlaybackMediaClockSample>.Continuation] = [:]
+    @ObservationIgnored private var mediaClockTimers: [UUID: any DispatchSourceTimer] = [:]
+    @ObservationIgnored private var publishedPosition: (position: TimeInterval, at: ContinuousClock.Instant)?
     @ObservationIgnored private var currentItemEndObserver: NSObjectProtocol?
     @ObservationIgnored private var currentItemPlaybackStalledObserver: NSObjectProtocol?
     @ObservationIgnored private var currentItemDurationObservation: NSKeyValueObservation?
@@ -183,6 +189,7 @@ public final class AVFoundationPlaybackController {
         }
         mediaClockContinuations.removeAll()
         removeCurrentItemObservations()
+        retirePauseShorteningEngine()
         playerTimeControlStatusObservation?.invalidate()
         removeAudioSessionObservers()
         voiceBoostTrackLoadTask?.cancel()
@@ -216,6 +223,8 @@ public final class AVFoundationPlaybackController {
             installNewPlayer()
         }
         removeCurrentItemObservations()
+        retirePauseShorteningEngine()
+        hasPauseShorteningFailed = false
         playbackPositionProtection.clear()
         voiceBoostTrackLoadTask?.cancel()
         voiceBoostTrackLoadTask = nil
@@ -246,10 +255,7 @@ public final class AVFoundationPlaybackController {
             progressBoundaryID: snapshot.progressBoundaryID
         ))
 
-        let playerItem = makeDirectPlayerItem(audioURL: audioURL)
-        player.replaceCurrentItem(with: playerItem)
-        observeCurrentItem(playerItem)
-        refreshOutroBoundaryObserver()
+        installCurrentItem(audioURL: audioURL)
 
         if snapshot.position > 0 {
             seekPlayer(to: snapshot.position, mode: .restoredPosition)
@@ -270,6 +276,7 @@ public final class AVFoundationPlaybackController {
     public func updateVoiceBoostConfiguration(_ configuration: VoiceBoostConfiguration) {
         let wasEnabled = voiceBoostConfiguration.isEnabled
         voiceBoostConfiguration = configuration
+        pauseShorteningEngine?.updateVoiceBoost(configuration)
         if !configuration.isEnabled {
             voiceBoostTrackLoadTask?.cancel()
             voiceBoostTrackLoadTask = nil
@@ -291,7 +298,7 @@ public final class AVFoundationPlaybackController {
     }
 
     public func loadCurrentItemChapters() async throws -> [EpisodeChapter] {
-        guard let asset = player.currentItem?.asset else {
+        guard let asset = pauseShorteningEngine?.asset ?? player.currentItem?.asset else {
             return []
         }
         return try await AVAssetChapterReader.chapters(in: asset)
@@ -315,6 +322,7 @@ public final class AVFoundationPlaybackController {
 
         episode.audioURL = fileURL
         snapshot.currentEpisode = episode
+        hasPauseShorteningFailed = false
         playbackFailureRecoveryPolicy.reset()
         playbackAdSkipPolicy.setZones([])
         snapshot.skipZones = []
@@ -344,6 +352,25 @@ public final class AVFoundationPlaybackController {
         updateVoiceBoostConfiguration(configuration)
     }
 
+    public func setPauseShorteningEnabled(_ isEnabled: Bool) {
+        guard isPauseShorteningEnabled != isEnabled else {
+            return
+        }
+
+        isPauseShorteningEnabled = isEnabled
+        // A deleted download plays on from the file it has open, and a rebuild could not open it.
+        guard let audioURL = snapshot.currentEpisode?.audioURL,
+              shortensPauses(in: audioURL) != (pauseShorteningEngine != nil),
+              FileManager.default.fileExists(atPath: audioURL.path)
+        else {
+            return
+        }
+
+        if rebuildCurrentItem() {
+            continueAfterRebuild()
+        }
+    }
+
     public func setSkipIntervals(backward: TimeInterval, forward: TimeInterval) {
         guard backward.isFinite, backward > 0, forward.isFinite, forward > 0 else {
             return
@@ -363,7 +390,9 @@ public final class AVFoundationPlaybackController {
         snapshot.skipZones = playbackAdSkipPolicy.zones
         syncObservableState()
 
-        guard snapshot.currentEpisode != nil else {
+        guard snapshot.currentEpisode != nil,
+              !catchUpPosition(with: pauseShorteningEngine?.currentTime)
+        else {
             return
         }
 
@@ -380,9 +409,17 @@ public final class AVFoundationPlaybackController {
     }
 
     public func setAutoSkipEnabled(_ isEnabled: Bool) {
+        // Settings are applied again while an episode plays, and judging its live position can finish it.
+        guard pauseShorteningEngine == nil || playbackAdSkipPolicy.isEnabled != isEnabled else {
+            return
+        }
+
         playbackAdSkipPolicy.setEnabled(isEnabled)
         refreshSkipZoneBoundaryObservers()
-        guard isEnabled, snapshot.currentEpisode != nil else {
+        guard isEnabled,
+              snapshot.currentEpisode != nil,
+              !catchUpPosition(with: pauseShorteningEngine?.currentTime)
+        else {
             return
         }
 
@@ -493,7 +530,7 @@ public final class AVFoundationPlaybackController {
         playbackIntentRevision &+= 1
         isPlaybackRequested = false
         shouldResumeAfterInterruption = false
-        player.pause()
+        pausePlayer()
         snapshot.state = snapshot.currentEpisode == nil ? .idle : .paused
         markProgressBoundary()
         recordDiagnosticsEvent("paused reason=\(reason) at \(diagnosticsTime(snapshot.position))")
@@ -502,14 +539,15 @@ public final class AVFoundationPlaybackController {
 
     public func unload() {
         playbackIntentRevision &+= 1
+        isPlaybackRequested = false
         if snapshot.currentEpisode != nil {
             markProgressBoundary()
         }
-        isPlaybackRequested = false
         shouldResumeAfterInterruption = false
         invalidateAudioSessionActivation()
         isPlayerOrphaned = needsNewPlayer
         removeCurrentItemObservations()
+        retirePauseShorteningEngine()
         voiceBoostTrackLoadTask?.cancel()
         voiceBoostTrackLoadTask = nil
         clearSleepTimer()
@@ -570,13 +608,16 @@ public final class AVFoundationPlaybackController {
     }
 
     public func skip(by interval: TimeInterval) {
+        guard !catchUpPosition(with: pauseShorteningEngine?.currentTime) else {
+            return
+        }
         seek(to: snapshot.position + interval, intent: .skipButton)
     }
 
     public func setRate(_ rate: Float) {
         snapshot.rate = clampedPlaybackRate(rate)
         if isPlaybackRequested, isAudioSessionActive {
-            player.rate = snapshot.rate
+            setPlayerRate(snapshot.rate)
         }
         publishPlaybackState()
     }
@@ -799,6 +840,9 @@ public final class AVFoundationPlaybackController {
         mediaClockContinuations[id] = continuation
         mediaClockIntervals[id] = interval
         installMediaClockObserver(id, interval: interval, continuation: continuation)
+        if pauseShorteningEngine?.isAudible == true {
+            startMediaClockTimer(id, interval: interval)
+        }
         continuation.onTermination = { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.removeMediaClockClient(id)
@@ -816,6 +860,13 @@ public final class AVFoundationPlaybackController {
     }
 
     public var currentItemSourceIdentity: PlaybackItemSourceIdentity? {
+        if let pauseShorteningEngine {
+            return PlaybackItemSourceIdentity(
+                assetURL: pauseShorteningEngine.asset.url,
+                kind: .localFile,
+                itemDuration: pauseShorteningEngine.duration
+            )
+        }
         guard let item = player.currentItem, let asset = item.asset as? AVURLAsset else {
             return nil
         }
@@ -833,7 +884,20 @@ public final class AVFoundationPlaybackController {
         )
     }
 
+    /// `position`, brought up to what has been heard since the last tick when pauses are shortened.
+    public var positionToSave: TimeInterval {
+        position(caughtUpWith: pauseShorteningEngine?.currentTime) ?? position
+    }
+
     private func currentMediaClockSample() -> PlaybackMediaClockSample? {
+        if let pauseShorteningEngine {
+            let isAudible = pauseShorteningEngine.isAudible
+            return PlaybackMediaClockSample(
+                position: pauseShorteningEngine.currentTime,
+                rate: isAudible ? snapshot.rate : 0,
+                isPlaying: isAudible
+            )
+        }
         let seconds = player.currentTime().seconds
         guard seconds.isFinite else {
             return nil
@@ -869,6 +933,7 @@ public final class AVFoundationPlaybackController {
         if let observer = mediaClockObservers.removeValue(forKey: id) {
             player.removeTimeObserver(observer.token)
         }
+        mediaClockTimers.removeValue(forKey: id)?.cancel()
         mediaClockIntervals[id] = nil
         mediaClockContinuations.removeValue(forKey: id)?.finish()
     }
@@ -886,6 +951,7 @@ public final class AVFoundationPlaybackController {
     private func installNewPlayer() {
         forgetLostAudioSession()
         removeCurrentItemObservations()
+        retirePauseShorteningEngine()
         for observer in mediaClockObservers.values {
             player.removeTimeObserver(observer.token)
         }
@@ -907,6 +973,7 @@ public final class AVFoundationPlaybackController {
     }
 
     private func replacePlayerKeepingCurrentEpisode() {
+        catchUpPosition(with: pauseShorteningEngine?.currentTime)
         installNewPlayer()
         guard snapshot.currentEpisode != nil, rebuildCurrentItem() else {
             return
@@ -1074,6 +1141,10 @@ public final class AVFoundationPlaybackController {
             isPlaybackRequested: isPlaybackRequested,
             state: snapshot.state
         )
+        // An interruption can pause twice, and the second must keep the first one's intent:
+        //   the engine reports the silence
+        //   the system's notification finds playback paused
+        let engineRecordedResumeIntent = pauseShorteningEngine != nil && shouldResumeAfterInterruption
         forgetLostAudioSession()
         guard snapshot.currentEpisode != nil else {
             isPlaybackRequested = false
@@ -1082,7 +1153,7 @@ public final class AVFoundationPlaybackController {
             return
         }
         pause(reason: "audio session interruption began")
-        shouldResumeAfterInterruption = recordedResumeIntent
+        shouldResumeAfterInterruption = recordedResumeIntent || engineRecordedResumeIntent
     }
 
     private func forgetLostAudioSession() {
@@ -1479,6 +1550,15 @@ public final class AVFoundationPlaybackController {
     }
 
     private func requestPlaybackForCurrentItem() {
+        if let pauseShorteningEngine {
+            pauseShorteningEngine.play(rate: snapshot.rate)
+            snapshot.state = pauseShorteningEngine.isAudible ? .playing : .buffering
+            recordDiagnosticsEvent(
+                "requested pause shortening playback result=\(snapshot.state.accessibilityDescription)"
+            )
+            publishPlaybackState()
+            return
+        }
         guard let playerItem = player.currentItem else {
             failPlayback(message: "This episode could not be played.")
             return
@@ -1536,6 +1616,9 @@ public final class AVFoundationPlaybackController {
         if case .failed = snapshot.state {
             return true
         }
+        if pauseShorteningEngine != nil {
+            return false
+        }
         guard let currentItem = player.currentItem else {
             return true
         }
@@ -1554,7 +1637,16 @@ public final class AVFoundationPlaybackController {
         if needsNewPlayer {
             installNewPlayer()
         }
+        if pauseShorteningEngine != nil || shortensPauses(in: audioURL) {
+            let generation = currentItemObservationGeneration
+            catchUpPosition(with: playerTime)
+            // That can finish the episode, and the finish can replace or unload it.
+            guard generation == currentItemObservationGeneration else {
+                return false
+            }
+        }
         removeCurrentItemObservations()
+        retirePauseShorteningEngine()
         playbackPositionProtection.clear()
         voiceBoostTrackLoadTask?.cancel()
         voiceBoostTrackLoadTask = nil
@@ -1563,10 +1655,7 @@ public final class AVFoundationPlaybackController {
             ?? pendingVoiceBoostContinuationState
         currentVoiceBoostTap = nil
 
-        let retryItem = makeDirectPlayerItem(audioURL: audioURL, continuationState: continuationState)
-        player.replaceCurrentItem(with: retryItem)
-        observeCurrentItem(retryItem)
-        refreshOutroBoundaryObserver()
+        installCurrentItem(audioURL: audioURL, continuationState: continuationState)
 
         if snapshot.position > 0 {
             seekPlayer(to: snapshot.position, mode: .restoredPosition)
@@ -1576,6 +1665,270 @@ public final class AVFoundationPlaybackController {
         recordDiagnosticsEvent("rebuilt player item at \(diagnosticsTime(snapshot.position))")
         publishPlaybackState()
         return true
+    }
+
+    private func installCurrentItem(
+        audioURL: URL,
+        continuationState: VoiceBoostContinuationState? = nil
+    ) {
+        if #available(macOS 27, iOS 27, *), shortensPauses(in: audioURL) {
+            installPauseShorteningEngine(audioURL: audioURL, continuationState: continuationState)
+        } else {
+            let playerItem = makeDirectPlayerItem(audioURL: audioURL, continuationState: continuationState)
+            player.replaceCurrentItem(with: playerItem)
+            observeCurrentItem(playerItem)
+        }
+        refreshOutroBoundaryObserver()
+    }
+
+    private func continueAfterRebuild() {
+        guard isPlaybackRequested else {
+            snapshot.state = .paused
+            publishPlaybackState()
+            return
+        }
+
+        if isAudioSessionActive {
+            requestPlaybackForCurrentItem()
+        } else {
+            beginAudioSessionActivation()
+        }
+    }
+
+    // MARK: - Pause shortening
+
+    private func shortensPauses(in audioURL: URL) -> Bool {
+        guard #available(macOS 27, iOS 27, *) else {
+            return false
+        }
+        return isPauseShorteningEnabled && !hasPauseShorteningFailed && audioURL.isFileURL
+    }
+
+    @available(macOS 27, iOS 27, *)
+    private func installPauseShorteningEngine(
+        audioURL: URL,
+        continuationState: VoiceBoostContinuationState?
+    ) {
+        currentItemLocalFileIdentity = PlaybackLocalFileIdentity(at: audioURL)
+        currentVoiceBoostTap = nil
+        pendingVoiceBoostContinuationState = nil
+        // Left at its rate, a player with no item reports that it is waiting to play.
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        currentItemGeneration += 1
+        let generation = currentItemObservationGeneration
+        pauseShorteningEngine = PauseShorteningEngine(
+            fileURL: audioURL,
+            startPosition: snapshot.position,
+            voiceBoostConfiguration: voiceBoostConfiguration,
+            voiceBoostContinuationState: continuationState,
+            voiceBoostDiagnostics: voiceBoostTapDiagnostics
+        ) { [weak self] event in
+            self?.handlePauseShorteningEvent(event, generation: generation)
+        }
+    }
+
+    /// Always after `removeCurrentItemObservations()`:
+    ///   that starts a new generation
+    ///   a pending seek fails inside this call, and is ignored as the old generation's
+    private func retirePauseShorteningEngine() {
+        guard let engine = pauseShorteningEngine else {
+            return
+        }
+
+        pauseShorteningEngine = nil
+        stopMediaClockTimers()
+        pendingVoiceBoostContinuationState = engine.captureVoiceBoostContinuationState()
+        engine.invalidate()
+    }
+
+    private func handlePauseShorteningEvent(_ event: PauseShorteningEvent, generation: Int) {
+        guard generation == currentItemObservationGeneration,
+              snapshot.currentEpisode != nil,
+              let engine = pauseShorteningEngine
+        else {
+            return
+        }
+
+        switch event {
+        case .ready(let duration):
+            handleObservedDuration(duration, observationGeneration: generation)
+            if isPlaybackRequested, isAudioSessionActive {
+                requestPlaybackForCurrentItem()
+            }
+        case .tick(let episodeTime):
+            handleObservedPlaybackPosition(
+                episodeTime,
+                duration: engine.duration,
+                observationGeneration: generation
+            )
+            // The item can be another one by now:
+            //   the position reaches the outro and finishes the episode
+            //   the finish loads the next one
+            if generation == currentItemObservationGeneration {
+                republishPositionIfDrifted()
+            }
+        case .boundary(let time, let lateness):
+            handlePauseShorteningBoundary(time, lateness: lateness, observationGeneration: generation)
+        case .audibleChanged(let isAudible):
+            handlePauseShorteningAudibleChanged(isAudible, engine: engine)
+        case .ended:
+            handleCurrentItemDidPlayToEnd()
+        case .failed(let error):
+            recordDiagnosticsEvent(
+                "pause shortening failed error=\(AVFoundationPlaybackDiagnosticsFormatter.errorSummary(for: error))"
+            )
+            hasPauseShorteningFailed = true
+            if rebuildCurrentItem() {
+                continueAfterRebuild()
+            }
+        }
+    }
+
+    private func handlePauseShorteningAudibleChanged(_ isAudible: Bool, engine: any PauseShorteningPlaying) {
+        if isAudible {
+            startMediaClockTimers()
+            if isPlaybackRequested, isAudioSessionActive {
+                snapshot.state = .playing
+                publishPlaybackState()
+            }
+            return
+        }
+
+        stopMediaClockTimers()
+        if let sample = currentMediaClockSample() {
+            for continuation in mediaClockContinuations.values {
+                continuation.yield(sample)
+            }
+        }
+        guard isPlaybackRequested, !engine.hasReachedEnd else {
+            return
+        }
+        if engine.resumesByItself {
+            transitionToBuffering(reason: "pause shortening waits for audio")
+        } else {
+            recordDiagnosticsEvent("the system stopped pause shortening playback")
+            handleAudioSessionInterruptionBegan()
+        }
+    }
+
+    private func handlePauseShorteningBoundary(
+        _ time: TimeInterval,
+        lateness: TimeInterval,
+        observationGeneration: Int
+    ) {
+        guard !hasFinishedCurrentEpisode else {
+            return
+        }
+        // The position can be past the boundary already:
+        //   the clock crosses it
+        //   a pause catches the position up
+        //   the crossing is reported
+        let previousPosition = min(snapshot.position, time.nextDown)
+        if time == outroBoundaryCutoff {
+            handleOutroBoundaryReached(
+                time,
+                observationGeneration: observationGeneration,
+                previousPosition: previousPosition
+            )
+        } else if let zone = playbackAdSkipPolicy.zones.first(where: { $0.startTime == time }) {
+            // The engine's clock can jump most of a second past a start inside a removed pause.
+            handleSkipZoneBoundaryReached(zone, playerTime: time + lateness, previousPosition: previousPosition)
+        }
+    }
+
+    private func setBoundaries(of engine: any PauseShorteningPlaying) {
+        outroBoundaryCutoff = episodeBoundaries.outroCutoff(duration: resolvedDuration())
+        let zones = playbackAdSkipPolicy.isEnabled ? playbackAdSkipPolicy.zones : []
+        let zoneStarts = zones
+            .filter { $0.endTime - $0.startTime > Self.shortestObservedSkipZoneLength }
+            .map(\.startTime)
+        engine.setBoundaries(Set(zoneStarts + [outroBoundaryCutoff].compactMap(\.self)))
+    }
+
+    private var playerTime: TimeInterval {
+        pauseShorteningEngine?.currentTime ?? player.currentTime().seconds
+    }
+
+    private func pausePlayer() {
+        if let pauseShorteningEngine {
+            pauseShorteningEngine.pause()
+        } else {
+            player.pause()
+        }
+    }
+
+    private func setPlayerRate(_ rate: Float) {
+        if let pauseShorteningEngine {
+            pauseShorteningEngine.setRate(rate)
+        } else {
+            player.rate = rate
+        }
+    }
+
+    /// True when that finished the episode, which would otherwise play on past its outro cutoff:
+    ///   the clock crosses the cutoff
+    ///   the position is caught up, and a seek or a new item starts from there
+    ///   the crossing is never reported, because it lies before that start
+    @discardableResult
+    private func catchUpPosition(with time: TimeInterval?) -> Bool {
+        guard let position = position(caughtUpWith: time) else {
+            return false
+        }
+        let previousPosition = snapshot.position
+        snapshot.position = position
+        return isPlaybackRequested
+            && completeAtOutroIfNeeded(previousPosition: previousPosition, position: position)
+    }
+
+    /// Ticks are a second of heard audio apart, and a removed pause makes that more of the episode.
+    /// Nil after a finish and during a seek, which have set the position themselves.
+    private func position(caughtUpWith time: TimeInterval?) -> TimeInterval? {
+        guard let time, !hasFinishedCurrentEpisode, !isSeekInFlight else {
+            return nil
+        }
+        return max(snapshot.position, clampPlaybackPosition(time, to: resolvedDuration()))
+    }
+
+    /// The system runs the elapsed time on from the last publish at the chosen speed, and each
+    /// removed pause leaves it further behind.
+    private func republishPositionIfDrifted() {
+        guard snapshot.state == .playing, let publishedPosition else {
+            return
+        }
+        let elapsed = publishedPosition.at.duration(to: .now) / .seconds(1)
+        let shown = publishedPosition.position + elapsed * Double(snapshot.rate)
+        if elapsed >= 1, abs(snapshot.position - shown) > 1 {
+            publishPlaybackState()
+        }
+    }
+
+    private func startMediaClockTimers() {
+        for (id, interval) in mediaClockIntervals {
+            startMediaClockTimer(id, interval: interval)
+        }
+    }
+
+    private func startMediaClockTimer(_ id: UUID, interval: TimeInterval) {
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now(), repeating: interval)
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let sample = self.currentMediaClockSample() else {
+                    return
+                }
+                self.mediaClockContinuations[id]?.yield(sample)
+            }
+        }
+        mediaClockTimers[id] = timer
+        timer.activate()
+    }
+
+    private func stopMediaClockTimers() {
+        for timer in mediaClockTimers.values {
+            timer.cancel()
+        }
+        mediaClockTimers.removeAll()
     }
 
     private func handleFailedCurrentItem(_ playerItem: AVPlayerItem) {
@@ -1643,8 +1996,8 @@ public final class AVFoundationPlaybackController {
     private func failPlayback(message: String) {
         isPlaybackRequested = false
         shouldResumeAfterInterruption = false
-        player.pause()
-        let playerPosition = clampPlaybackPosition(player.currentTime().seconds, to: resolvedDuration())
+        pausePlayer()
+        let playerPosition = clampPlaybackPosition(playerTime, to: resolvedDuration())
         if playerPosition > snapshot.position {
             snapshot.position = playerPosition
         }
@@ -1709,7 +2062,12 @@ public final class AVFoundationPlaybackController {
     private func finishCurrentEpisode() {
         let finishedEpisode = snapshot.currentEpisode
         let isEndOfEpisodeSleepTimer = sleepTimerMode == .endOfEpisode
-        let completionPolicy: PlaybackCompletionPolicy = isEndOfEpisodeSleepTimer
+        // The engine can report the end of the episode after the listener has stopped it:
+        //   the clock crosses the outro cutoff
+        //   the listener pauses, or the sleep timer does
+        //   the crossing is reported
+        let isStopped = pauseShorteningEngine != nil && !isPlaybackRequested
+        let completionPolicy: PlaybackCompletionPolicy = isEndOfEpisodeSleepTimer || isStopped
             ? .stop
             : .advanceIfQueued
         hasFinishedCurrentEpisode = true
@@ -1719,7 +2077,7 @@ public final class AVFoundationPlaybackController {
             snapshot.duration = duration
             snapshot.position = duration
         }
-        player.pause()
+        pausePlayer()
         if isEndOfEpisodeSleepTimer {
             clearSleepTimer()
         }
@@ -1762,6 +2120,29 @@ public final class AVFoundationPlaybackController {
         }
         let protectedSeekGeneration = playbackPositionProtection.startSeek(to: clamped)
         let itemGeneration = currentItemObservationGeneration
+        if let pauseShorteningEngine {
+            seeksInFlight += 1
+            // The engine falls silent inside the call, and that publishes the position.
+            snapshot.position = clamped
+            pauseShorteningEngine.seek(to: clamped) { [weak self] finished in
+                guard let self, currentItemObservationGeneration == itemGeneration else {
+                    return
+                }
+                seeksInFlight -= 1
+                if finished {
+                    // The landing is exact, and the next ad can start within a removed pause of it.
+                    pendingAutoSkipTarget = nil
+                    playbackPositionProtection.clear()
+                }
+                completeProtectedSeek(
+                    generation: protectedSeekGeneration,
+                    finished: finished,
+                    position: clamped,
+                    intent: mode.intent
+                )
+            }
+            return
+        }
         let time = Self.seekTime(for: clamped, landsExactly: mode.intent.landsExactly)
         let completion: @Sendable (Bool) -> Void = { [weak self] finished in
             Task { @MainActor [weak self] in
@@ -1814,7 +2195,7 @@ public final class AVFoundationPlaybackController {
 
         playbackPositionProtection.completeSeek(generation: generation, finished: finished)
         recordDiagnosticsEvent(
-            "seek completed target=\(diagnosticsTime(position)) actual=\(diagnosticsTime(player.currentTime().seconds)) finished=\(finished) intent=\(intent)"
+            "seek completed target=\(diagnosticsTime(position)) actual=\(diagnosticsTime(playerTime)) finished=\(finished) intent=\(intent)"
         )
         if finished {
             evaluateAutoSkip(
@@ -2068,7 +2449,9 @@ public final class AVFoundationPlaybackController {
     }
 
     private func resolvedDuration() -> TimeInterval? {
-        snapshot.bestFiniteDuration(preferring: player.currentItem?.duration.seconds)
+        snapshot.bestFiniteDuration(
+            preferring: pauseShorteningEngine?.duration ?? player.currentItem?.duration.seconds
+        )
     }
 
     @discardableResult
@@ -2119,6 +2502,10 @@ public final class AVFoundationPlaybackController {
     }
 
     private func refreshOutroBoundaryObserver() {
+        if let pauseShorteningEngine {
+            setBoundaries(of: pauseShorteningEngine)
+            return
+        }
         guard let playerItem = player.currentItem,
               let cutoff = episodeBoundaries.outroCutoff(duration: resolvedDuration())
         else {
@@ -2161,7 +2548,8 @@ public final class AVFoundationPlaybackController {
 
     func handleOutroBoundaryReached(
         _ cutoff: TimeInterval,
-        observationGeneration: Int
+        observationGeneration: Int,
+        previousPosition: TimeInterval? = nil
     ) {
         guard observationGeneration == currentItemObservationGeneration,
               snapshot.currentEpisode != nil
@@ -2169,7 +2557,7 @@ public final class AVFoundationPlaybackController {
             return
         }
         _ = completeAtOutroIfNeeded(
-            previousPosition: snapshot.position,
+            previousPosition: previousPosition ?? snapshot.position,
             position: cutoff
         )
     }
@@ -2177,6 +2565,10 @@ public final class AVFoundationPlaybackController {
     /// One observer a zone: AVPlayer tells a multi-time observer's block nothing of the time it
     /// crossed.
     private func refreshSkipZoneBoundaryObservers() {
+        if let pauseShorteningEngine {
+            setBoundaries(of: pauseShorteningEngine)
+            return
+        }
         removeSkipZoneBoundaryObservers()
         // The orphaned player's clock keeps running, so it carries no observer.
         guard let playerItem = player.currentItem,
@@ -2220,17 +2612,22 @@ public final class AVFoundationPlaybackController {
         skipZoneBoundaryObservers = []
     }
 
-    func handleSkipZoneBoundaryReached(_ zone: PlaybackSkipZone, playerTime: TimeInterval) {
+    func handleSkipZoneBoundaryReached(
+        _ zone: PlaybackSkipZone,
+        playerTime: TimeInterval,
+        previousPosition: TimeInterval? = nil
+    ) {
         if case .failed = snapshot.state {
             return
         }
+        let previousPosition = previousPosition ?? snapshot.position
         let position = max(playerTime, zone.startTime)
         guard snapshot.currentEpisode != nil,
               !hasFinishedCurrentEpisode,
               playbackAdSkipPolicy.isEnabled,
               playbackAdSkipPolicy.zones.contains(zone),
               !isSeekInFlight,
-              snapshot.position < zone.startTime,
+              previousPosition < zone.startTime,
               playerTime + Self.autoSkipSettleTolerance >= zone.startTime,
               playerTime <= zone.startTime + Self.skipZoneBoundaryLatenessLimit,
               position < zone.endTime
@@ -2238,7 +2635,6 @@ public final class AVFoundationPlaybackController {
             return
         }
 
-        let previousPosition = snapshot.position
         if completeAtOutroIfNeeded(previousPosition: previousPosition, position: position) {
             return
         }
@@ -2280,6 +2676,7 @@ public final class AVFoundationPlaybackController {
     }
 
     private func markProgressBoundary() {
+        catchUpPosition(with: pauseShorteningEngine?.currentTime)
         snapshot.progressBoundaryID += 1
     }
 
@@ -2365,6 +2762,9 @@ public final class AVFoundationPlaybackController {
         }
 
         mediaSession.publish(snapshot, resolvedDuration: duration)
+        if pauseShorteningEngine != nil {
+            publishedPosition = (snapshot.position, .now)
+        }
     }
 
     private func recordDiagnosticsEvent(_ event: @autoclosure () -> String) {
@@ -2375,8 +2775,11 @@ public final class AVFoundationPlaybackController {
         let message = event()
         if let eventLogHandler {
             let source = currentItemSourceIdentity.map { $0.kind == .localFile ? "local" : "stream" } ?? "none"
+            let transport = pauseShorteningEngine.map {
+                " transport=\(AVFoundationPlaybackDiagnosticsFormatter.transport($0))"
+            } ?? ""
             eventLogHandler(
-                "\(Date.now.ISO8601Format()) episode=\(snapshot.currentEpisode?.id.rawValue ?? "none") source=\(source) position=\(diagnosticsTime(snapshot.position)) duration=\(diagnosticsTime(resolvedDuration() ?? 0)) \(message)"
+                "\(Date.now.ISO8601Format()) episode=\(snapshot.currentEpisode?.id.rawValue ?? "none") source=\(source)\(transport) position=\(diagnosticsTime(snapshot.position)) duration=\(diagnosticsTime(resolvedDuration() ?? 0)) \(message)"
             )
         }
         guard isPlaybackDiagnosticsEnabled else {
@@ -2401,6 +2804,7 @@ public final class AVFoundationPlaybackController {
             snapshot: snapshot,
             player: player,
             item: player.currentItem,
+            pauseShorteningEngine: pauseShorteningEngine,
             isPlaybackRequested: isPlaybackRequested,
             isAudioSessionActive: isAudioSessionActive,
             protectedPlaybackPosition: playbackPositionProtection.position,

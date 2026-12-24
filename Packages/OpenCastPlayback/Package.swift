@@ -24,12 +24,25 @@ let package = Package(
         .target(
             name: "OpenCastPlayback",
             dependencies: [
+                "OpenCastPauseShortening",
                 .product(name: "OpenCastCore", package: "OpenCastCore"),
                 .product(name: "OpenCastVoiceBoost", package: "OpenCastVoiceBoost")
             ],
             swiftSettings: [
                 .defaultIsolation(MainActor.self)
             ] + swift63Settings
+        ),
+        .target(
+            name: "OpenCastPauseShortening",
+            swiftSettings: swift63Settings,
+            linkerSettings: [
+                .linkedFramework("Accelerate")
+            ]
+        ),
+        .executableTarget(
+            name: "PauseShorteningLab",
+            dependencies: ["OpenCastPauseShortening"],
+            swiftSettings: swift63Settings
         ),
         .testTarget(
             name: "OpenCastPlaybackTests",
@@ -41,6 +54,11 @@ let package = Package(
             // Fixtures load via #filePath; a test resource bundle would shadow
             // the main module's `Bundle.module`.
             exclude: ["Fixtures"],
+            swiftSettings: swift63Settings
+        ),
+        .testTarget(
+            name: "OpenCastPauseShorteningTests",
+            dependencies: ["OpenCastPauseShortening"],
             swiftSettings: swift63Settings
         )
     ],
