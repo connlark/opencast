@@ -1,5 +1,6 @@
 import Foundation
 import OpenCastCore
+import OpenCastPlayback
 
 struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sendable {
     nonisolated private static let localCopyChunkByteCount = 1 * 1_024 * 1_024
@@ -50,6 +51,11 @@ struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sen
         onResponseMetadata: @escaping @MainActor @Sendable (EpisodeDownloadResponseMetadata) -> Void,
         progress: @escaping @MainActor @Sendable (_ bytesReceived: Int64, _ bytesExpected: Int64?) -> Void
     ) async throws {
+        if let resume, let source = resume.progressiveDownload {
+            guard source.sourceURL == sourceURL, source.resumePoint(at: temporaryURL)?.offset == resume.offset else {
+                throw EpisodeDownloadError.invalidDownloadedRecord
+            }
+        }
         let requestedResumeOffset = max(0, resume?.offset ?? 0)
         let ifRangeValidator: String?
         if let entityTag = resume?.entityTag?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -65,6 +71,11 @@ struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sen
         let resumeOffset = ifRangeValidator == nil ? 0 : requestedResumeOffset
         var request = URLRequest(url: sourceURL)
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        if resume?.network == .wifiOnly {
+            request.allowsCellularAccess = false
+            request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
+        }
         request.setValue(OpenCastMediaRequestProfile.acceptEncoding, forHTTPHeaderField: "Accept-Encoding")
         request.setValue(OpenCastMediaRequestProfile.userAgent, forHTTPHeaderField: "User-Agent")
         if resumeOffset > 0 {
@@ -82,6 +93,7 @@ struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sen
                 progress: progress
             )
         } catch is URLSessionEpisodeAudioDownloadDelegate.RestartRequired {
+            guard resume?.progressiveDownload == nil else { throw EpisodeDownloadError.invalidDownloadedRecord }
             try await downloadRemoteFile(
                 from: sourceURL,
                 to: temporaryURL,
@@ -115,8 +127,21 @@ struct URLSessionEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sen
         let delegateQueue = OperationQueue()
         delegateQueue.maxConcurrentOperationCount = 1
         delegateQueue.qualityOfService = .utility
+        // Enforce the same limits if the path changes after the check or the host redirects.
+        let sessionConfiguration: URLSessionConfiguration
+        if resume?.network == .wifiOnly {
+            guard let restricted = configuration.copy() as? URLSessionConfiguration else {
+                throw EpisodeDownloadError.interrupted
+            }
+            restricted.allowsCellularAccess = false
+            restricted.allowsExpensiveNetworkAccess = false
+            restricted.allowsConstrainedNetworkAccess = false
+            sessionConfiguration = restricted
+        } else {
+            sessionConfiguration = configuration
+        }
         let requestSession = URLSession(
-            configuration: configuration,
+            configuration: sessionConfiguration,
             delegate: delegate,
             delegateQueue: delegateQueue
         )

@@ -1,5 +1,6 @@
 import Foundation
 import OpenCastCore
+import OpenCastPlayback
 import SwiftData
 import Testing
 @testable import OpenCast
@@ -481,12 +482,13 @@ struct PodcastAutoDownloadCoordinatorTests {
     @Test(
         "With Clever Speed on, a playing stream of a followed show downloads where automatic downloads may",
         arguments: [
-            (AutoDownloadFixture.wiFi, true, true, true, true),
-            (AutoDownloadFixture.cellular, true, true, true, false),
-            (AutoDownloadFixture.lowDataMode, true, true, true, false),
-            (AutoDownloadFixture.wiFi, false, true, true, false),
-            (AutoDownloadFixture.wiFi, true, false, true, false),
-            (AutoDownloadFixture.cellular, true, true, false, true),
+            (AutoDownloadFixture.wiFi, true, true, true, true, true, true),
+            (AutoDownloadFixture.cellular, true, true, true, false, true, true),
+            (AutoDownloadFixture.lowDataMode, true, true, true, false, true, true),
+            (AutoDownloadFixture.wiFi, false, true, true, false, false, true),
+            (AutoDownloadFixture.wiFi, true, false, true, false, false, true),
+            (AutoDownloadFixture.cellular, true, true, false, true, true, true),
+            (AutoDownloadFixture.wiFi, true, true, true, true, false, false),
         ]
     )
     func pauseShorteningDownloadsStream(
@@ -494,17 +496,28 @@ struct PodcastAutoDownloadCoordinatorTests {
         isPauseShorteningOn: Bool,
         isFollowed: Bool,
         requiresWiFi: Bool,
-        starts: Bool
+        starts: Bool,
+        usesReader: Bool,
+        allowsReader: Bool
     ) async throws {
         let fixture = try await AutoDownloadFixture.make(releaseDays: [1], subscribes: isFollowed)
         defer { fixture.tearDown() }
         fixture.network.path = path
         let appModel = fixture.makeAppModel()
         defer { appModel.playback.unload() }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        if !allowsReader {
+            defaults.set(false, forKey: OpenCastAppModel.progressiveMP3PreferenceKey)
+        }
+        appModel.progressiveMP3Defaults = defaults
         #expect(appModel.setPauseShorteningEnabled(isPauseShorteningOn, modelContext: fixture.context))
         #expect(appModel.setAutoDownloadsRequireWiFi(requiresWiFi, modelContext: fixture.context))
 
         try appModel.playEpisode(fixture.snapshot(0), modelContext: fixture.context)
+        // The model selects a reader synchronously. Network policy can release it on the next turn.
+        #expect((appModel.playback.progressiveDownload != nil) == usesReader)
         await settle()
 
         #expect(await waitUntil { fixture.startedEpisodeIDs.isEmpty != starts })
@@ -563,6 +576,26 @@ struct PodcastAutoDownloadCoordinatorTests {
         fixture.network.path = AutoDownloadFixture.wiFi
 
         #expect(await waitUntil { fixture.startedEpisodeIDs == [fixture.id(0)] })
+    }
+
+    @Test("Cellular releases a waiting progressive reader while the download still waits for Wi-Fi")
+    func progressiveDownloadWaitsForWiFi() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1])
+        defer { fixture.tearDown() }
+        fixture.network.path = AutoDownloadFixture.cellular
+        let appModel = fixture.makeAppModel()
+        defer { appModel.autoDownloads.requestPauseShorteningDownload(of: nil, modelContext: fixture.context) }
+        let reader = ProgressiveMP3Download(sourceURL: try #require(fixture.episodes[0].audioURL))
+
+        appModel.autoDownloads.requestPauseShorteningDownload(
+            of: fixture.snapshot(0), progressiveDownload: reader, modelContext: fixture.context
+        )
+        #expect(await waitUntil { reader.isInvalidated })
+        #expect(fixture.downloads.records.isEmpty)
+
+        fixture.network.path = AutoDownloadFixture.wiFi
+
+        #expect(await waitUntil { fixture.downloader.requestCount == 1 })
     }
 
     @Test("Turning Clever Speed off ends its wait for Wi-Fi")

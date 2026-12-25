@@ -1,6 +1,9 @@
 @preconcurrency import AVFoundation
 import Foundation
 import OpenCastVoiceBoost
+#if os(iOS)
+import UIKit
+#endif
 
 @available(macOS 27, iOS 27, *)
 final class PauseShorteningEngine {
@@ -11,13 +14,15 @@ final class PauseShorteningEngine {
 
     private static let restartLimit = 5
 
-    let asset: AVURLAsset
+    var asset: AVURLAsset
     private(set) var duration: TimeInterval?
     private(set) var isAudible = false
 
     private var onEvent: (@MainActor (PauseShorteningEvent) -> Void)?
     private let voiceBoost: PauseShorteningVoiceBoost
     private let queue = PauseShorteningQueue()
+    private let progressiveDownload: ProgressiveMP3Download?
+    var isPrimed: Bool { queue.status.isPrimed }
     private var synchronizer: AVSampleBufferRenderSynchronizer?
     private var feed: PauseShorteningFeed?
     private var isInvalidated = false
@@ -38,8 +43,14 @@ final class PauseShorteningEngine {
     private var heardOutputFrame = 0
     private var reportedSeconds = 0
     private var hasEnded = false
-    /// In a row, without a second of audio heard between them.
     private var restarts = 0
+    private var readWaitsAtStart = 0
+    private var primingSeconds = 1
+    private var refillTimeout: Task<Void, Never>?
+    private var awaitsMedia: Bool { refillTimeout != nil }
+    #if os(iOS)
+    private var bufferingTask: UIBackgroundTaskIdentifier = .invalid
+    #endif
 
     /// Setting a rate blocks its caller for tens of milliseconds, so one is set at a time, off
     /// the main actor, and the latest wins.
@@ -64,9 +75,11 @@ final class PauseShorteningEngine {
         voiceBoostConfiguration: VoiceBoostConfiguration,
         voiceBoostContinuationState: VoiceBoostContinuationState? = nil,
         voiceBoostDiagnostics: VoiceBoostAudioTapDiagnostics? = nil,
+        progressiveDownload: ProgressiveMP3Download? = nil,
         onEvent: @escaping @MainActor (PauseShorteningEvent) -> Void
     ) {
         self.onEvent = onEvent
+        self.progressiveDownload = progressiveDownload
         asset = AVURLAsset(url: fileURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         voiceBoost = PauseShorteningVoiceBoost(
             configuration: voiceBoostConfiguration,
@@ -82,6 +95,7 @@ final class PauseShorteningEngine {
             synchronizer: synchronizer,
             voiceBoost: voiceBoost,
             queue: queue,
+            progressiveDownload: progressiveDownload,
             notifyEngine: { [weak self] in
                 Task { @MainActor in self?.update() }
             }
@@ -111,6 +125,9 @@ final class PauseShorteningEngine {
             return
         }
         isPlayRequested = true
+        if !isAudible {
+            beginBufferingTask()
+        }
         setRate(rate)
         // Not from inside this call: at the end of the file, the update delivers `ended`.
         Task { [weak self] in self?.update() }
@@ -172,11 +189,13 @@ final class PauseShorteningEngine {
         }
         updateHeardOutputFrame()
         isInvalidated = true
+        endBufferingTask()
         isPlayRequested = false
         isAudible = false
         isClockRunning = false
         pendingSeek = nil
         runTask?.cancel()
+        endRefill()
         notificationObservers.forEach(NotificationCenter.default.removeObserver)
         guard let synchronizer, let feed else {
             return
@@ -191,19 +210,77 @@ final class PauseShorteningEngine {
     }
 
     private func fail(_ error: any Error) {
+        #if os(iOS)
+        // Keep the assertion through the controller's synchronous fallback.
+        let task = bufferingTask
+        bufferingTask = .invalid
+        defer {
+            if task != .invalid {
+                UIApplication.shared.endBackgroundTask(task)
+            }
+        }
+        #endif
         let overtaken = pendingSeek
         tearDown()
         overtaken?(false)
         onEvent?(.failed(error))
     }
 
+    // While the clock is stopped the audio session alone may not keep the
+    // app running long enough for the foreground download to refill the queue.
+    private func beginBufferingTask() {
+        #if os(iOS)
+        guard isPlayRequested, !awaitsMedia, bufferingTask == .invalid,
+              let progressiveDownload, progressiveDownload.completedIdentity == nil else { return }
+        bufferingTask = UIApplication.shared.beginBackgroundTask(withName: "Refill Clever Speed audio") { [weak self] in
+            guard let self, bufferingTask != .invalid else { return }
+            if isPlayRequested, !isAudible, !isClockRunning {
+                fail(URLError(.timedOut))
+            } else {
+                endBufferingTask()
+            }
+        }
+        if bufferingTask == .invalid, UIApplication.shared.applicationState == .background {
+            // A denial can arrive in the middle of beginRun. Finish installing the run first.
+            Task { [weak self] in
+                guard let self, bufferingTask == .invalid, isPlayRequested, !isAudible,
+                      UIApplication.shared.applicationState == .background else { return }
+                fail(URLError(.timedOut))
+            }
+        }
+        #endif
+    }
+
+    private func endBufferingTask() {
+        #if os(iOS)
+        guard bufferingTask != .invalid else { return }
+        let task = bufferingTask
+        bufferingTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+        #endif
+    }
+
     // MARK: - Runs
 
-    private func beginRun(at time: TimeInterval, soundFrom soundTime: TimeInterval) {
+    private func beginRun(at time: TimeInterval, soundFrom soundTime: TimeInterval, bufferSeconds: Int = 1, refilling: Bool = false) {
         guard let feed, let synchronizer else {
             return
         }
-        runTask?.cancel()
+        // During a network underrun keep the renderer's play request active. A stopped
+        // renderer can lose audio interruption notifications and be suspended by iOS.
+        let refill = refilling && isClockRunning && isPlayRequested
+        endRefill()
+        if refill {
+            // Individual reads can keep succeeding on a trickle that never fills the buffer.
+            refillTimeout = Task { [weak self] in
+                try? await Task.sleep(for: ProgressiveMP3Download.recoveryTimeout)
+                guard !Task.isCancelled else { return }
+                self?.fail(URLError(.timedOut))
+            }
+        }
+        beginBufferingTask()
+        let previousRun = runTask
+        previousRun?.cancel()
         let framesSpent = max(queue.status.outputEnd, synchronizer.currentFrame)
         let secondsSpent = framesSpent / PauseShorteningFormat.framesPerSecond
         run += 1
@@ -212,22 +289,31 @@ final class PauseShorteningEngine {
         heardOutputFrame = runOutputStart
         reportedSeconds = 0
         hasEnded = false
-        clockOrigin = runOutputStart
+        clockOrigin = refill ? nil : runOutputStart
         let wasAudible = isAudible
         isAudible = false
-        if isClockRunning {
+        if isClockRunning, !refill {
             isClockRunning = false
             setClockRate(0)
         }
+        readWaitsAtStart = progressiveDownload?.readWaitCount ?? 0
+        primingSeconds = bufferSeconds
+        let primingFrames = bufferSeconds * PauseShorteningFormat.framesPerSecond
         queue.begin(
             run: run,
             outputStart: runOutputStart,
             episodeStart: PauseShorteningFormat.frames(soundTime, rounding: .up),
-            primingFrames: PauseShorteningFeed.primingFrames
+            primingFrames: primingFrames
         )
         runTask = Task { [weak self, run, runOutputStart] in
             do {
-                let interruption = try await feed.play(run: run, from: soundTime, outputStart: runOutputStart)
+                let interruption = try await feed.play(
+                    run: run, from: soundTime, outputStart: runOutputStart,
+                    primingFrames: primingFrames, after: previousRun, refilling: refill
+                ) { [weak self] in
+                    guard let self else { throw CancellationError() }
+                    return try rebaseRefill(run: run, at: soundTime, primingFrames: primingFrames)
+                }
                 self?.runWasInterrupted(run, by: interruption)
             } catch {
                 self?.runDidFail(run, error: error)
@@ -238,6 +324,34 @@ final class PauseShorteningEngine {
         }
     }
 
+    private func endRefill() {
+        refillTimeout?.cancel()
+        refillTimeout = nil
+    }
+
+    // The renderer clock can advance over an empty queue. Anchor the buffered
+    // samples after it, still starting at the first unheard episode frame.
+    private func rebaseRefill(run: Int, at time: TimeInterval, primingFrames: Int) throws -> Int {
+        guard run == self.run, !isInvalidated, let synchronizer else { throw CancellationError() }
+        endRefill()
+        let fps = PauseShorteningFormat.framesPerSecond
+        let first = (max(runOutputStart, synchronizer.currentFrame) / fps + 2) * fps
+        if isClockRunning {
+            isClockRunning = false
+            setClockRate(0)
+        }
+        runOutputStart = first
+        heardOutputFrame = first
+        clockOrigin = first
+        queue.begin(
+            run: run,
+            outputStart: first,
+            episodeStart: PauseShorteningFormat.frames(time, rounding: .up),
+            primingFrames: primingFrames
+        )
+        return first
+    }
+
     private func runWasInterrupted(_ run: Int, by interruption: PauseShorteningFeed.Interruption) {
         guard run == self.run, !isInvalidated else {
             return
@@ -245,26 +359,44 @@ final class PauseShorteningEngine {
         // Reports what this run crossed while its timeline is there. A run that ran dry restarts
         // from here too, once its last frame has been heard.
         update()
-        if interruption == .flushSuggested, run == self.run, !isInvalidated, !hasEnded {
+        if interruption == .flushSuggested || !queue.status.isPrimed, run == self.run, !isInvalidated, !hasEnded {
             restart()
         }
     }
 
     /// Goes on from what was last heard. A position already given out stands until the sound has
     /// caught up with it.
-    private func restart() {
+    private func restart(ranDry: Bool = false) {
         let outputFrame = min(updateHeardOutputFrame(), queue.status.droppedAt ?? .max)
-        if outputFrame - runOutputStart >= PauseShorteningFormat.framesPerSecond {
+        let played = outputFrame - runOutputStart
+        let bufferSeconds: Int
+        var refilling = false
+        if ranDry, played >= PauseShorteningFormat.framesPerSecond,
+           let progressiveDownload, progressiveDownload.completedIdentity == nil,
+           progressiveDownload.readWaitCount > readWaitsAtStart {
+            refilling = true
+            // Opening a second stream competes for exactly the capacity we are missing.
+            // Grow the next buffer only for a source wait with real playback between waits.
             restarts = 0
-        }
-        restarts += 1
-        guard restarts < Self.restartLimit else {
-            fail(PauseShorteningError.restartedTooOften)
-            return
+            // The renderer consumes processed audio at the listener's rate.
+            let stable = Double(played) >= 15 * Double(rate) * Double(PauseShorteningFormat.framesPerSecond)
+            let minimum = rate > 2 ? 6 : (rate > 1 ? 4 : 2)
+            bufferSeconds = stable ? max(1, primingSeconds / 2) : min(6, max(minimum, primingSeconds * 2))
+        } else {
+            if played >= PauseShorteningFormat.framesPerSecond {
+                restarts = 0
+            }
+            restarts += 1
+            guard restarts < Self.restartLimit else {
+                fail(PauseShorteningError.restartedTooOften)
+                return
+            }
+            bufferSeconds = 1
         }
         beginRun(
             at: currentTime,
-            soundFrom: PauseShorteningFormat.seconds(queue.episodeFrame(atOutputFrame: outputFrame))
+            soundFrom: PauseShorteningFormat.seconds(queue.episodeFrame(atOutputFrame: outputFrame)),
+            bufferSeconds: bufferSeconds, refilling: refilling
         )
     }
 
@@ -317,6 +449,7 @@ final class PauseShorteningEngine {
     }
 
     private func stopClock() {
+        endBufferingTask()
         guard isClockRunning else {
             return
         }
@@ -329,6 +462,9 @@ final class PauseShorteningEngine {
     private func setAudible(_ isAudible: Bool) {
         if self.isAudible != isAudible {
             self.isAudible = isAudible
+            if isAudible {
+                endBufferingTask()
+            }
             onEvent?(.audibleChanged(isAudible: isAudible))
         }
     }
@@ -383,11 +519,15 @@ final class PauseShorteningEngine {
         if currentRate == clockRate {
             isClockRateSettled = true
         } else if currentRate == 0, isClockRateSettled {
+            let wasWaiting = awaitsMedia && !isAudible
             isPlayRequested = false
             stopClock()
+            if wasWaiting {
+                onEvent?(.audibleChanged(isAudible: false))
+            }
             return
         }
-        if synchronizer.timebase.effectiveRate != 0 {
+        if !awaitsMedia, synchronizer.timebase.effectiveRate != 0 {
             setAudible(true)
         }
     }
@@ -424,7 +564,8 @@ final class PauseShorteningEngine {
         let status = queue.status
         // `ready` and a seek's completion come before `ended`. `heardOutputFrame` is what
         // `reportBoundaries` compared: a fresh reading could cross a boundary and lose it.
-        guard isPlayRequested, !hasEnded, duration != nil, pendingSeek == nil,
+        guard isPlayRequested, !hasEnded, pendingSeek == nil,
+              !status.isFinished || duration != nil,
               status.isPrimed, heardOutputFrame >= status.outputEnd
         else {
             return
@@ -437,12 +578,12 @@ final class PauseShorteningEngine {
                 onEvent?(.ended)
             }
         } else {
-            restart()
+            restart(ranDry: true)
         }
     }
 
     private func startClock() {
-        guard isPlayRequested, !isClockRunning, !hasEnded, queue.status.isPrimed else {
+        guard isPlayRequested, !isClockRunning, !hasEnded, awaitsMedia || queue.status.isPrimed else {
             return
         }
         isClockRunning = true

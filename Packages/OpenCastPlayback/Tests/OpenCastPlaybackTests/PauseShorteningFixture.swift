@@ -39,14 +39,26 @@ enum PauseShorteningFixture {
         (0..<Int(seconds * 44_100)).map { amplitude * Float(cos(2 * Double.pi * 440 * Double($0) / 44_100)) }
     }
 
+    static var silentMP3Frames: Data {
+        let frame: [UInt8] = [0xFF, 0xFB, 0x90, 0x00] + [UInt8](repeating: 0, count: 413)
+        return Data(Array(repeating: frame, count: 400).flatMap(\.self))
+    }
+
     /// Ten seconds of silent frames under a header that promises 52.
     static func writeMP3EndingEarly() throws -> URL {
+        try write(xingMP3(frameCount: 2_000), fileExtension: "mp3")
+    }
+
+    static func xingMP3(frameCount: UInt32, gapless: Bool = false) -> Data {
         let header: [UInt8] = [0xFF, 0xFB, 0x90, 0x00]
-        let info = [UInt8](repeating: 0, count: 32) + Array("Xing".utf8) + [0, 0, 0, 1, 0, 0, 0x07, 0xD0]
-        let frame = header + [UInt8](repeating: 0, count: 413)
+        let count = withUnsafeBytes(of: frameCount.bigEndian, Array.init)
+        var info = [UInt8](repeating: 0, count: 32) + Array("Xing".utf8) + [0, 0, 0, 1] + count
+        if gapless {
+            // Two packed 12-bit fields declare 576 priming frames and 1,008 trailing frames.
+            info += Array("LAME3.100".utf8) + [UInt8](repeating: 0, count: 12) + [0x24, 0x03, 0xF0]
+        }
         let bytes = header + info + [UInt8](repeating: 0, count: 413 - info.count)
-            + Array(repeating: frame, count: 400).flatMap(\.self)
-        return try write(Data(bytes), fileExtension: "mp3")
+        return Data(bytes) + silentMP3Frames
     }
 
     static func writeAACDamagedInTheMiddle() throws -> URL {

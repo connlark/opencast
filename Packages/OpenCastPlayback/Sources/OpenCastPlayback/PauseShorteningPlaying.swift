@@ -4,7 +4,7 @@ import OpenCastVoiceBoost
 /// What the controller needs of `PauseShorteningEngine`, whose type it cannot store: the engine
 /// needs macOS 27, and the package still builds for macOS 15.
 protocol PauseShorteningPlaying: AnyObject {
-    var asset: AVURLAsset { get }
+    var asset: AVURLAsset { get set }
     var duration: TimeInterval? { get }
     var currentTime: TimeInterval { get }
     var isAudible: Bool { get }

@@ -5,6 +5,7 @@ struct DiagnosticsView: View {
     @Environment(OpenCastAppModel.self) private var appModel
     @Environment(\.modelContext) private var modelContext
 
+    @AppStorage(OpenCastAppModel.progressiveMP3PreferenceKey) private var usesProgressiveMP3 = true
     @State private var refreshLogs: [RefreshLogSnapshot]?
     @State private var verifiedDownloadSummary = "—"
     @State private var isRunningVoiceBoostDeviceProbe = false
@@ -17,6 +18,14 @@ struct DiagnosticsView: View {
             DiagnosticsRepairSection(verifiedDownloadSummary: verifiedDownloadSummary)
 
             DiagnosticsRefreshLogsSection(refreshLogs: refreshLogs)
+
+            Section {
+                Toggle("Process MP3s While Downloading", isOn: $usesProgressiveMP3)
+            } header: {
+                Text("Clever Speed")
+            } footer: {
+                Text("Turn this off to start Clever Speed only after the download finishes. This applies to the next episode on this device.")
+            }
 
             #if DEBUG
             DiagnosticsDeveloperSection()

@@ -64,6 +64,10 @@ public final class AVFoundationPlaybackController {
     /// While it is set it plays the current item, and `player` has none.
     @ObservationIgnored private var pauseShorteningEngine: (any PauseShorteningPlaying)?
     @ObservationIgnored private var hasPauseShorteningFailed = false
+    @ObservationIgnored public private(set) var startedWithProgressiveDownload = false
+    @ObservationIgnored public private(set) var progressiveDownload: ProgressiveMP3Download?
+    @ObservationIgnored private var progressiveStartup: Task<Void, Never>?
+    @ObservationIgnored private var promotedDurationTask: Task<Void, Never>?
     @ObservationIgnored private let mediaSession: SystemPlaybackMediaSession
     @ObservationIgnored private var timeObserver: PlayerTimeObserver?
     @ObservationIgnored private var outroBoundaryObserver: PlayerTimeObserver?
@@ -212,7 +216,8 @@ public final class AVFoundationPlaybackController {
     public func load(
         _ episode: Episode,
         startPosition: TimeInterval = 0,
-        boundaries: PlaybackEpisodeBoundaries = .disabled
+        boundaries: PlaybackEpisodeBoundaries = .disabled,
+        progressiveDownload: ProgressiveMP3Download? = nil
     ) throws {
         guard let audioURL = episode.audioURL else {
             throw OpenCastCoreError.missingAudioURL
@@ -243,6 +248,14 @@ public final class AVFoundationPlaybackController {
             clearSleepTimer()
         }
 
+        var episode = episode
+        if #available(macOS 27, iOS 27, *), isPauseShorteningEnabled, startPosition == 0,
+           boundaries.skipOutroSeconds == 0, !audioURL.isFileURL, progressiveDownload?.sourceURL == audioURL {
+            self.progressiveDownload = progressiveDownload
+            // RSS durations can exclude inserted ads. A progress flush must not finish the episode early.
+            episode.duration = nil
+        }
+        startedWithProgressiveDownload = self.progressiveDownload != nil
         let episodeDuration = finitePositive(episode.duration)
         let initialPosition = clampPlaybackPosition(startPosition, to: episodeDuration)
         replaceSnapshot(PlaybackSnapshot(
@@ -298,6 +311,9 @@ public final class AVFoundationPlaybackController {
     }
 
     public func loadCurrentItemChapters() async throws -> [EpisodeChapter] {
+        if progressiveDownload != nil, pauseShorteningEngine?.asset.url.isFileURL != true {
+            return []
+        }
         guard let asset = pauseShorteningEngine?.asset ?? player.currentItem?.asset else {
             return []
         }
@@ -328,6 +344,20 @@ public final class AVFoundationPlaybackController {
         snapshot.skipZones = []
         lastAutoSkipEvent = nil
         pendingAutoSkipTarget = nil
+        if let fileIdentity, progressiveDownload?.completedIdentity == fileIdentity, let pauseShorteningEngine {
+            currentItemLocalFileIdentity = fileIdentity
+            let asset = AVURLAsset(url: fileURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            pauseShorteningEngine.asset = asset
+            // Chapters and source identity change, but the running renderer keeps its callbacks.
+            currentItemGeneration += 1
+            setBoundaries(of: pauseShorteningEngine)
+            if pauseShorteningEngine.duration == nil {
+                measurePromotedDuration(of: asset, identity: fileIdentity)
+            }
+            publishPlaybackState()
+            recordDiagnosticsEvent("adopted completed progressive download")
+            return true
+        }
         guard rebuildCurrentItem() else {
             return false
         }
@@ -346,6 +376,18 @@ public final class AVFoundationPlaybackController {
         return true
     }
 
+    private func measurePromotedDuration(of asset: AVURLAsset, identity: PlaybackLocalFileIdentity) {
+        let generation = currentItemObservationGeneration
+        promotedDurationTask = Task { [weak self] in
+            guard let duration = try? await asset.load(.duration), !Task.isCancelled,
+                  let self, currentItemObservationGeneration == generation,
+                  pauseShorteningEngine?.duration == nil, PlaybackLocalFileIdentity(at: asset.url) == identity else {
+                return
+            }
+            handleObservedDuration(duration.seconds, observationGeneration: generation)
+        }
+    }
+
     public func setVoiceBoostEnabled(_ isEnabled: Bool) {
         var configuration = voiceBoostConfiguration
         configuration.isEnabled = isEnabled
@@ -361,7 +403,7 @@ public final class AVFoundationPlaybackController {
         // A deleted download plays on from the file it has open, and a rebuild could not open it.
         guard let audioURL = snapshot.currentEpisode?.audioURL,
               shortensPauses(in: audioURL) != (pauseShorteningEngine != nil),
-              FileManager.default.fileExists(atPath: audioURL.path)
+              !audioURL.isFileURL || FileManager.default.fileExists(atPath: audioURL.path)
         else {
             return
         }
@@ -538,6 +580,7 @@ public final class AVFoundationPlaybackController {
     }
 
     public func unload() {
+        startedWithProgressiveDownload = false
         playbackIntentRevision &+= 1
         isPlaybackRequested = false
         if snapshot.currentEpisode != nil {
@@ -861,9 +904,10 @@ public final class AVFoundationPlaybackController {
 
     public var currentItemSourceIdentity: PlaybackItemSourceIdentity? {
         if let pauseShorteningEngine {
+            let url = pauseShorteningEngine.asset.url
             return PlaybackItemSourceIdentity(
-                assetURL: pauseShorteningEngine.asset.url,
-                kind: .localFile,
+                assetURL: url,
+                kind: url.isFileURL ? .localFile : .networkStream,
                 itemDuration: pauseShorteningEngine.duration
             )
         }
@@ -1701,7 +1745,8 @@ public final class AVFoundationPlaybackController {
         guard #available(macOS 27, iOS 27, *) else {
             return false
         }
-        return isPauseShorteningEnabled && !hasPauseShorteningFailed && audioURL.isFileURL
+        return isPauseShorteningEnabled && !hasPauseShorteningFailed
+            && (audioURL.isFileURL || progressiveDownload?.sourceURL == audioURL)
     }
 
     @available(macOS 27, iOS 27, *)
@@ -1717,14 +1762,36 @@ public final class AVFoundationPlaybackController {
         player.replaceCurrentItem(with: nil)
         currentItemGeneration += 1
         let generation = currentItemObservationGeneration
-        pauseShorteningEngine = PauseShorteningEngine(
+        let engine = PauseShorteningEngine(
             fileURL: audioURL,
             startPosition: snapshot.position,
             voiceBoostConfiguration: voiceBoostConfiguration,
             voiceBoostContinuationState: continuationState,
-            voiceBoostDiagnostics: voiceBoostTapDiagnostics
+            voiceBoostDiagnostics: voiceBoostTapDiagnostics,
+            progressiveDownload: progressiveDownload
         ) { [weak self] event in
             self?.handlePauseShorteningEvent(event, generation: generation)
+        }
+        pauseShorteningEngine = engine
+        if let progressiveDownload {
+            progressiveStartup = Task { [weak self, weak engine] in
+                // Give large ID3 tags a little longer only while the transfer is advancing.
+                var previous = 0
+                let graceSeconds = 4
+                for attempt in 0 ... graceSeconds {
+                    try? await Task.sleep(for: .seconds(attempt == 0 ? 2 : 1))
+                    guard !Task.isCancelled, let self, self.progressiveDownload === progressiveDownload,
+                          engine?.isPrimed == false, progressiveDownload.completedIdentity == nil else {
+                        return
+                    }
+                    let bytes = progressiveDownload.readableByteCount
+                    guard attempt < graceSeconds, bytes > previous else {
+                        handlePauseShorteningEvent(.failed(URLError(.timedOut)), generation: generation)
+                        return
+                    }
+                    previous = bytes
+                }
+            }
         }
     }
 
@@ -1732,6 +1799,12 @@ public final class AVFoundationPlaybackController {
     ///   that starts a new generation
     ///   a pending seek fails inside this call, and is ignored as the old generation's
     private func retirePauseShorteningEngine() {
+        progressiveStartup?.cancel()
+        progressiveStartup = nil
+        promotedDurationTask?.cancel()
+        promotedDurationTask = nil
+        progressiveDownload?.invalidate()
+        progressiveDownload = nil
         guard let engine = pauseShorteningEngine else {
             return
         }
@@ -1778,7 +1851,8 @@ public final class AVFoundationPlaybackController {
             recordDiagnosticsEvent(
                 "pause shortening failed error=\(AVFoundationPlaybackDiagnosticsFormatter.errorSummary(for: error))"
             )
-            hasPauseShorteningFailed = true
+            // An unindexed seek can still use the local asset reader after promotion.
+            hasPauseShorteningFailed = progressiveDownload == nil || snapshot.currentEpisode?.audioURL?.isFileURL != true
             if rebuildCurrentItem() {
                 continueAfterRebuild()
             }
@@ -1787,6 +1861,8 @@ public final class AVFoundationPlaybackController {
 
     private func handlePauseShorteningAudibleChanged(_ isAudible: Bool, engine: any PauseShorteningPlaying) {
         if isAudible {
+            progressiveStartup?.cancel()
+            progressiveStartup = nil
             startMediaClockTimers()
             if isPlaybackRequested, isAudioSessionActive {
                 snapshot.state = .playing

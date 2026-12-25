@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OpenCastCore
+import OpenCastPlayback
 import OpenCastTranscription
 import SwiftData
 import Testing
@@ -34,6 +35,34 @@ struct DownloadStoreTests {
         #expect(store.record(for: episode.episodeID) == nil)
         #expect(try context.fetch(FetchDescriptor<EpisodeDownloadRecord>()).isEmpty)
         #expect(fileStore.fileExists(relativePath: relativePath) == false)
+    }
+
+    @Test("Only a growing download of the same URL survives the completed-file handoff", arguments: [
+        ("https://example.com/live.mp3", false),
+        ("https://example.com/other.mp3", true),
+    ])
+    func progressiveDownloadHandoff(source: String, invalidated: Bool) async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DownloadStore(
+            downloader: ChunkedEpisodeAudioDownloader(chunks: [Data(count: 4_096), Data(count: 512)]),
+            fileStore: EpisodeDownloadFileStore(baseDirectory: directory)
+        )
+        let episode = makeEpisode(episodeID: "live")
+        let reader = ProgressiveMP3Download(sourceURL: try #require(URL(string: source)))
+        store.onEpisodeStateChanged = { [weak store] id in
+            if store?.record(for: id)?.state == .completed {
+                reader.invalidate()
+            }
+        }
+
+        #expect(store.startDownload(for: episode, progressiveDownload: reader, modelContext: context))
+        try await store.waitForDownload(episodeID: episode.episodeID)
+
+        #expect(store.record(for: episode.episodeID)?.state == .completed)
+        #expect(reader.isInvalidated == invalidated)
     }
 
     @Test("record(for:) registers Observation dependencies even with no record")
@@ -694,14 +723,17 @@ struct DownloadStoreTests {
         let downloader = ResumableGatedEpisodeAudioDownloader()
         let store = DownloadStore(downloader: downloader, fileStore: fileStore)
         let episode = makeEpisode(episodeID: "pause-download")
+        let source = ProgressiveMP3Download(sourceURL: try #require(URL(string: "https://example.com/pause-download.mp3")))
 
-        store.startDownload(for: episode, modelContext: context)
-        #expect(await waitUntil { store.byteProgress(for: episode.episodeID)?.bytesReceived == 3 })
+        try #require(store.startDownload(for: episode, progressiveDownload: source, modelContext: context))
+        try #require(await waitUntil { store.byteProgress(for: episode.episodeID)?.bytesReceived == 3 })
+        #expect(!source.isInvalidated)
         let waiter = Task {
             try await store.waitForDownload(episodeID: episode.episodeID)
         }
 
         store.pauseDownload(episodeID: episode.episodeID, modelContext: context)
+        #expect(source.isInvalidated)
         try await waiter.value
 
         let record = try #require(store.record(for: episode.episodeID))

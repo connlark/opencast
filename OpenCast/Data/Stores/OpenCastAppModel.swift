@@ -182,6 +182,7 @@ final class OpenCastAppModel {
     /// queue accessory can key off it without ever preceding a restore.
     private(set) var hasRestoredPlaybackSurface = false
     @ObservationIgnored private(set) var playbackSurfaceRestorationCount = 0
+    @ObservationIgnored var progressiveMP3Defaults = UserDefaults.standard
     @ObservationIgnored var playbackProgressFlushObserver: (() -> Void)?
     @ObservationIgnored private var progressPersistenceTask: Task<Void, Never>?
     @ObservationIgnored private var progressBoundaryPersistenceTask: Task<Void, Never>?
@@ -588,6 +589,15 @@ final class OpenCastAppModel {
         self.transcriptions.onEpisodeStateChanged = { [weak self] episodeID in
             self?.skipZones.refreshIfCurrentEpisode(episodeID: episodeID)
             self?.chapters.refreshIfCurrentEpisode(episodeID: episodeID)
+        }
+        self.downloads.progressiveRetryNetwork = { [downloadSettings] in
+            var path = await currentNetworkPath()
+            if !path.isSatisfied {
+                path = await Self.waitForProgressiveConnection(networkPathUpdates())
+            }
+            guard path.isSatisfied, !Task.isCancelled else { return nil }
+            guard downloadSettings.autoDownloadsRequireWiFi else { return .any }
+            return path.allowsAutomaticDownloads ? .wifiOnly : nil
         }
         self.downloads.onEpisodeStateChanged = { [weak self] episodeID in
             self?.skipZones.refreshIfCurrentEpisode(episodeID: episodeID)
@@ -2751,6 +2761,11 @@ final class OpenCastAppModel {
             guard episode.audioURL != nil else {
                 throw OpenCastCoreError.missingAudioURL
             }
+            if let saved = library.progressRecord(for: snapshot.episodeID), saved.position > 0, !saved.isPlayed,
+               let duration = saved.duration,
+               duration == 0 || EpisodeProgressRules.isPlayed(position: saved.position, duration: episode.duration) {
+                episode.duration = sanitizedDuration(duration)
+            }
         case .downloaded(let downloadRecord):
             guard downloadRecord.episodeID == snapshot.episodeID,
                   downloadRecord.podcastID == snapshot.podcastID
@@ -2804,11 +2819,20 @@ final class OpenCastAppModel {
 
         let duration = sanitizedDuration(playback.duration ?? episode.duration)
         let position = sanitizedPosition(heardPosition, duration: duration)
+        // A missing stored duration tells library filters to use RSS. An explicit
+        // zero keeps that estimate out until the player can measure the recording.
+        let savedDuration: TimeInterval?
+        if duration == nil, playback.startedWithProgressiveDownload
+            || library.progressRecord(for: episode.id.rawValue)?.duration == 0 {
+            savedDuration = 0
+        } else {
+            savedDuration = duration
+        }
         let didSave = library.updateProgress(
             episodeID: episode.id.rawValue,
             podcastID: episode.podcastID.rawValue,
             position: position,
-            duration: duration,
+            duration: savedDuration,
             modelContext: modelContext,
             refreshObservableProgress: refreshObservableProgress
         )
@@ -3613,7 +3637,10 @@ final class OpenCastAppModel {
         try playback.load(
             episode,
             startPosition: resolvedStartPosition,
-            boundaries: boundaries
+            boundaries: boundaries,
+            progressiveDownload: progressiveMP3Download(
+                for: episode, autoplay: autoplay, startPosition: resolvedStartPosition
+            )
         )
         finishedPlaybackPresentation = nil
         // Assigned only once the load succeeds: the flush above remembered

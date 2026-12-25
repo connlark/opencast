@@ -8,11 +8,10 @@ actor PauseShorteningFeed {
         case ranDry
     }
 
-    static let primingFrames = PauseShorteningFormat.framesPerSecond
-
     /// Its own queue, because long work elsewhere can fill the cooperative pool.
     private let executor = DispatchSerialQueue(label: "com.connor.opencast.pause-shortening", qos: .userInitiated)
     private let asset: AVURLAsset
+    private let progressiveReader: GrowingMP3Reader?
     private let synchronizer: AVSampleBufferRenderSynchronizer
     private let receiver: AVSampleBufferAudioRenderer.Receiver
     private let voiceBoost: PauseShorteningVoiceBoost
@@ -29,9 +28,11 @@ actor PauseShorteningFeed {
         synchronizer: AVSampleBufferRenderSynchronizer,
         voiceBoost: PauseShorteningVoiceBoost,
         queue: PauseShorteningQueue,
+        progressiveDownload: ProgressiveMP3Download?,
         notifyEngine: @escaping @Sendable () -> Void
     ) {
         self.asset = asset
+        progressiveReader = progressiveDownload.map { GrowingMP3Reader(download: $0) }
         self.synchronizer = synchronizer
         receiver = synchronizer.sampleBufferReceiver(adding: AVSampleBufferAudioRenderer())
         self.voiceBoost = voiceBoost
@@ -39,19 +40,51 @@ actor PauseShorteningFeed {
         self.notifyEngine = notifyEngine
     }
 
-    func play(run: Int, from startTime: TimeInterval, outputStart: Int) async throws -> Interruption {
-        try Task.checkCancellation()
-        receiver.flush()
+    func play(
+        run: Int,
+        from startTime: TimeInterval,
+        outputStart: Int,
+        primingFrames: Int,
+        after previousRun: Task<Void, Never>?,
+        refilling: Bool,
+        buffered: @MainActor @Sendable () throws -> Int
+    ) async throws -> Interruption {
+        if let previousRun, progressiveReader != nil {
+            // A paused renderer can hold the old enqueue. Release it before waiting.
+            // Even an overtaken seek must wait its turn for the shared packet index.
+            receiver.flush()
+            await previousRun.value
+            try Task.checkCancellation()
+        } else {
+            try Task.checkCancellation()
+            receiver.flush()
+        }
         do {
             let producer = try await PauseShorteningProducer(
-                asset: asset, startTime: startTime, voiceBoost: voiceBoost
+                asset: asset, startTime: startTime, voiceBoost: voiceBoost, progressiveReader: progressiveReader
             )
-            queue.setDuration(producer.duration)
+            if let duration = producer.duration {
+                queue.setDuration(duration, run: run)
+            }
 
-            var outputFrame = outputStart
-            while let block = try await producer.next() {
+            var start = outputStart
+            var pending: [PauseShorteningBlock] = []
+            if refilling {
+                var frames = 0
+                while frames < primingFrames, let next = try await producer.next() {
+                    try Task.checkCancellation()
+                    pending.append(next)
+                    frames += next.frameCount
+                }
+                pending.reverse()
+                start = try await buffered()
+            }
+            var outputFrame = start
+            while true {
+                let next = pending.isEmpty ? try await producer.next() : pending.removeLast()
+                guard let block = next else { break }
                 // A stopped renderer may never ask for the whole priming amount.
-                let mustNotWait = outputFrame < outputStart + Self.primingFrames
+                let mustNotWait = outputFrame < start + primingFrames
                 guard let clockFrame = try await enqueue(
                     Self.audio(block.samples), at: outputFrame, immediately: mustNotWait, run: run
                 ) else {
@@ -66,7 +99,7 @@ actor PauseShorteningFeed {
                     notifyEngine()
                 }
             }
-            queue.finish(run: run)
+            queue.finish(run: run, duration: producer.duration)
             notifyEngine()
             try await enqueueSilence(from: outputFrame, run: run)
             return .flushSuggested

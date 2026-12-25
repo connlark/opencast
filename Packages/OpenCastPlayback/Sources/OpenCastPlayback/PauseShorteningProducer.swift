@@ -10,17 +10,40 @@ nonisolated final class PauseShorteningProducer {
     /// without an error. Only a larger shortfall is treated as damage.
     private static let toleratedShortfallFrames = 5 * PauseShorteningFormat.framesPerSecond
 
-    let duration: TimeInterval
+    private typealias Buffer = CMReadySampleBuffer<CMSampleBuffer.DynamicContent>
+
+    private enum Decoder {
+        case local(AVAssetReaderOutput.Provider<Buffer>, durationFrames: Int)
+        case progressive(GrowingMP3Reader)
+    }
+
+    private(set) var duration: TimeInterval?
 
     private let startFrame: Int
-    private let durationFrames: Int
     private let voiceBoost: PauseShorteningVoiceBoost
     private let shortener = PauseShortener()
-    private var decoder: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>?
+    private var decoder: Decoder?
     private var decodedEnd: Int?
     private var blocks: [PauseShorteningBlock] = []
 
-    init(asset: AVURLAsset, startTime: TimeInterval, voiceBoost: PauseShorteningVoiceBoost) async throws {
+    init(
+        asset: AVURLAsset,
+        startTime: TimeInterval,
+        voiceBoost: PauseShorteningVoiceBoost,
+        progressiveReader: GrowingMP3Reader? = nil
+    ) async throws {
+        self.voiceBoost = voiceBoost
+        let requestedFrame = PauseShorteningFormat.frames(startTime, rounding: .toNearestOrAwayFromZero)
+        if let progressiveReader {
+            try await progressiveReader.start(at: requestedFrame)
+            try Task.checkCancellation()
+            startFrame = requestedFrame
+            // A stitched recording can outlast its Xing header. Only publish measured audio timing.
+            decoder = .progressive(progressiveReader)
+            voiceBoost.beginRun(channelCount: progressiveReader.sourceChannels)
+            return
+        }
+
         let assetDuration = try await asset.load(.duration)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first,
               assetDuration.isNumeric, assetDuration > .zero
@@ -33,11 +56,8 @@ nonisolated final class PauseShorteningProducer {
         let sourceFormat = formats.first?.audioStreamBasicDescription
 
         duration = assetDuration.seconds
-        durationFrames = PauseShorteningFormat.frames(assetDuration, rounding: .roundTowardZero)
-        startFrame = min(
-            PauseShorteningFormat.frames(startTime, rounding: .toNearestOrAwayFromZero), durationFrames
-        )
-        self.voiceBoost = voiceBoost
+        let durationFrames = PauseShorteningFormat.frames(assetDuration, rounding: .roundTowardZero)
+        startFrame = min(requestedFrame, durationFrames)
         voiceBoost.beginRun(channelCount: sourceFormat?.mChannelsPerFrame == 1 ? 1 : 2)
         guard startFrame < durationFrames else {
             return
@@ -51,26 +71,46 @@ nonisolated final class PauseShorteningProducer {
             start: PauseShorteningFormat.time(sharedStart),
             duration: .positiveInfinity
         )
-        decoder = reader.outputProvider(for: AVAssetReaderTrackOutput(
+        let provider = reader.outputProvider(for: AVAssetReaderTrackOutput(
             track: track,
             outputSettings: PauseShorteningFormat.pcm.settings
         ))
+        decoder = .local(provider, durationFrames: durationFrames)
         try reader.start()
     }
 
     func next() async throws -> PauseShorteningBlock? {
         while blocks.isEmpty, let decoder {
-            let buffer = try await decoder.next()
-            try Task.checkCancellation()
-            if let buffer {
-                shorten(buffer)
-            } else {
-                self.decoder = nil
+            switch decoder {
+            case .local(let provider, let durationFrames):
+                let buffer = try await provider.next()
+                try Task.checkCancellation()
+                if let buffer {
+                    shorten(buffer, durationFrames: durationFrames)
+                    continue
+                }
                 guard (decodedEnd ?? startFrame) >= durationFrames - Self.toleratedShortfallFrames else {
                     throw PauseShorteningError.audioEndedEarly
                 }
-                shortener.finish(emit: accept)
+            case .progressive(let reader):
+                let more = try await reader.next { samples in
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    decodedEnd = (decodedEnd ?? startFrame) + samples.count / 2
+                    shortener.process(samples, emit: accept)
+                }
+                try Task.checkCancellation()
+                if more {
+                    continue
+                }
+                guard let decodedEnd, decodedEnd > startFrame else {
+                    throw PauseShorteningError.noAudio
+                }
+                duration = PauseShorteningFormat.seconds(decodedEnd)
             }
+            self.decoder = nil
+            shortener.finish(emit: accept)
         }
         return blocks.isEmpty ? nil : blocks.removeFirst()
     }
@@ -85,7 +125,7 @@ nonisolated final class PauseShorteningProducer {
         return PauseShorteningFormat.framesPerSecond / divisor
     }
 
-    private func shorten(_ buffer: CMReadySampleBuffer<CMSampleBuffer.DynamicContent>) {
+    private func shorten(_ buffer: Buffer, durationFrames: Int) {
         guard case .dataBuffer(let data) = buffer.content else {
             return
         }

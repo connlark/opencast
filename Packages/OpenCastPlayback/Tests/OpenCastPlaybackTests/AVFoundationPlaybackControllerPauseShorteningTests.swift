@@ -8,7 +8,7 @@ import Testing
 @MainActor
 struct AVFoundationPlaybackControllerPauseShorteningTests {
     @available(macOS 27, *)
-    @Test("Pauses are shortened only in a downloaded episode, and only with the setting on", arguments: [
+    @Test("Without a growing file only an enabled local episode uses shortened pauses", arguments: [
         (isEnabled: true, isDownloaded: true, isShortened: true),
         (isEnabled: true, isDownloaded: false, isShortened: false),
         (isEnabled: false, isDownloaded: true, isShortened: false)
@@ -21,6 +21,165 @@ struct AVFoundationPlaybackControllerPauseShorteningTests {
 
             #expect(isShortening(controller) == isShortened)
             #expect(controller.currentItemSourceIdentity?.assetURL == current.audioURL)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("Clever Speed plays the written prefix and keeps playing across the completed download")
+    func progressiveHandoff() async throws {
+        let bytes = PauseShorteningFixture.silentMP3Frames
+        let server = try HTTPFixtureServer(data: bytes, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        let source = ProgressiveMP3Download(sourceURL: server.url)
+        let diagnostics = VoiceBoostAudioTapDiagnostics()
+        try await withController(
+            PauseShorteningFixture.write(bytes.prefix(98_304), fileExtension: "mp3"), diagnostics: diagnostics
+        ) { controller, local in
+            let file = try #require(local.audioURL)
+            var stream = local
+            stream.audioURL = server.url
+            stream.duration = 0.05
+            controller.setVoiceBoostEnabled(true)
+            try controller.load(stream, progressiveDownload: source)
+            let generation = controller.observationGenerationForTesting
+            source.publish(file: file, through: 98_304, expected: 166_800)
+            controller.play()
+            try await waitUntil { controller.positionToSave > 0.1 || source.isInvalidated }
+            try #require(controller.state == .playing)
+            #expect(controller.currentItemSourceIdentity?.kind == .networkStream)
+            #expect(controller.duration == nil)
+            #expect(controller.currentEpisode?.duration == nil)
+            #expect(diagnostics.snapshot.processedFrameCount > 0)
+            #expect(try await controller.loadCurrentItemChapters().isEmpty)
+            #expect(server.recordedRequests.isEmpty)
+
+            let writer = try FileHandle(forWritingTo: file)
+            try writer.seekToEnd()
+            try writer.write(contentsOf: bytes.dropFirst(98_304))
+            try writer.close()
+            source.complete(at: file, bytes: 166_800)
+            #expect(controller.useDownloadedAudio(at: file, for: stream.id))
+            #expect(controller.currentItemSourceIdentity?.kind == .localFile)
+            #expect(controller.playbackDiagnosticsText.contains("playback.sourceMode: local file"))
+            #expect(controller.observationGenerationForTesting == generation)
+            #expect(controller.state == .playing)
+            controller.setRate(3)
+            try await waitUntil { controller.isFinishLatchedForTesting }
+            #expect(abs(controller.position - 10.449) < 0.001)
+            #expect(server.recordedRequests.isEmpty)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("Repeated network underruns keep one reader through a seek")
+    func progressiveRecoversWithOneTransfer() async throws {
+        let segment = PauseShorteningFixture.silentMP3Frames
+        let bytes = Data((0 ..< 20).flatMap { _ in segment })
+        let server = try HTTPFixtureServer(data: segment, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        let source = ProgressiveMP3Download(sourceURL: server.url)
+        try await withController(PauseShorteningFixture.write(bytes, fileExtension: "mp3")) { controller, local in
+            let file = try #require(local.audioURL)
+            var stream = local
+            stream.audioURL = server.url
+            try controller.load(stream, progressiveDownload: source)
+            controller.setRate(3)
+            controller.play()
+            for segments in [1, 5, 9, 13, 17] {
+                let position = controller.positionToSave
+                source.publish(file: file, through: Int64(segment.count * segments), expected: Int64(bytes.count))
+                try await waitUntil {
+                    source.isInvalidated || controller.state == .buffering && controller.positionToSave > position + 1
+                }
+                try #require(!source.isInvalidated)
+                if segments == 1 {
+                    controller.pause()
+                    #expect(controller.state == .paused)
+                    controller.play()
+                    try await waitUntil { controller.state == .buffering }
+                }
+            }
+            controller.seek(to: 2)
+            #expect(controller.position == 2)
+            try await waitUntil { controller.state == .playing || source.isInvalidated }
+            #expect(controller.progressiveDownload === source)
+            #expect(server.recordedRequests.isEmpty)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("A forward seek decodes the exact frame even when the writer catches up mid-seek", arguments: [
+        (xing: false, written: Int64(150_000), remaining: 125_989), (xing: true, written: Int64(110_000), remaining: 124_405)
+    ])
+    func progressiveForwardSeek(xing: Bool, written: Int64, remaining: Int) async throws {
+        let bytes = xing ? PauseShorteningFixture.xingMP3(frameCount: 400, gapless: true) : PauseShorteningFixture.silentMP3Frames
+        let file = try PauseShorteningFixture.write(bytes, fileExtension: "mp3")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = ProgressiveMP3Download(sourceURL: file)
+        source.publish(file: file, through: written, expected: Int64(bytes.count))
+        let reader = GrowingMP3Reader(download: source)
+        try await reader.start(at: 0)
+        async let writer: Void = Self.publishSeekTarget(source, file: file, length: Int64(bytes.count), written: written)
+        try await reader.start(at: 334_811)
+        try await writer
+        var frames = 0
+        for _ in 0 ..< 8 where frames == 0 {
+            _ = try await reader.next { frames += $0.count / 2 }
+        }
+        #expect(frames > 0)
+        source.complete(at: file, bytes: Int64(bytes.count))
+        while try await reader.next({ frames += $0.count / 2 }) {}
+        #expect(frames == remaining)
+    }
+
+    @concurrent
+    private static func publishSeekTarget(
+        _ source: ProgressiveMP3Download, file: URL, length: Int64, written: Int64
+    ) async throws {
+        guard written < 150_000 else { return }
+        let deadline = ContinuousClock.now + .seconds(60)
+        while source.readWaitCount == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(source.readWaitCount > 0)
+        source.publish(file: file, through: 150_000, expected: length)
+    }
+
+    @available(macOS 27, *)
+    @Test("A stale Xing frame count cannot turn missing or extra audio into a clean end", arguments: [UInt32(390), 410])
+    func progressiveStaleHeader(count: UInt32) async throws {
+        let bytes = PauseShorteningFixture.xingMP3(frameCount: count, gapless: true)
+        let file = try PauseShorteningFixture.write(bytes, fileExtension: "mp3")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = ProgressiveMP3Download(sourceURL: file)
+        source.publish(file: file, through: Int64(bytes.count), expected: Int64(bytes.count))
+        source.complete(at: file, bytes: Int64(bytes.count))
+        let reader = GrowingMP3Reader(download: source)
+        try await reader.start(at: 0)
+        await #expect(throws: PauseShorteningError.self) {
+            while try await reader.next({ _ in }) {}
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("A seek beyond the progressive index falls back at the requested position")
+    func progressiveSeekFallback() async throws {
+        let bytes = PauseShorteningFixture.silentMP3Frames
+        let server = try HTTPFixtureServer(data: bytes, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        let source = ProgressiveMP3Download(sourceURL: server.url)
+        try await withController(PauseShorteningFixture.write(bytes.prefix(16_384), fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            try controller.load(stream, progressiveDownload: source)
+            source.publish(file: try #require(local.audioURL), through: 16_384, expected: 166_800)
+            controller.seek(to: 8)
+            try await waitUntil { !isShortening(controller) }
+
+            #expect(source.isInvalidated)
+            #expect(controller.position == 8)
+            #expect(controller.state == .paused)
+            #expect(controller.currentItemSourceIdentity?.assetURL == server.url)
         }
     }
 

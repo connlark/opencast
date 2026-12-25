@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import OpenCastCore
+import OpenCastPlayback
 import SwiftData
 import Testing
 @testable import OpenCast
@@ -8,6 +9,39 @@ import Testing
 @MainActor
 @Suite("Playback progress persistence")
 struct PlaybackProgressPersistenceTests {
+    @Test("Progress beyond an RSS estimate stays resumable while the recording duration is unknown")
+    func progressiveResumePastFeedDuration() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let library = LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        await library.load(modelContext: context)
+        let model = OpenCastAppModel(library: library, allowsAutomaticFeedRefresh: false)
+        let episode = EpisodeListItemSnapshot.fixture(
+            episodeID: "partial-resume", duration: 120, audioURL: "https://example.com/episode.mp3", guid: "partial-resume"
+        )
+        let original = try model.resolvedPlaybackEpisode(for: episode, modelContext: context)
+        let source = ProgressiveMP3Download(sourceURL: try #require(original.audioURL))
+        model.playback.setPauseShorteningEnabled(true)
+        defer { model.playback.unload() }
+        try model.playback.load(original, progressiveDownload: source)
+        model.playback.seek(to: 110)
+        try #require(model.flushPlaybackProgress(modelContext: context))
+        #expect(library.canRestorePlayback(for: episode))
+        let revision = library.progressChangeRevision
+        model.playback.seek(to: 150)
+        try #require(model.flushPlaybackProgress(modelContext: context))
+        #expect(library.progressChangeRevision == revision)
+        #expect(library.canRestorePlayback(for: episode))
+        #expect(library.progressSummary(for: episode).position == 150)
+        let stream = try model.resolvedPlaybackEpisode(for: episode, modelContext: context)
+        #expect(stream.duration == nil)
+        try #require(library.updateProgress(
+            episodeID: episode.episodeID, podcastID: episode.podcastID, position: 160, duration: 300, modelContext: context
+        ))
+        let measured = try model.resolvedPlaybackEpisode(for: episode, modelContext: context)
+        #expect(measured.duration == 300)
+    }
+
     @Test("Progress persists from a scene-independent owner")
     func persistsProgressWithoutAScene() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

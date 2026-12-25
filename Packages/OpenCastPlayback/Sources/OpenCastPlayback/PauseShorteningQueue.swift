@@ -85,8 +85,12 @@ nonisolated final class PauseShorteningQueue: Sendable {
         state.withLock { $0.boundaryFrames = episodeFrames }
     }
 
-    func setDuration(_ duration: TimeInterval) {
-        state.withLock { $0.duration = duration }
+    func setDuration(_ duration: TimeInterval, run: Int) {
+        state.withLock {
+            if run == $0.run {
+                $0.duration = duration
+            }
+        }
     }
 
     /// True when the engine has something to do: it can start the clock, or a boundary is now
@@ -105,9 +109,10 @@ nonisolated final class PauseShorteningQueue: Sendable {
         }
     }
 
-    func finish(run: Int) {
+    func finish(run: Int, duration: TimeInterval?) {
         state.withLock {
             if run == $0.run {
+                $0.duration = duration
                 $0.isFinished = true
             }
         }
