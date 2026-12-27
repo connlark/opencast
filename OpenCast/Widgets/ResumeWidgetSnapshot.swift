@@ -15,6 +15,9 @@ nonisolated struct ResumeWidgetSnapshot: Codable, Equatable, Sendable {
         let position: TimeInterval
         let duration: TimeInterval?
         let advanceRate: Double
+        var estimatedDuration: TimeInterval?
+
+        var displayedDuration: TimeInterval? { duration ?? estimatedDuration }
     }
 
     nonisolated struct Tile: Equatable, Sendable {
@@ -43,13 +46,13 @@ nonisolated struct ResumeWidgetSnapshot: Codable, Equatable, Sendable {
             date.timeIntervalSinceReferenceDate >= $0.timeIntervalSinceReferenceDate ? $0 : nil
         }
         let isPlaying = playback.isPlaying && overdueSince == nil
-        guard let duration = playback.duration else {
+        guard let duration = playback.displayedDuration else {
             return Tile(isPlaying: isPlaying, timeLeft: nil)
         }
         let elapsed = max(0, (overdueSince ?? date).timeIntervalSince(updatedAt))
         let timeLeft = duration - playback.position - playback.advanceRate * elapsed
         guard timeLeft > 0 else {
-            return Tile(isPlaying: false, timeLeft: nil)
+            return Tile(isPlaying: playback.duration == nil && isPlaying, timeLeft: nil)
         }
         // The count ran past a write the app missed, so the written position is nearer the truth.
         return Tile(isPlaying: isPlaying, timeLeft: overdueSince == nil ? timeLeft : duration - playback.position)
@@ -74,7 +77,7 @@ nonisolated struct ResumeWidgetSnapshot: Codable, Equatable, Sendable {
             $0.timeIntervalSinceReferenceDate < staleDate.timeIntervalSinceReferenceDate ? $0 : nil
         } ?? staleDate
         var dates: [Date] = []
-        if let duration = playback.duration, playback.advanceRate > 0, let timeLeft = tile(at: date).timeLeft {
+        if let duration = playback.displayedDuration, playback.advanceRate > 0, let timeLeft = tile(at: date).timeLeft {
             var minutesLeft = (timeLeft / 60).rounded(.up) - 1
             while minutesLeft >= 0, dates.count < limit {
                 // One second late, like the stale date: an entry dated at the boundary itself can
@@ -106,7 +109,8 @@ nonisolated struct ResumeWidgetSnapshot: Codable, Equatable, Sendable {
             guard playback.position.isFinite, playback.position >= 0,
                   playback.advanceRate.isFinite, playback.advanceRate >= 0,
                   playback.isPlaying || playback.advanceRate == 0,
-                  playback.duration.map({ $0.isFinite && $0 > 0 }) ?? true
+                  playback.duration.map({ $0.isFinite && $0 > 0 }) ?? true,
+                  playback.estimatedDuration.map({ $0.isFinite && $0 > 0 }) ?? true
             else { throw CocoaError(.fileReadCorruptFile) }
         }
     }

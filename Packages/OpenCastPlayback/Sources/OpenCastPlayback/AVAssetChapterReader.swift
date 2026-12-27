@@ -3,6 +3,15 @@ import Foundation
 import OpenCastCore
 
 public enum AVAssetChapterReader {
+    // Let AVFoundation interpret the ID3 tag without opening a second network connection.
+    @concurrent
+    static func chapters(inMP3Prefix prefix: Data) async throws -> [EpisodeChapter] {
+        let url = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).mp3")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try prefix.write(to: url, options: .withoutOverwriting)
+        return try await chapters(in: AVURLAsset(url: url))
+    }
+
     public static func chapters(in asset: AVAsset) async throws -> [EpisodeChapter] {
         nonisolated(unsafe) let asset = asset
         let locales = try await asset.load(.availableChapterLocales)

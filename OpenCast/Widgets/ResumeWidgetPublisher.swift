@@ -74,7 +74,8 @@ actor ResumeWidgetPublisher {
                     updatedAt: candidate.clock.readAt, progressBucket: candidate.progressBucket, artwork: artwork,
                     playback: ResumeWidgetSnapshot.Playback(
                         isPlaying: candidate.isPlaying, position: candidate.clock.position,
-                        duration: candidate.duration, advanceRate: candidate.clock.advanceRate
+                        duration: candidate.duration, advanceRate: candidate.clock.advanceRate,
+                        estimatedDuration: candidate.estimatedDuration
                     )
                 )
                 try Self.store(value, at: url)
@@ -103,7 +104,7 @@ actor ResumeWidgetPublisher {
             playback: ResumeWidgetSnapshot.Playback(
                 isPlaying: false,
                 position: playback.position + playback.advanceRate * max(0, date.timeIntervalSince(value.updatedAt)),
-                duration: playback.duration, advanceRate: 0
+                duration: playback.duration, advanceRate: 0, estimatedDuration: playback.estimatedDuration
             )
         )
         do {

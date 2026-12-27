@@ -93,6 +93,13 @@ nonisolated final class PauseShorteningVoiceBoost: @unchecked Sendable {
             guard state.channelCount == 1 else {
                 return process(stereo, channelCount: 2, frameCount: frameCount)
             }
+            // A drain still needs the processor. In full bypass, mono still replaces the right channel.
+            if !state.configuration.isEnabled, state.phase == .bypassed {
+                for frame in 0..<frameCount {
+                    stereo[2 * frame + 1] = stereo[2 * frame]
+                }
+                return .bypassedDisabled
+            }
             return withUnsafeTemporaryAllocation(of: Float.self, capacity: frameCount) { mono in
                 for frame in 0..<frameCount {
                     mono[frame] = stereo[2 * frame]

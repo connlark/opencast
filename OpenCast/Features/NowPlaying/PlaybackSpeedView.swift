@@ -76,7 +76,7 @@ struct PlaybackSpeedView: View {
                     Toggle("Clever Speed", isOn: pauseShorteningBinding)
                         .accessibilityIdentifier("playback-speed-pause-shortening-toggle")
                 } footer: {
-                    Text("Shortens pauses in speech. For shows you follow, a streamed episode is downloaded for it and removed once played.")
+                    Text("Shortens pauses in speech on downloaded episodes and supported MP3 streams. Streaming doesn’t save a copy in Downloads.")
                 }
             }
             .navigationTitle("Speed")

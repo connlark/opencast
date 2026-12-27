@@ -515,7 +515,7 @@ struct EpisodeIdentityReconciliationTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["\(oldID).mp3"])
     }
 
-    @Test("A cancelled Clever Speed download stays cancelled when its episode is re-keyed, also while it plays")
+    @Test("A cancelled download stays cancelled when its episode is re-keyed during Clever Speed playback")
     func rekeyedCancelledPauseShorteningDownloadStaysGone() async throws {
         let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
         // Never answers, so a stream of it stays requested instead of failing.
@@ -528,8 +528,13 @@ struct EpisodeIdentityReconciliationTests {
         defer { appModel.playback.unload() }
         appModel.restorePlaybackSurfaceIfNeeded(modelContext: context)
         #expect(appModel.setPauseShorteningEnabled(true, modelContext: context))
-        try appModel.playEpisode(EpisodeListItemSnapshot(episode: v1.episodes[0]), modelContext: context)
-        #expect(await waitUntil { downloader.requestCount == 1 })
+        let episode = EpisodeListItemSnapshot(episode: v1.episodes[0])
+        try appModel.playEpisode(episode, modelContext: context)
+        try #require(appModel.downloads.startDownload(for: episode, modelContext: context))
+        try #require(await waitUntil { downloader.requestCount == 1 })
+        try #require(appModel.downloadSettings.updatePauseShorteningDownloadMarks(
+            [oldID: PauseShorteningDownloadMark(state: .made, podcastID: Self.feedURL)], modelContext: context
+        ))
         appModel.downloads.cancelDownload(episodeID: oldID, modelContext: context)
 
         await appModel.library.refresh(feedURL: Self.feedURL, modelContext: context)
@@ -543,6 +548,7 @@ struct EpisodeIdentityReconciliationTests {
         #expect(appModel.library.episode(with: oldID) == nil)
         #expect(downloader.requestCount == 1)
         #expect(appModel.downloads.records.isEmpty)
+        #expect(appModel.downloadSettings.pauseShorteningDownloadMarks.isEmpty)
     }
 
     @Test("Transcript records and per-episode directories re-key onto the successor ID")
@@ -719,10 +725,7 @@ struct EpisodeIdentityReconciliationTests {
             downloads: DownloadStore(
                 downloader: downloader,
                 fileStore: EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
-            ),
-            networkPathUpdates: {
-                AsyncStream { $0.yield(NetworkPathSnapshot(isSatisfied: true, isExpensive: false, isConstrained: false)) }
-            }
+            )
         )
         try await appModel.library.subscribe(to: Self.feedURL, modelContext: context)
         return appModel

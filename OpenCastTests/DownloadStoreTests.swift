@@ -37,34 +37,6 @@ struct DownloadStoreTests {
         #expect(fileStore.fileExists(relativePath: relativePath) == false)
     }
 
-    @Test("Only a growing download of the same URL survives the completed-file handoff", arguments: [
-        ("https://example.com/live.mp3", false),
-        ("https://example.com/other.mp3", true),
-    ])
-    func progressiveDownloadHandoff(source: String, invalidated: Bool) async throws {
-        let container = try OpenCastModelContainerFactory.make(inMemory: true)
-        let context = ModelContext(container)
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = DownloadStore(
-            downloader: ChunkedEpisodeAudioDownloader(chunks: [Data(count: 4_096), Data(count: 512)]),
-            fileStore: EpisodeDownloadFileStore(baseDirectory: directory)
-        )
-        let episode = makeEpisode(episodeID: "live")
-        let reader = ProgressiveMP3Download(sourceURL: try #require(URL(string: source)))
-        store.onEpisodeStateChanged = { [weak store] id in
-            if store?.record(for: id)?.state == .completed {
-                reader.invalidate()
-            }
-        }
-
-        #expect(store.startDownload(for: episode, progressiveDownload: reader, modelContext: context))
-        try await store.waitForDownload(episodeID: episode.episodeID)
-
-        #expect(store.record(for: episode.episodeID)?.state == .completed)
-        #expect(reader.isInvalidated == invalidated)
-    }
-
     @Test("record(for:) registers Observation dependencies even with no record")
     func recordLookupRegistersObservationWithoutRecord() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
@@ -296,7 +268,7 @@ struct DownloadStoreTests {
         #expect(progressEvents.last?.1 == Int64(data.count))
     }
 
-    @Test("Primary playback prefers a completed download")
+    @Test("Clever Speed prefers a completed download on play and restore")
     func primaryPlaybackPrefersCompletedDownload() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
@@ -308,15 +280,13 @@ struct DownloadStoreTests {
             downloads: downloadStore
         )
         let episode = makeEpisode(episodeID: "playback-policy")
-        let downloadRecord = try insertCompletedDownload(
-            episodeID: episode.episodeID,
-            podcastID: episode.podcastID,
-            sourceAudioURL: URL(string: episode.audioURL!)!,
-            fileStore: fileStore,
-            context: context
+        _ = try insertFeedAndDownload(
+            feedURL: episode.podcastID, episodeID: episode.episodeID, fileStore: fileStore, context: context
         )
         try context.save()
+        await appModel.library.load(modelContext: context)
         await downloadStore.load(modelContext: context)
+        let downloadRecord = try #require(downloadStore.record(for: episode.episodeID))
 
         let streamEpisode = try appModel.resolvedPlaybackEpisode(for: episode, source: .stream, modelContext: context)
         let downloadedEpisode = try appModel.resolvedPlaybackEpisode(
@@ -331,12 +301,18 @@ struct DownloadStoreTests {
         #expect(downloadedEpisode.artworkURL?.absoluteString == episode.artworkURL)
 
         defer { appModel.playback.unload() }
-        // The fixture's RSS says 60 seconds. Local resume must survive past
-        // that estimate while AVFoundation establishes the actual duration.
+        // Local resume must survive past the feed estimate until the file's duration is known.
         try appModel.playback.load(downloadedEpisode, startPosition: 90)
         #expect(appModel.playback.position == 90)
+        try #require(appModel.setPauseShorteningEnabled(true, modelContext: context))
         try appModel.playEpisode(episode, presentsNowPlaying: false, modelContext: context)
         #expect(appModel.playback.currentItemSourceIdentity?.assetURL == downloadedEpisode.audioURL)
+        #expect(appModel.playback.progressiveDownload == nil)
+
+        appModel.playback.unload()
+        appModel.restorePreviousPlaybackIfAvailable(modelContext: context)
+        #expect(appModel.playback.currentItemSourceIdentity?.assetURL == downloadedEpisode.audioURL)
+        #expect(appModel.playback.progressiveDownload == nil)
     }
 
     @Test("Download completion switches the current episode even while backgrounded", arguments: [true, false])
@@ -723,17 +699,14 @@ struct DownloadStoreTests {
         let downloader = ResumableGatedEpisodeAudioDownloader()
         let store = DownloadStore(downloader: downloader, fileStore: fileStore)
         let episode = makeEpisode(episodeID: "pause-download")
-        let source = ProgressiveMP3Download(sourceURL: try #require(URL(string: "https://example.com/pause-download.mp3")))
 
-        try #require(store.startDownload(for: episode, progressiveDownload: source, modelContext: context))
+        try #require(store.startDownload(for: episode, modelContext: context))
         try #require(await waitUntil { store.byteProgress(for: episode.episodeID)?.bytesReceived == 3 })
-        #expect(!source.isInvalidated)
         let waiter = Task {
             try await store.waitForDownload(episodeID: episode.episodeID)
         }
 
         store.pauseDownload(episodeID: episode.episodeID, modelContext: context)
-        #expect(source.isInvalidated)
         try await waiter.value
 
         let record = try #require(store.record(for: episode.episodeID))
@@ -777,6 +750,101 @@ struct DownloadStoreTests {
         #expect(try fileStore.fileSize(
             at: fileStore.pausedPartialFileURL(episodeID: episode.episodeID)
         ) == Int64(receivedByteCount))
+    }
+
+    @Test("An immediate pause makes no request until the next download starts at zero", arguments: [false, true])
+    func immediatePauseDoesNotTransfer(resume: Bool) async throws {
+        let downloader = SequencedEpisodeAudioDownloader(steps: [.complete(Data("audio".utf8))])
+        let fixture = try await KeepLimitFixture.make(downloader: downloader)
+        let episode = fixture.episode("immediate-pause", podcastID: KeepLimitFixture.showA)
+        let id = episode.episodeID
+        try #require(fixture.downloads.startDownload(for: episode, modelContext: fixture.context))
+        fixture.downloads.pauseDownload(episodeID: id, modelContext: fixture.context)
+        try await fixture.downloads.waitForDownload(episodeID: id)
+        #expect(downloader.requestCount == 0)
+        try #require(fixture.downloads.record(for: id)?.state == .paused)
+        try #require(fixture.appModel.downloadSettings.updatePauseShorteningDownloadMarks(
+            [id: PauseShorteningDownloadMark(state: .made, podcastID: episode.podcastID)], modelContext: fixture.context
+        ))
+
+        if resume {
+            fixture.downloads.resumeDownload(episodeID: id, modelContext: fixture.context)
+        } else {
+            try #require(fixture.downloads.startDownload(for: episode, modelContext: fixture.context))
+        }
+        try await fixture.downloads.waitForDownload(episodeID: id)
+
+        #expect(downloader.requestOffsets == [0])
+        #expect(fixture.downloads.record(for: id)?.state == .completed)
+        #expect(fixture.appModel.downloadSettings.pauseShorteningDownloadMarks[id] == nil)
+    }
+
+    @Test("An immediate cancel succeeds even when the old temporary mark cannot be cleared")
+    func immediateCancelDoesNotReportFailure() async throws {
+        let settings = DownloadSettingsStore { _ in throw EpisodeDownloadError.interrupted }
+        let downloader = RecordingHangingEpisodeAudioDownloader()
+        let fixture = try await KeepLimitFixture.make(downloader: downloader, downloadSettings: settings)
+        let episode = fixture.episode("immediate-cancel", podcastID: KeepLimitFixture.showA)
+        let id = episode.episodeID
+        try #require(fixture.downloads.startDownload(for: episode, modelContext: fixture.context))
+        fixture.context.insert(LocalPreferenceRecord(
+            key: "downloads.pauseShorteningDownload.\(id)", value: "made \(episode.podcastID)"
+        ))
+        try fixture.context.save()
+        settings.load(modelContext: fixture.context)
+        try #require(settings.pauseShorteningDownloadMarks[id]?.state == .made)
+
+        try #require(settings.lastErrorMessage == nil)
+        let cancelled = try #require(fixture.downloads.cancelDownload(episodeID: id, modelContext: fixture.context))
+        await cancelled.value
+
+        #expect(downloader.requestCount == 0)
+        #expect(fixture.downloads.lastErrorMessage == nil)
+        #expect(fixture.downloads.record(for: id) == nil)
+        #expect(settings.lastErrorMessage != nil)
+        #expect(settings.pauseShorteningDownloadMarks[id]?.state == .made)
+    }
+
+    @Test("A failed mark clear keeps a legacy download paused without requesting audio", arguments: [
+        (false, Int64(0), nil as Data?),
+        (true, Int64(3), Data("abc".utf8)),
+    ])
+    func failedMarkClearBlocksDownload(resume: Bool, bytes: Int64, partial: Data?) async throws {
+        let downloader = SequencedEpisodeAudioDownloader(steps: [.complete(Data("audio".utf8))])
+        let settings = DownloadSettingsStore { _ in throw EpisodeDownloadError.interrupted }
+        let fixture = try await KeepLimitFixture.make(downloader: downloader, downloadSettings: settings)
+        let episode = fixture.episode("legacy-paused", podcastID: KeepLimitFixture.showA)
+        let id = episode.episodeID
+        try fixture.fileStore.prepareDownloadsDirectory()
+        let url = fixture.fileStore.pausedPartialFileURL(episodeID: id)
+        try partial?.write(to: url)
+        fixture.context.insert(EpisodeDownloadRecord(
+            episodeID: id, podcastID: episode.podcastID, sourceAudioURL: try #require(episode.audioURL),
+            state: .paused, bytesReceived: bytes, bytesExpected: 6, entityTag: "resume-etag"
+        ))
+        fixture.context.insert(LocalPreferenceRecord(
+            key: "downloads.pauseShorteningDownload.\(id)", value: "made \(episode.podcastID)"
+        ))
+        try await fixture.reload()
+        settings.load(modelContext: fixture.context)
+        try #require(settings.pauseShorteningDownloadMarks[id]?.state == .made)
+        try #require(fixture.downloads.record(for: id)?.state == .paused)
+
+        if resume {
+            fixture.downloads.resumeDownload(episodeID: id, modelContext: fixture.context)
+        } else {
+            #expect(!fixture.downloads.startDownload(for: episode, modelContext: fixture.context))
+        }
+        try await fixture.downloads.waitForDownload(episodeID: id)
+
+        #expect(downloader.requestCount == 0)
+        #expect(fixture.downloads.lastErrorMessage(for: id) != nil)
+        #expect(settings.pauseShorteningDownloadMarks[id]?.state == .made)
+        let record = try #require(fixture.downloads.record(for: id))
+        #expect(record.state == .paused)
+        #expect(record.bytesReceived == bytes)
+        #expect(record.entityTag == "resume-etag")
+        #expect((try? Data(contentsOf: url)) == partial)
     }
 
     @Test("Pausing before the first byte pauses at zero, survives reload, and resume starts over")
@@ -867,6 +935,16 @@ struct DownloadStoreTests {
         let relaunchedStore = DownloadStore(downloader: downloader, fileStore: fileStore)
         await relaunchedStore.load(modelContext: context)
         #expect(relaunchedStore.record(for: episode.episodeID)?.state == .paused)
+
+        relaunchedStore.resumeDownload(episodeID: episode.episodeID, modelContext: context)
+        relaunchedStore.pauseDownload(episodeID: episode.episodeID, modelContext: context)
+        try await relaunchedStore.waitForDownload(episodeID: episode.episodeID)
+        let paused = try #require(relaunchedStore.record(for: episode.episodeID))
+        try #require(paused.state == .paused)
+        #expect(paused.bytesReceived == 3)
+        #expect(paused.entityTag == "resume-etag")
+        #expect(try Data(contentsOf: fileStore.pausedPartialFileURL(episodeID: episode.episodeID)) == Data("abc".utf8))
+        #expect(downloader.resumeContexts().isEmpty)
 
         relaunchedStore.resumeDownload(episodeID: episode.episodeID, modelContext: context)
         try await relaunchedStore.waitForDownload(episodeID: episode.episodeID)
@@ -1080,10 +1158,15 @@ struct DownloadStoreTests {
 
     @Test("Reconcile preserves a paused partial when its size cannot be read")
     func reconcilePreservesUnreadablePausedPartial() async throws {
-        let container = try OpenCastModelContainerFactory.make(inMemory: true)
-        let context = ModelContext(container)
-        let temporaryDirectory = try makeTemporaryDirectory()
-        let fileStore = EpisodeDownloadFileStore(baseDirectory: temporaryDirectory)
+        let fixture = try await KeepLimitFixture.make()
+        let context = fixture.context
+        let fileStore = fixture.fileStore
+        let store = fixture.downloads
+        let settings = fixture.appModel.downloadSettings
+        try #require(settings.updatePauseShorteningDownloadMarks(
+            ["orphan": PauseShorteningDownloadMark(state: .made, podcastID: KeepLimitFixture.showA)],
+            modelContext: context
+        ))
         let episodeID = "unreadable-paused-partial"
         let partialData = Data("preserve this partial".utf8)
         try fileStore.prepareDownloadsDirectory()
@@ -1098,6 +1181,7 @@ struct DownloadStoreTests {
             bytesExpected: 100
         ))
         try context.save()
+        try #require(store.record(for: episodeID) == nil)
 
         let fileManager = FileManager.default
         let directoryPath = fileStore.downloadsDirectory.path
@@ -1112,9 +1196,8 @@ struct DownloadStoreTests {
             )
         }
 
-        let store = DownloadStore(fileStore: fileStore)
         await store.load(modelContext: context)
-        #expect(store.lastErrorMessage != nil)
+        try #require(store.lastErrorMessage != nil)
         #expect(store.record(for: episodeID)?.state == .paused)
         #expect(store.record(for: episodeID)?.bytesReceived == Int64(partialData.count))
         #expect(store.activeDownloadCount == 1)
@@ -1126,8 +1209,15 @@ struct DownloadStoreTests {
         let storedRecords = try context.fetch(FetchDescriptor<EpisodeDownloadRecord>())
         #expect(storedRecords.contains { $0.episodeID == episodeID && $0.state == .paused })
         #expect(try Data(contentsOf: partialURL) == partialData)
+        try #require(store.setAutoDeletesPlayedDownloads(!store.autoDeletesPlayedDownloads, modelContext: context))
+        try #require(store.lastErrorMessage == nil)
+        fixture.appModel.deleteDownloads(forPodcastID: KeepLimitFixture.showB, modelContext: context)
+        #expect(settings.pauseShorteningDownloadMarks["orphan"]?.state == .made)
 
         await store.load(modelContext: context)
+        try #require(store.lastErrorMessage == nil)
+        fixture.appModel.deleteDownloads(forPodcastID: KeepLimitFixture.showB, modelContext: context)
+        #expect(settings.pauseShorteningDownloadMarks["orphan"] == nil)
         #expect(store.record(for: episodeID)?.state == .paused)
         #expect(store.record(for: episodeID)?.bytesReceived == Int64(partialData.count))
     }
@@ -1601,6 +1691,7 @@ struct DownloadStoreTests {
                 ? ScriptedEpisodeAudioDownloader(contents: nil)
                 : HangingEpisodeAudioDownloader()
         )
+        await fixture.downloads.load(modelContext: fixture.context)
         let episodes = ["stream", "saved"].map { fixture.episode($0, podcastID: KeepLimitFixture.showA) }
         for episode in episodes {
             #expect(fixture.downloads.startDownload(for: episode, modelContext: fixture.context))
@@ -1701,7 +1792,46 @@ struct DownloadStoreTests {
         #expect(fixture.appModel.downloadSettings.pauseShorteningDownloadMarks.keys.allSatisfy(remaining.contains))
     }
 
-    @Test("Launch drops a Clever Speed mark whose download is gone and keeps a cancelled one")
+    @Test("A legacy partial stays idle on launch and becomes a regular download on Retry", arguments: [
+        (EpisodeDownloadState.failed, EpisodeDownloadState.failed),
+        (.downloading, .paused),
+        (.paused, .paused),
+    ])
+    func retryLegacyCleverSpeedPartial(stored: EpisodeDownloadState, restored: EpisodeDownloadState) async throws {
+        let downloader = ResumableGatedEpisodeAudioDownloader()
+        let fixture = try await KeepLimitFixture.make(downloader: downloader)
+        let episode = fixture.episode("legacy-failure", podcastID: KeepLimitFixture.showA)
+        let id = episode.episodeID
+        try fixture.fileStore.prepareDownloadsDirectory()
+        let partial = fixture.fileStore.pausedPartialFileURL(episodeID: id)
+        try Data("abc".utf8).write(to: partial)
+        fixture.context.insert(EpisodeDownloadRecord(
+            episodeID: id, podcastID: episode.podcastID, sourceAudioURL: try #require(episode.audioURL),
+            state: stored, bytesReceived: 3, bytesExpected: 6, entityTag: "resume-etag"
+        ))
+        fixture.context.insert(LocalPreferenceRecord(
+            key: "downloads.pauseShorteningDownload.\(id)", value: "made \(episode.podcastID)"
+        ))
+        try fixture.context.save()
+
+        await fixture.appModel.ensureCoreStoresLoaded(modelContext: fixture.context)
+        let record = try #require(fixture.downloads.record(for: id))
+        try #require(record.state == restored)
+        #expect(downloader.requestCount == 0)
+        try #require(fixture.appModel.downloadSettings.pauseShorteningDownloadMarks[id]?.state == .made)
+        #expect(try Data(contentsOf: partial) == Data("abc".utf8))
+        fixture.downloads.retryDownload(record, modelContext: fixture.context)
+        try #require(await waitUntil { record.state == .completed })
+
+        #expect(downloader.resumeContexts().map(\.offset) == [3])
+        #expect(fixture.appModel.markEpisodePlayed(episode, modelContext: fixture.context))
+        #expect(fixture.downloads.record(for: id)?.state == .completed)
+        let reloaded = DownloadSettingsStore()
+        reloaded.load(modelContext: fixture.context)
+        #expect(reloaded.pauseShorteningDownloadMarks[id] == nil)
+    }
+
+    @Test("Launch keeps legacy Clever Speed marks only for surviving temporary downloads")
     func launchDropsOrphanedPauseShorteningMark() async throws {
         let fixture = try await KeepLimitFixture.make()
         try fixture.insert("stream", podcastID: KeepLimitFixture.showA, completedDay: 1)
@@ -1718,13 +1848,16 @@ struct DownloadStoreTests {
         }
         try fixture.context.save()
 
+        fixture.appModel.downloadSettings.load(modelContext: fixture.context)
+        fixture.appModel.deleteDownloads(forPodcastID: KeepLimitFixture.showB, modelContext: fixture.context)
+        #expect(fixture.appModel.downloadSettings.pauseShorteningDownloadMarks["stream"]?.state == .made)
+
         await fixture.appModel.ensureCoreStoresLoaded(modelContext: fixture.context)
 
         let relaunched = DownloadSettingsStore()
         relaunched.load(modelContext: fixture.context)
         #expect(relaunched.pauseShorteningDownloadMarks == [
             "stream": PauseShorteningDownloadMark(state: .made, podcastID: KeepLimitFixture.showA),
-            "turned-down": PauseShorteningDownloadMark(state: .cancelled, podcastID: KeepLimitFixture.showA),
         ])
     }
 
@@ -3136,15 +3269,14 @@ nonisolated private final class SequencedEpisodeAudioDownloader: EpisodeAudioDow
 
     private let lock = NSLock()
     private var remainingSteps: [Step]
-    private var storedRequestCount = 0
+    private var storedOffsets: [Int64] = []
 
     init(steps: [Step]) {
         remainingSteps = steps
     }
 
-    var requestCount: Int {
-        lock.withLock { storedRequestCount }
-    }
+    var requestCount: Int { lock.withLock { storedOffsets.count } }
+    var requestOffsets: [Int64] { lock.withLock { storedOffsets } }
 
     @concurrent
     func download(
@@ -3155,7 +3287,7 @@ nonisolated private final class SequencedEpisodeAudioDownloader: EpisodeAudioDow
         progress: @escaping @MainActor @Sendable (_ bytesReceived: Int64, _ bytesExpected: Int64?) -> Void
     ) async throws {
         let step = lock.withLock { () -> Step? in
-            storedRequestCount += 1
+            storedOffsets.append(resume?.offset ?? 0)
             return remainingSteps.isEmpty ? nil : remainingSteps.removeFirst()
         }
         guard let step else {
@@ -3180,7 +3312,7 @@ nonisolated private final class SequencedEpisodeAudioDownloader: EpisodeAudioDow
 nonisolated private final class ResumableGatedEpisodeAudioDownloader: EpisodeAudioDownloading, @unchecked Sendable {
     private let lock = NSLock()
     private let firstChunk: Data
-    private var recordedResumeContexts: [EpisodeDownloadResumeContext?] = []
+    private var requests: [EpisodeDownloadResumeContext?] = []
 
     init(firstChunk: Data = Data("abc".utf8)) {
         self.firstChunk = firstChunk
@@ -3219,17 +3351,19 @@ nonisolated private final class ResumableGatedEpisodeAudioDownloader: EpisodeAud
         await progress(totalByteCount, totalByteCount)
     }
 
+    var requestCount: Int { lock.withLock { requests.count } }
+
     nonisolated func resumeContexts() -> [EpisodeDownloadResumeContext] {
         lock.lock()
         defer {
             lock.unlock()
         }
-        return recordedResumeContexts.compactMap { $0 }
+        return requests.compactMap { $0 }
     }
 
     private nonisolated func record(resume: EpisodeDownloadResumeContext?) {
         lock.lock()
-        recordedResumeContexts.append(resume)
+        requests.append(resume)
         lock.unlock()
     }
 }
@@ -3431,6 +3565,7 @@ private final class KeepLimitFixture {
 
     static func make(
         downloader: any EpisodeAudioDownloading = URLSessionEpisodeAudioDownloader(),
+        downloadSettings: DownloadSettingsStore = DownloadSettingsStore(),
         transcriptions: EpisodeTranscriptionStore = EpisodeTranscriptionStore(),
         remoteTranscriptionJobStore: RemoteTranscriptionJobStore? = nil
     ) async throws -> KeepLimitFixture {
@@ -3446,6 +3581,7 @@ private final class KeepLimitFixture {
         let appModel = OpenCastAppModel(
             library: library,
             downloads: downloads,
+            downloadSettings: downloadSettings,
             transcriptions: transcriptions,
             remoteTranscriptionJobStore: remoteTranscriptionJobStore ?? RemoteTranscriptionJobStore(
                 defaults: UserDefaults(suiteName: "KeepLimitFixture-\(UUID().uuidString)")!

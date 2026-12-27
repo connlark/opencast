@@ -4,6 +4,20 @@ import Testing
 
 @Suite("Resume widget snapshots")
 struct ResumeWidgetSnapshotTests {
+    @Test("A stream outlasting the estimated length loses the countdown but keeps the Pause command")
+    func streamOutlastsEstimate() throws {
+        let json = """
+        {"version":1,"episodeID":"stream","title":"Episode","showTitle":"Show","updatedAt":786000000,"progressBucket":0,
+         "playback":{"isPlaying":true,"position":115,"estimatedDuration":120,"advanceRate":1}}
+        """
+        let snapshot = try JSONDecoder().decode(ResumeWidgetSnapshot.self, from: Data(json.utf8))
+        try snapshot.validate()
+        #expect(snapshot.tile(at: snapshot.updatedAt) == ResumeWidgetSnapshot.Tile(isPlaying: true, timeLeft: 5))
+        #expect(snapshot.tile(at: snapshot.updatedAt.addingTimeInterval(6)) == ResumeWidgetSnapshot.Tile(isPlaying: true, timeLeft: nil))
+        let dates = snapshot.tileChangeDates(after: snapshot.updatedAt, limit: 60)
+        #expect(dates.map { $0.timeIntervalSince(snapshot.updatedAt) } == [6, 488])
+    }
+
     @Test func freshStaleAbsentAndRemovedSnapshots() throws {
         let directory = URL.temporaryDirectory.appending(path: "widget-tests-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

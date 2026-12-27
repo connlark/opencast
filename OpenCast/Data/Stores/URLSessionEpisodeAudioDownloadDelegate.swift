@@ -1,6 +1,5 @@
 import Foundation
 import OpenCastCore
-import OpenCastPlayback
 
 nonisolated final class URLSessionEpisodeAudioDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     struct ProgressUpdate: Sendable {
@@ -77,19 +76,6 @@ nonisolated final class URLSessionEpisodeAudioDownloadDelegate: NSObject, URLSes
             )
             let metadata: EpisodeDownloadResponseMetadata
 
-            // Published bytes may already have played. Never truncate them on a changed response.
-            if let resume, let source = resume.progressiveDownload {
-                guard normalizedResponse.statusCode == 206, case .append = policy,
-                      let point = source.resumePoint(at: temporaryURL), point.offset == resumeOffset,
-                      normalizedResponse.headerValue("etag") == resume.entityTag,
-                      normalizedResponse.headerValue("content-range") == "bytes \(point.offset)-\(point.length - 1)/\(point.length)",
-                      normalizedResponse.headerValue("content-length") == String(point.length - point.offset),
-                      (normalizedResponse.headerValue("content-encoding") ?? "identity").lowercased() == "identity"
-                else {
-                    throw EpisodeDownloadError.invalidDownloadedRecord
-                }
-            }
-
             switch policy {
             case .append(let expectedBytes):
                 try validateContentEncoding(in: normalizedResponse)
@@ -159,10 +145,6 @@ nonisolated final class URLSessionEpisodeAudioDownloadDelegate: NSObject, URLSes
             guard let fileHandle else {
                 throw EpisodeDownloadError.interrupted
             }
-            if resume?.progressiveDownload != nil, let bytesExpected,
-               Int64(data.count) > bytesExpected - bytesReceived {
-                throw EpisodeDownloadError.invalidDownloadedRecord
-            }
             try fileHandle.write(contentsOf: data)
             bytesReceived += Int64(data.count)
             publishProgressIfNeeded()
@@ -179,9 +161,7 @@ nonisolated final class URLSessionEpisodeAudioDownloadDelegate: NSObject, URLSes
     ) {
         try? fileHandle?.close()
         fileHandle = nil
-        if resume?.progressiveDownload == nil || bytesExpected != nil {
-            publishProgressIfNeeded(force: true)
-        }
+        publishProgressIfNeeded(force: true)
         progressContinuation.finish()
 
         let resolvedError = responseErrorSnapshot() ?? error
@@ -234,11 +214,6 @@ nonisolated final class URLSessionEpisodeAudioDownloadDelegate: NSObject, URLSes
     private func openFileForAppend() throws {
         let handle = try FileHandle(forWritingTo: temporaryURL)
         let offset = try handle.seekToEnd()
-        if let source = resume?.progressiveDownload,
-           source.resumePoint(at: temporaryURL, writer: handle)?.offset != resumeOffset {
-            try? handle.close()
-            throw EpisodeDownloadError.invalidDownloadedRecord
-        }
         guard offset == UInt64(resumeOffset) else {
             try? handle.close()
             throw EpisodeDownloadError.invalidDownloadedRecord

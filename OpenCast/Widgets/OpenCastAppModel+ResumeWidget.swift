@@ -65,7 +65,8 @@ extension OpenCastAppModel {
                 position: position,
                 readAt: .now,
                 advanceRate: state == .playing ? Double(playback.rate) : 0
-            )
+            ),
+            estimatedDuration: playback.duration == nil ? playback.presentationDuration : nil
         ))
     }
 }

@@ -16,7 +16,7 @@ final class PlaybackChaptersCoordinator {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var itemObservationTask: Task<Void, Never>?
     @ObservationIgnored private var installedEpisodeID: String?
-    @ObservationIgnored private var installedItemGeneration: Int?
+    @ObservationIgnored private var installedSourceGeneration: Int?
 
     init(
         playback: AVFoundationPlaybackController,
@@ -41,16 +41,15 @@ final class PlaybackChaptersCoordinator {
         refreshTask?.cancel()
         guard let episode = playback.currentEpisode else {
             refreshTask = nil
-            install(.empty, forEpisodeID: nil, itemGeneration: nil)
+            install(.empty, forEpisodeID: nil, sourceGeneration: nil)
             return
         }
 
         let episodeID = episode.id.rawValue
-        let itemGeneration = playback.currentItemGeneration
-        // A list belongs to one player item: a download switch or failed-item rebuild changes the
-        // audio under the same episode, so the old list clears until the new item's read lands.
-        if installedEpisodeID != episodeID || installedItemGeneration != itemGeneration {
-            install(.empty, forEpisodeID: episodeID, itemGeneration: itemGeneration)
+        let sourceGeneration = playback.chapterSourceGeneration
+        let revision = playback.chapterRevision
+        if installedEpisodeID != episodeID || installedSourceGeneration != sourceGeneration {
+            install(.empty, forEpisodeID: episodeID, sourceGeneration: sourceGeneration)
         }
         refreshTask = Task { [weak self] in
             guard let self else {
@@ -59,11 +58,11 @@ final class PlaybackChaptersCoordinator {
             let list = await load(episodeID: episodeID)
             guard !Task.isCancelled,
                   playback.currentEpisode?.id.rawValue == episodeID,
-                  playback.currentItemGeneration == itemGeneration
+                  playback.chapterRevision == revision
             else {
                 return
             }
-            install(list, forEpisodeID: episodeID, itemGeneration: itemGeneration)
+            install(list, forEpisodeID: episodeID, sourceGeneration: sourceGeneration)
         }
     }
 
@@ -82,16 +81,17 @@ final class PlaybackChaptersCoordinator {
     /// itself, and `unload()` triggers no refresh.
     private func startItemObservation() {
         let playback = playback
+        let initialRevision = playback.chapterRevision
         itemObservationTask = Task { [weak self] in
-            var lastGeneration = playback.currentItemGeneration
-            for await generation in Observations({ playback.currentItemGeneration }) {
+            var lastRevision = initialRevision
+            for await revision in Observations({ playback.chapterRevision }) {
                 guard !Task.isCancelled, let self else {
                     return
                 }
-                guard generation != lastGeneration else {
+                guard revision != lastRevision else {
                     continue
                 }
-                lastGeneration = generation
+                lastRevision = revision
                 refreshForCurrentEpisode()
             }
         }
@@ -144,7 +144,7 @@ final class PlaybackChaptersCoordinator {
         let showNotesChapters = await EpisodeShowNotesContent.resolvingChapters(
             summaryHTML: detail?.listItem.summary ?? playing?.summary,
             showNotesHTML: detail?.showNotesHTML ?? playing?.showNotesHTML,
-            duration: detail?.listItem.duration ?? playing?.duration
+            duration: detail?.listItem.duration ?? playing?.duration ?? playback.streamFeedDuration
         )
         guard !Task.isCancelled, !showNotesChapters.isEmpty else {
             return .empty
@@ -168,13 +168,13 @@ final class PlaybackChaptersCoordinator {
         )
     }
 
-    private func install(_ list: PlaybackChapterList, forEpisodeID episodeID: String?, itemGeneration: Int?) {
+    private func install(_ list: PlaybackChapterList, forEpisodeID episodeID: String?, sourceGeneration: Int?) {
         guard playback.currentEpisode?.id.rawValue == episodeID else {
             return
         }
         current = list
         installedEpisodeID = episodeID
-        installedItemGeneration = itemGeneration
+        installedSourceGeneration = sourceGeneration
     }
 }
 

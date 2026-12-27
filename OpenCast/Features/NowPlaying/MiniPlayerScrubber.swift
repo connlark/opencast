@@ -8,24 +8,37 @@ struct MiniPlayerScrubber: View {
     @State private var scrubFeedback = 0
 
     var body: some View {
-        Slider(value: $track.position, in: 0...track.upperBound, onEditingChanged: updateScrubbing)
-            // Not the card's "Playback Progress": the accessory stays in the
-            // accessibility tree under the presented card.
-            .accessibilityLabel("Playback Position")
-            .accessibilityValue("\(track.position.formattedPlaybackDuration) elapsed")
-            .accessibilityIdentifier("mini-player-scrubber")
-            .sensoryFeedback(.selection, trigger: scrubFeedback)
-            .onChange(of: appModel.playback.duration, initial: true) { _, duration in
+        Group {
+            if appModel.playback.presentationDuration != nil {
+                Slider(value: $track.position, in: 0...track.upperBound, onEditingChanged: updateScrubbing)
+                    // Not the card's "Playback Progress": the accessory stays in the
+                    // accessibility tree under the presented card.
+                    .accessibilityLabel("Playback Position")
+                    .accessibilityValue("\(track.position.formattedPlaybackDuration) elapsed")
+                    .accessibilityIdentifier("mini-player-scrubber")
+            } else {
+                Text("\(track.position.formattedPlaybackDuration) elapsed")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: scrubFeedback)
+        .onChange(of: appModel.playback.presentationDuration, initial: true) { _, duration in
+            if duration == nil {
+                track.replaceEpisode(position: appModel.playback.position, duration: nil)
+            } else {
                 track.duration = duration
             }
-            .onChange(of: observedPosition, initial: true) { _, position in
-                if let position {
-                    track.follow(position)
-                }
+        }
+        .onChange(of: observedPosition, initial: true) { _, position in
+            if let position {
+                track.follow(position)
             }
-            .onChange(of: currentEpisodeID) { _, _ in
-                track.replaceEpisode(position: appModel.playback.position, duration: appModel.playback.duration)
-            }
+        }
+        .onChange(of: currentEpisodeID) { _, _ in
+            track.replaceEpisode(position: appModel.playback.position, duration: appModel.playback.presentationDuration)
+        }
     }
 
     private var currentEpisodeID: String? {

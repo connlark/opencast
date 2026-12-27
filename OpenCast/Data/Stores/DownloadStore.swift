@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import OpenCastCore
-import OpenCastPlayback
 import OpenCastTranscription
 import SwiftData
 
@@ -35,18 +34,15 @@ final class DownloadStore {
     @ObservationIgnored private let fileStore: EpisodeDownloadFileStore
     @ObservationIgnored private var downloadTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var downloadTaskTokens: [String: String] = [:]
-    @ObservationIgnored private var progressiveDownloads: [String: ProgressiveMP3Download] = [:]
     @ObservationIgnored private var progressCheckpoints: [String: DownloadProgressCheckpoint] = [:]
     @ObservationIgnored private var pauseRequestedEpisodeIDs: Set<String> = []
     @ObservationIgnored private var responseMetadataByToken: [String: EpisodeDownloadResponseMetadata] = [:]
     @ObservationIgnored private let stateChanges = StoreChangeNotifier()
-    @ObservationIgnored var progressiveRetryNetwork: @MainActor () async -> EpisodeDownloadResumeContext.Network? = { nil }
     @ObservationIgnored var onEpisodeStateChanged: (@MainActor (String) -> Void)?
     // Once per finished download, after its completed state is saved.
     @ObservationIgnored var onDownloadCompleted: (@MainActor (EpisodeDownloadRecord, ModelContext) -> Void)?
-    @ObservationIgnored var onDownloadCancelled: (
-        @MainActor (_ episodeID: String, _ podcastID: String, ModelContext) -> Void
-    )?
+    @ObservationIgnored var clearTemporaryDownloadMark: (@MainActor (String, ModelContext) throws -> Void)?
+    @ObservationIgnored private(set) var hasLoadedRecords = false
     // Inside the identity migration, before its save.
     @ObservationIgnored var onEpisodeMigrated: (
         @MainActor (
@@ -88,6 +84,7 @@ final class DownloadStore {
     }
 
     func load(modelContext: ModelContext) async {
+        hasLoadedRecords = false
         var firstError: (any Error)?
         do {
             try await reconcile(modelContext: modelContext)
@@ -108,6 +105,7 @@ final class DownloadStore {
         if let firstError {
             recordFailure(firstError)
         } else {
+            hasLoadedRecords = true
             lastErrorMessage = nil
             lastErrorEpisodeID = nil
         }
@@ -262,21 +260,9 @@ final class DownloadStore {
         return true
     }
 
-    func isPublishing(to progressiveDownload: ProgressiveMP3Download) -> Bool {
-        progressiveDownloads.values.contains { $0 === progressiveDownload }
-    }
-
     /// On `false` the reason is in `lastErrorMessage(for:)` until a later start clears it.
     @discardableResult
-    func startDownload(
-        for episode: EpisodeListItemSnapshot,
-        progressiveDownload: ProgressiveMP3Download? = nil,
-        modelContext: ModelContext
-    ) -> Bool {
-        if let progressiveDownload,
-           record(for: episode.episodeID) != nil || episode.audioURL.flatMap(URL.init(string:)) != progressiveDownload.sourceURL {
-            progressiveDownload.invalidate()
-        }
+    func startDownload(for episode: EpisodeListItemSnapshot, modelContext: ModelContext) -> Bool {
         do {
             if let record = record(for: episode.episodeID),
                record.state == .paused || record.state == .failed {
@@ -302,7 +288,6 @@ final class DownloadStore {
                 episodeID: episode.episodeID,
                 podcastID: episode.podcastID,
                 sourceAudioURL: sourceURL.absoluteString,
-                progressiveDownload: progressiveDownload,
                 modelContext: modelContext
             )
             applyDisplayMetadata(from: episode, to: record)
@@ -348,6 +333,7 @@ final class DownloadStore {
 
         var resumableTemporaryURL: URL?
         do {
+            try clearTemporaryDownloadMark?(episodeID, modelContext)
             let token = UUID().uuidString
             try fileStore.prepareDownloadsDirectory()
             let temporaryURL = try fileStore.movePausedPartialToTemporaryFile(
@@ -467,9 +453,10 @@ final class DownloadStore {
         }
     }
 
-    func cancelDownload(episodeID: String, modelContext: ModelContext) {
-        downloadTasks[episodeID]?.cancel()
-        downloadTasks[episodeID] = nil
+    @discardableResult
+    func cancelDownload(episodeID: String, modelContext: ModelContext) -> Task<Void, Never>? {
+        let task = downloadTasks.removeValue(forKey: episodeID)
+        task?.cancel()
         downloadTaskTokens[episodeID] = nil
         clearTransientProgress(episodeID: episodeID)
         pauseRequestedEpisodeIDs.remove(episodeID)
@@ -487,25 +474,27 @@ final class DownloadStore {
             cleanupError = cleanupError ?? error
         }
 
-        var cancelledPodcastID: String?
         do {
+            var removed = false
             if let record = try fetchRecords(modelContext: modelContext).first(where: { $0.episodeID == episodeID }),
                record.state == .downloading || record.state == .paused {
-                cancelledPodcastID = record.podcastID
                 modelContext.delete(record)
+                removed = true
             }
             try commit(episodeID: episodeID, modelContext: modelContext)
+            if removed {
+                // A failed mark cleanup heals at the next load or download start.
+                try? clearTemporaryDownloadMark?(episodeID, modelContext)
+            }
         } catch {
             recordFailure(error, episodeID: episodeID)
-            return
-        }
-        if let cancelledPodcastID {
-            onDownloadCancelled?(episodeID, cancelledPodcastID, modelContext)
+            return task
         }
 
         if let cleanupError {
             recordFailure(cleanupError, episodeID: episodeID)
         }
+        return task
     }
 
     func deleteDownload(_ record: EpisodeDownloadRecord, modelContext: ModelContext) {
@@ -746,13 +735,13 @@ final class DownloadStore {
         episodeID: String,
         podcastID: String,
         sourceAudioURL: String,
-        progressiveDownload: ProgressiveMP3Download? = nil,
         modelContext: ModelContext
     ) throws -> EpisodeDownloadRecord {
         guard let sourceURL = URL(string: sourceAudioURL) else {
             throw EpisodeDownloadError.invalidAudioURL
         }
 
+        try clearTemporaryDownloadMark?(episodeID, modelContext)
         downloadTasks[episodeID]?.cancel()
         downloadTasks[episodeID] = nil
         downloadTaskTokens[episodeID] = nil
@@ -784,9 +773,6 @@ final class DownloadStore {
         try commit(episodeID: episodeID, modelContext: modelContext, resort: true)
 
         downloadTaskTokens[episodeID] = token
-        if let progressiveDownload, !progressiveDownload.isInvalidated {
-            progressiveDownloads[token] = progressiveDownload
-        }
         downloadTasks[episodeID] = makeDownloadTask(
             episodeID: episodeID,
             token: token,
@@ -808,22 +794,16 @@ final class DownloadStore {
         resume: EpisodeDownloadResumeContext?,
         modelContext: ModelContext
     ) -> Task<Void, Never> {
-        Task { [weak self, progressiveDownload = progressiveDownloads[token]] in
-            defer { progressiveDownload?.invalidate() }
-            guard let self else { return }
-            await withTaskCancellationHandler {
-                await self.runDownload(
-                    episodeID: episodeID,
-                    token: token,
-                    sourceURL: sourceURL,
-                    temporaryURL: temporaryURL,
-                    relativePath: relativePath,
-                    resume: resume,
-                    modelContext: modelContext
-                )
-            } onCancel: {
-                progressiveDownload?.invalidate()
-            }
+        Task { [weak self] in
+            await self?.runDownload(
+                episodeID: episodeID,
+                token: token,
+                sourceURL: sourceURL,
+                temporaryURL: temporaryURL,
+                relativePath: relativePath,
+                resume: resume,
+                modelContext: modelContext
+            )
         }
     }
 
@@ -920,77 +900,6 @@ final class DownloadStore {
         recordFailure(error, episodeID: record.episodeID)
     }
 
-    private func transferAudio(
-        episodeID: String,
-        token: String,
-        sourceURL: URL,
-        temporaryURL: URL,
-        resume: EpisodeDownloadResumeContext?,
-        modelContext: ModelContext
-    ) async throws {
-        var nextRequest = resume
-        var reconnects = 0
-        var recoveredThrough: Int64 = 0
-        var retryDelay = Duration.milliseconds(250)
-        var retryDeadline: ContinuousClock.Instant?
-        while true {
-            try Task.checkCancellation()
-            do {
-                try await downloader.download(
-                    from: sourceURL,
-                    to: temporaryURL,
-                    resume: nextRequest,
-                    onResponseMetadata: { [weak self] metadata in
-                        self?.updateResponseMetadata(
-                            episodeID: episodeID,
-                            token: token,
-                            metadata: metadata,
-                            modelContext: modelContext
-                        )
-                    },
-                    progress: { [weak self] bytesReceived, bytesExpected in
-                        self?.updateProgress(
-                            episodeID: episodeID,
-                            token: token,
-                            temporaryURL: temporaryURL,
-                            bytesReceived: bytesReceived,
-                            bytesExpected: bytesExpected
-                        )
-                    }
-                )
-                return
-            } catch let error as URLError {
-                guard resume == nil, reconnects < 16, error.networkUnavailableReason == nil,
-                      [URLError.Code.networkConnectionLost, .timedOut, .notConnectedToInternet].contains(error.code),
-                      downloadTaskTokens[episodeID] == token,
-                      let source = progressiveDownloads[token],
-                      let point = source.resumePoint(at: temporaryURL) else {
-                    throw error
-                }
-                // Only a full new reader block earns another recovery window.
-                if retryDeadline == nil || point.offset >= recoveredThrough + 4096 {
-                    recoveredThrough = point.offset
-                    retryDelay = .milliseconds(250)
-                    retryDeadline = .now + ProgressiveMP3Download.recoveryTimeout
-                }
-                guard let deadline = retryDeadline, .now + retryDelay < deadline else { throw error }
-                try await Task.sleep(for: retryDelay)
-                guard !source.isInvalidated, let network = await progressiveRetryNetwork(),
-                      !Task.isCancelled, .now < deadline, downloadTaskTokens[episodeID] == token,
-                      let continuation = EpisodeDownloadResumeContext(
-                          continuing: source, at: temporaryURL, entityTag: responseMetadataByToken[token]?.entityTag,
-                          network: network
-                      )
-                else {
-                    throw error
-                }
-                nextRequest = continuation
-                reconnects += 1
-                retryDelay = min(.seconds(8), retryDelay * 2)
-            }
-        }
-    }
-
     private func runDownload(
         episodeID: String,
         token: String,
@@ -1001,7 +910,6 @@ final class DownloadStore {
         modelContext: ModelContext
     ) async {
         defer {
-            progressiveDownloads[token] = nil
             responseMetadataByToken[token] = nil
             withCurrentToken(episodeID, token) {
                 downloadTasks[episodeID] = nil
@@ -1012,13 +920,27 @@ final class DownloadStore {
         }
 
         do {
-            try await transferAudio(
-                episodeID: episodeID,
-                token: token,
-                sourceURL: sourceURL,
-                temporaryURL: temporaryURL,
+            try Task.checkCancellation()
+            try await downloader.download(
+                from: sourceURL,
+                to: temporaryURL,
                 resume: resume,
-                modelContext: modelContext
+                onResponseMetadata: { [weak self] metadata in
+                    self?.updateResponseMetadata(
+                        episodeID: episodeID,
+                        token: token,
+                        metadata: metadata,
+                        modelContext: modelContext
+                    )
+                },
+                progress: { [weak self] bytesReceived, bytesExpected in
+                    self?.updateProgress(
+                        episodeID: episodeID,
+                        token: token,
+                        bytesReceived: bytesReceived,
+                        bytesExpected: bytesExpected
+                    )
+                }
             )
             try Task.checkCancellation()
             guard withCurrentToken(episodeID, token, {}) else {
@@ -1068,7 +990,7 @@ final class DownloadStore {
                 )
                 return
             }
-            if resume != nil || progressiveDownloads[token]?.resumePoint(at: temporaryURL) != nil,
+            if resume != nil,
                preservePartialAfterResumedDownloadFailure(
                    episodeID: episodeID,
                    token: token,
@@ -1299,7 +1221,6 @@ final class DownloadStore {
     private func updateProgress(
         episodeID: String,
         token: String,
-        temporaryURL: URL,
         bytesReceived: Int64,
         bytesExpected: Int64?
     ) {
@@ -1310,7 +1231,6 @@ final class DownloadStore {
                 return
             }
 
-            progressiveDownloads[token]?.publish(file: temporaryURL, through: bytesReceived, expected: bytesExpected)
             let received = max(0, bytesReceived)
             // Never throttle the live value: a dropped report may be the last before a stall.
             // Only the checkpoint is paced by `shouldPublishProgress`.
@@ -1356,12 +1276,7 @@ final class DownloadStore {
             record.completedAt = .now
             record.updatedAt = .now
             clearTransientProgress(episodeID: episodeID)
-            try commit(
-                episodeID: episodeID,
-                modelContext: modelContext,
-                resort: true,
-                completedSource: sourceFileSHA256.isEmpty ? nil : progressiveDownloads[token]
-            )
+            try commit(episodeID: episodeID, modelContext: modelContext, resort: true)
             lastErrorMessage = nil
             lastErrorEpisodeID = nil
             onDownloadCompleted?(record, modelContext)
@@ -2065,14 +1980,10 @@ final class DownloadStore {
     private func commit(
         episodeID: String,
         modelContext: ModelContext,
-        resort: Bool = false,
-        completedSource: ProgressiveMP3Download? = nil
+        resort: Bool = false
     ) throws {
         try modelContext.save()
         if let record = try fetchStoredRecord(episodeID: episodeID, modelContext: modelContext) {
-            if let completedSource, let url = localFileURL(for: record) {
-                completedSource.complete(at: url, bytes: record.bytesReceived)
-            }
             updateLoadedRecord(record, resort: resort)
         } else {
             removeLoadedRecord(episodeID: episodeID)

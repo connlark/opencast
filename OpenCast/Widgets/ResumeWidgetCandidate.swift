@@ -24,4 +24,5 @@ nonisolated struct ResumeWidgetCandidate: Equatable, Sendable {
     let isPlaying: Bool
     let duration: TimeInterval?
     let clock: Clock
+    var estimatedDuration: TimeInterval?
 }

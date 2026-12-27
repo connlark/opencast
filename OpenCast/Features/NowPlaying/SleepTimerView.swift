@@ -38,7 +38,7 @@ struct SleepTimerView: View {
                             }
                         }
                         .accessibilityAddTraits(option.mode == mode ? .isSelected : [])
-                        .disabled(option.isEndOfEpisode && appModel.playback.duration == nil)
+                        .disabled(option.isEndOfEpisode && appModel.playback.currentEpisode == nil)
                     }
                 }
             }

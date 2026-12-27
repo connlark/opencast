@@ -71,6 +71,32 @@ struct OpenCastAppModelPlaybackRateTests {
         #expect(try storedGlobalRate(fixture.context) == nil)
     }
 
+    @Test("Switching shows applies Clever Speed only to the incoming episode")
+    func switchDoesNotReopenOutgoingStream() async throws {
+        let fixture = try await makeFixture()
+        let playback = fixture.appModel.playback
+        defer { playback.unload() }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        fixture.appModel.progressiveMP3Defaults = defaults
+        let show = try #require(fixture.appModel.library.subscriptions.first { $0.feedURL == Self.customShowID })
+        show.pauseShortening = 2
+        try fixture.context.save()
+        try play(Self.customEpisodeID, fixture: fixture)
+        let source = try #require(playback.progressiveDownload)
+        let generation = playback.currentItemGeneration
+        try play(Self.globalEpisodeID, fixture: fixture)
+        #expect(source.isInvalidated)
+        #expect(!playback.isPauseShorteningEnabled)
+        #expect(playback.progressiveDownload == nil)
+        #expect(playback.currentItemGeneration == generation + 1)
+        try play(Self.customEpisodeID, fixture: fixture)
+        #expect(playback.isPauseShorteningEnabled)
+        #expect(playback.progressiveDownload != nil)
+        #expect(playback.currentItemGeneration == generation + 2)
+    }
+
     @Test("Clever Speed edits the playing show while it has its own speed and this device otherwise")
     func pauseShorteningSwitchRoutesByShow() async throws {
         let fixture = try await makeFixture()

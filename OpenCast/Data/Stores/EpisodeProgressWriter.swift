@@ -76,7 +76,7 @@ final class EpisodeProgressWriter {
     // MARK: - Writes
 
     /// Returns false, without saving, when nothing meaningful changed. With
-    /// `refreshObservableProgress: false` the projection waits for the next `reloadIfChanged`.
+    /// `refreshObservableProgress: false` the projection waits for a visible update or reload.
     func update(
         episodeID: String,
         podcastID: String,
@@ -99,6 +99,13 @@ final class EpisodeProgressWriter {
                 duration: duration,
                 isPlayed: isPlayed
             ) else {
+                if refreshObservableProgress {
+                    // A hidden first save can leave a row on disk but out of the index.
+                    if index.latest(for: episodeID) == nil {
+                        publishLatestRecords(of: [episodeID], in: [episodeID: existing])
+                    }
+                    publishStatusChange(false)
+                }
                 return false
             }
 

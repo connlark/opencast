@@ -8,6 +8,275 @@ import Testing
 @MainActor
 struct AVFoundationPlaybackControllerPauseShorteningTests {
     @available(macOS 27, *)
+    @Test("A skip button superseding a chapter jump can still skip the ad")
+    func supersededChapterJump() async throws {
+        try await withController([.tone(seconds: 20)]) { controller, local in
+            try controller.load(local)
+            controller.setSkipZones([PlaybackSkipZone(id: 1, startTime: 5, endTime: 15)])
+            controller.seek(to: 6, intent: .chapter)
+            controller.seek(to: 7, intent: .skipButton)
+            controller.play()
+            try await waitUntil { controller.positionToSave > 7.5 || controller.lastAutoSkipEvent != nil }
+            #expect(controller.lastAutoSkipEvent != nil)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("Resuming an empty queue keeps Clever Speed through a slow refill")
+    func resumeDuringRefill() async throws {
+        let segment = PauseShorteningFixture.silentMP3Frames
+        let server = try HTTPFixtureServer(scenario: HTTPFixtureServerScenario(
+            data: Data((0 ..< 20).flatMap { _ in segment }),
+            fileName: "episode.mp3", contentType: "audio/mpeg",
+            bodyBehavior: .slow(chunkSize: 200_000, interval: 8)
+        ))
+        defer { server.stop() }
+        let source = ProgressiveMP3Download.streaming(sourceURL: server.url)
+        try await withController(PauseShorteningFixture.write(segment, fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            try controller.load(stream, progressiveDownload: source)
+            controller.setRate(2)
+            controller.play()
+            try await waitUntil {
+                source.isInvalidated || controller.state == .buffering && controller.positionToSave > 1
+            }
+            try #require(!source.isInvalidated)
+            controller.pause()
+            let paused = controller.positionToSave
+            controller.play()
+            try await waitUntil { source.isInvalidated || controller.positionToSave > paused + 0.1 }
+            #expect(controller.progressiveDownload === source)
+            #expect(isShortening(controller))
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("A single range supplies embedded chapters across Clever Speed switches")
+    func streamChapters() async throws {
+        let fixture = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/ChapteredSilence.mp3")
+        let tagged = try Data(contentsOf: fixture)
+        let tag = tagged.prefix(try MP3PacketIndex.tagLength(tagged))
+        let segment = PauseShorteningFixture.silentMP3Frames
+        let server = try HTTPFixtureServer(data: tag + segment + segment, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        let source = ProgressiveMP3Download.streaming(sourceURL: server.url)
+        try await withController(PauseShorteningFixture.write(segment, fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            try controller.load(stream, progressiveDownload: source)
+            #expect(try await controller.loadCurrentItemChapters().isEmpty)
+            #expect(server.recordedRequests.isEmpty)
+            let revision = controller.chapterRevision
+            controller.play()
+            try await waitUntil { controller.chapterRevision != revision || source.isInvalidated }
+            controller.pause()
+            let chapters = try await controller.loadCurrentItemChapters()
+            #expect(chapters.map(\.title) == ["Intro", "Middle", "Outro"])
+            #expect(chapters.map(\.startTime) == [0, 1, 2])
+            #expect(server.recordedRequests.count == 1)
+            controller.setPauseShorteningEnabled(false)
+            #expect(try await controller.loadCurrentItemChapters() == chapters)
+            controller.setPauseShorteningEnabled(true)
+            #expect(try await controller.loadCurrentItemChapters() == chapters)
+            server.stop()
+            let replacement = try #require(controller.progressiveDownload)
+            replacement.invalidate()
+            controller.seek(to: 1, intent: .chapter)
+            try await waitUntil { controller.progressiveDownload == nil }
+            #expect(try await controller.loadCurrentItemChapters() == chapters)
+
+            try controller.load(stream, progressiveDownload: .streaming(sourceURL: server.url))
+            #expect(try await controller.loadCurrentItemChapters().isEmpty)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("Changing Clever Speed while a deliberate chapter seek is landing honors that chapter", arguments: [true, false])
+    func switchDuringChapterSeek(enable: Bool) async throws {
+        try await withController([.tone(seconds: 20)]) { controller, local in
+            controller.setPauseShorteningEnabled(!enable)
+            try controller.load(local)
+            controller.setSkipZones([PlaybackSkipZone(id: 1, startTime: 5, endTime: 15)])
+            controller.seek(to: 6, intent: .chapter)
+            controller.setPauseShorteningEnabled(enable)
+            controller.play()
+            try await waitUntil { controller.positionToSave > 6.5 || controller.lastAutoSkipEvent != nil }
+            #expect(controller.lastAutoSkipEvent == nil)
+            #expect(controller.positionToSave < 15)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("Interruption resume belongs to the episode across a Clever Speed switch", arguments: [
+        (replaceEpisode: false, expected: PlaybackState.loading),
+        (replaceEpisode: true, expected: PlaybackState.paused)
+    ])
+    func interruptedSwitch(replaceEpisode: Bool, expected: PlaybackState) async throws {
+        try await withController([.tone(seconds: 5)]) { controller, current in
+            try controller.load(current)
+            controller.isAudioSessionActive = true
+            controller.play()
+            controller.handleAudioSessionInterruptionBegan()
+            if replaceEpisode {
+                try controller.load(episode(id: "replacement", duration: 240))
+            } else {
+                controller.setPauseShorteningEnabled(false)
+                controller.handleAudioSessionInterruptionBegan()
+            }
+            controller.handleAudioSessionInterruptionEnded(shouldResume: true)
+            #expect(controller.state == expected)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("The lock screen follows the feed and then drops the length when a stream outlasts its estimates")
+    func lockScreenStreamDuration() async throws {
+        let bytes = PauseShorteningFixture.silentMP3Frames
+        let server = try HTTPFixtureServer(data: bytes, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        let source = ProgressiveMP3Download.streaming(sourceURL: server.url)
+        source.reportDurationEstimate(10)
+        try await withController(PauseShorteningFixture.write(bytes, fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            try controller.load(stream, progressiveDownload: source, feedDuration: 20)
+            let center = MPNowPlayingInfoCenter.default()
+            try #require(center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == stream.title)
+            try #require(doubleValue(center.nowPlayingInfo?[MPMediaItemPropertyPlaybackDuration]) == 10)
+            controller.handleObservedPlaybackPosition(11, duration: nil)
+            #expect(doubleValue(center.nowPlayingInfo?[MPMediaItemPropertyPlaybackDuration]) == 20)
+            controller.handleObservedPlaybackPosition(21, duration: nil)
+            #expect(center.nowPlayingInfo?[MPMediaItemPropertyPlaybackDuration] == nil)
+            #expect(doubleValue(center.nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime]) == 21)
+            #expect(controller.snapshot.duration == nil)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("A stream only offers a timeline ahead of its playhead", arguments: [
+        (estimate: 1000.0, feed: 2300.0, shown: Optional(2300.0)),
+        (estimate: 1064.0, feed: 1030.0, shown: nil),
+        (estimate: 2128.0, feed: 2200.0, shown: Optional(2128.0))
+    ])
+    func streamTimeline(estimate: Double, feed: Double, shown: Double?) async throws {
+        let bytes = PauseShorteningFixture.silentMP3Frames
+        let server = try HTTPFixtureServer(data: bytes, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        let source = ProgressiveMP3Download.streaming(sourceURL: server.url)
+        source.reportDurationEstimate(estimate)
+        try await withController(PauseShorteningFixture.write(bytes, fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            try controller.load(stream, startPosition: 1064, progressiveDownload: source, feedDuration: feed)
+            #expect(controller.presentationDuration == shown)
+            #expect(controller.snapshot.duration == nil)
+            #expect(controller.positionToSave == 1064)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("Scrubbing to the end of a tagged stream finishes once without falling back")
+    func scrubToStreamEnd() async throws {
+        let segment = PauseShorteningFixture.silentMP3Frames
+        let bytes = PauseShorteningFixture.xingMP3(frameCount: 1600, gapless: true) + segment + segment + segment
+        let server = try HTTPFixtureServer(data: bytes, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        let source = ProgressiveMP3Download.streaming(sourceURL: server.url)
+        try await withController(PauseShorteningFixture.write(segment, fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            var completions: [PlaybackCompletionPolicy] = []
+            controller.setEpisodeFinishedHandler { completions.append($1) }
+            try controller.load(stream, progressiveDownload: source)
+            controller.play()
+            try await waitUntil { controller.positionToSave > 0.1 || source.isInvalidated }
+            try #require(controller.duration == nil)
+            let end = try #require(controller.presentationDuration)
+            controller.seek(to: end)
+            try await waitUntil { !completions.isEmpty || source.isInvalidated }
+            #expect(completions == [.advanceIfQueued])
+            #expect(controller.duration == end)
+            #expect(!source.isInvalidated)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("Restoring a stream waits for play. Replacing it cancels the reader and frees its buffer.")
+    func restoreRemoteStream() async throws {
+        let segment = PauseShorteningFixture.silentMP3Frames
+        let bytes = Data((0 ..< 20).flatMap { _ in segment })
+        let server = try HTTPFixtureServer(scenario: HTTPFixtureServerScenario(
+            data: bytes, fileName: "episode.mp3", contentType: "audio/mpeg",
+            bodyBehavior: .slow(chunkSize: 4096, interval: 0.025)
+        ))
+        defer { server.stop() }
+        let source = ProgressiveMP3Download.streaming(sourceURL: server.url)
+        try await withController(PauseShorteningFixture.write(segment, fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            stream.duration = 1800
+            try controller.load(stream, startPosition: 90, progressiveDownload: source)
+            #expect(controller.presentationDuration == 1800)
+            #expect(controller.snapshot.duration == nil)
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(server.recordedRequests.isEmpty)
+            controller.play()
+            try await waitUntil { controller.positionToSave > 90.1 || source.isInvalidated }
+            try #require(!source.isInvalidated)
+            #expect(isShortening(controller))
+            controller.pause()
+            let received = source.streamMetrics.receivedBytes
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(source.streamMetrics.receivedBytes == received)
+            #expect(received > 0)
+            #expect(received < bytes.count / 2)
+            try controller.load(local)
+            #expect(source.isInvalidated)
+            #expect(source.streamMetrics.bufferedBytes == 0)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("Paused stream seeks wait for play. Re-enabling Clever Speed creates a new reader.")
+    func pausedStreamSeeks() async throws {
+        let segment = PauseShorteningFixture.silentMP3Frames
+        let bytes = Data((0 ..< 20).flatMap { _ in segment })
+        let server = try HTTPFixtureServer(data: bytes, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        let source = ProgressiveMP3Download.streaming(sourceURL: server.url)
+        try await withController(PauseShorteningFixture.write(segment, fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            try controller.load(stream, progressiveDownload: source)
+            controller.play()
+            try await waitUntil { controller.positionToSave > 0.1 || source.isInvalidated }
+            controller.pause()
+            let requests = source.streamMetrics.requestCount
+            controller.seek(to: 13)
+            controller.seek(to: 42)
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(source.streamMetrics.requestCount == requests)
+            controller.play()
+            try await waitUntil { controller.positionToSave > 42.1 || source.isInvalidated }
+            try #require(!source.isInvalidated)
+            #expect(isShortening(controller))
+            controller.pause()
+            controller.setPauseShorteningEnabled(false)
+            #expect(source.isInvalidated)
+            #expect(source.streamMetrics.bufferedBytes == 0)
+            controller.setPauseShorteningEnabled(true)
+            let replacement = try #require(controller.progressiveDownload)
+            #expect(replacement !== source)
+            #expect(replacement.streamMetrics.requestCount == 0)
+            controller.play()
+            try await waitUntil { replacement.streamMetrics.receivedBytes > 0 || replacement.isInvalidated }
+            #expect(!replacement.isInvalidated)
+            #expect(isShortening(controller))
+        }
+    }
+
+    @available(macOS 27, *)
     @Test("Without a growing file only an enabled local episode uses shortened pauses", arguments: [
         (isEnabled: true, isDownloaded: true, isShortened: true),
         (isEnabled: true, isDownloaded: false, isShortened: false),
@@ -67,6 +336,58 @@ struct AVFoundationPlaybackControllerPauseShorteningTests {
             try await waitUntil { controller.isFinishLatchedForTesting }
             #expect(abs(controller.position - 10.449) < 0.001)
             #expect(server.recordedRequests.isEmpty)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("A slow first body from an admitted writer does not start a competing player request")
+    func progressiveSlowFirstByte() async throws {
+        let bytes = PauseShorteningFixture.silentMP3Frames
+        let server = try HTTPFixtureServer(data: bytes, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        let source = ProgressiveMP3Download(sourceURL: server.url)
+        source.onStartupTimeout = { _ in Issue.record("Unexpected startup timeout") }
+        try await withController(PauseShorteningFixture.write(bytes, fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            try controller.load(stream, progressiveDownload: source)
+            controller.play()
+            // The first bytes must arrive after both the two- and three-second startup checks.
+            try await Task.sleep(for: .milliseconds(3_200))
+            try #require(controller.progressiveDownload === source)
+            let file = try #require(local.audioURL)
+            source.publish(file: file, through: Int64(bytes.count), expected: Int64(bytes.count))
+            source.complete(at: file, bytes: Int64(bytes.count))
+            try await waitUntil { controller.positionToSave > 0.1 || source.isInvalidated }
+            #expect(controller.state == .playing)
+            #expect(!controller.didTimeOutProgressiveStartup)
+            #expect(server.recordedRequests.isEmpty)
+        }
+    }
+
+    @available(macOS 27, *)
+    @Test("A startup timeout yields once, respects pause and allows another progressive load")
+    func progressiveTimeoutWhilePaused() async throws {
+        let bytes = PauseShorteningFixture.silentMP3Frames
+        let server = try HTTPFixtureServer(data: bytes, fileName: "episode.mp3", contentType: "audio/mpeg")
+        defer { server.stop() }
+        try await withController(PauseShorteningFixture.write(bytes, fileExtension: "mp3")) { controller, local in
+            var stream = local
+            stream.audioURL = server.url
+            let source = ProgressiveMP3Download(sourceURL: server.url)
+            var timeouts = 0
+            source.onStartupTimeout = { _ in timeouts += 1 }
+            try controller.load(stream, progressiveDownload: source)
+            controller.play()
+            controller.pause()
+            try await waitUntil { controller.didTimeOutProgressiveStartup }
+            #expect(source.isInvalidated)
+            #expect(controller.state == .paused)
+            let next = ProgressiveMP3Download(sourceURL: server.url)
+            try controller.load(stream, progressiveDownload: next)
+            #expect(!controller.didTimeOutProgressiveStartup)
+            #expect(controller.progressiveDownload === next)
+            #expect(timeouts == 1)
         }
     }
 

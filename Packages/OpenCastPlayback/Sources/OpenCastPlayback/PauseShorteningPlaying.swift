@@ -8,6 +8,7 @@ protocol PauseShorteningPlaying: AnyObject {
     var duration: TimeInterval? { get }
     var currentTime: TimeInterval { get }
     var isAudible: Bool { get }
+    var needsStartupMonitoring: Bool { get }
     var hasReachedEnd: Bool { get }
     /// While nothing is heard: false once the system has stopped it, and then only `play` helps.
     var resumesByItself: Bool { get }

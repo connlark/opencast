@@ -8,13 +8,14 @@ nonisolated struct MP3StreamLayout {
     var priming = 0
     var valid: Int?
     var remainder = 0
+    var allowsConstantRateSeek = true
 
     init(_ prefix: Data) throws {
         let markers = ["Xing", "Info", "VBRI"]
-        guard [13, 15, 21, 23, 36, 38].contains(where: { offset in
-            let field = prefix.dropFirst(offset).prefix(4)
-            return markers.contains { field.elementsEqual($0.utf8) }
+        guard let marker = markers.first(where: { name in
+            [13, 15, 21, 23, 36, 38].contains { prefix.dropFirst($0).prefix(4).elementsEqual(name.utf8) }
         }) else { return }
+        allowsConstantRateSeek = marker == "Info"
         var parser: AudioFileStreamID?
         guard AudioFileStreamOpen(nil, { _, _, _, _ in }, { _, _, _, _, _ in }, kAudioFileMP3Type, &parser) == noErr,
               let parser else { throw PauseShorteningError.noAudio }

@@ -38,34 +38,26 @@ final class DownloadCleanupCoordinator {
     }
 
     func deleteDownload(_ record: EpisodeDownloadRecord, modelContext: ModelContext) {
-        defer { settlePauseShorteningMarks(turnedDown: true, modelContext: modelContext) }
+        defer { settlePauseShorteningMarks(modelContext: modelContext) }
         let localFileURL = downloads.localFileURL(for: record)
         transcriptions.handleDownloadDeletion(record, localFileURL: localFileURL, modelContext: modelContext)
         downloads.deleteDownload(record, modelContext: modelContext)
     }
 
     func deleteDownloads(_ records: [EpisodeDownloadRecord], modelContext: ModelContext) {
-        deleteDownloads(records, turnedDown: true, modelContext: modelContext)
-    }
-
-    private func deleteDownloads(
-        _ records: [EpisodeDownloadRecord],
-        turnedDown: Bool,
-        modelContext: ModelContext
-    ) {
-        defer { settlePauseShorteningMarks(turnedDown: turnedDown, modelContext: modelContext) }
+        defer { settlePauseShorteningMarks(modelContext: modelContext) }
         handleTranscriptionCleanup(forDeletedDownloads: records, modelContext: modelContext)
         downloads.deleteDownloads(records, modelContext: modelContext)
     }
 
     func deleteAllDownloads(modelContext: ModelContext) {
-        defer { settlePauseShorteningMarks(turnedDown: true, modelContext: modelContext) }
+        defer { settlePauseShorteningMarks(modelContext: modelContext) }
         transcriptions.handleAllDownloadsDeleted(modelContext: modelContext)
         downloads.deleteAllDownloads(modelContext: modelContext)
     }
 
     func deleteCompletedDownloads(forPodcastID podcastID: String, modelContext: ModelContext) throws {
-        defer { settlePauseShorteningMarks(turnedDown: true, modelContext: modelContext) }
+        defer { settlePauseShorteningMarks(modelContext: modelContext) }
         let completedRecords = downloads.records.filter {
             $0.podcastID == podcastID && $0.state == .completed
         }
@@ -74,19 +66,20 @@ final class DownloadCleanupCoordinator {
     }
 
     func deleteDownloads(forPodcastID podcastID: String, modelContext: ModelContext) throws {
-        defer { settlePauseShorteningMarks(turnedDown: true, modelContext: modelContext) }
+        defer { settlePauseShorteningMarks(modelContext: modelContext) }
         let records = downloads.records.filter { $0.podcastID == podcastID }
         handleTranscriptionCleanup(forDeletedDownloads: records, modelContext: modelContext)
         try downloads.deleteDownloads(forPodcastID: podcastID, modelContext: modelContext)
     }
 
-    func settlePauseShorteningMarks(turnedDown: Bool, modelContext: ModelContext) {
-        let changes = settings.pauseShorteningDownloadMarks
-            .filter { $0.value.state == .made && downloads.record(for: $0.key) == nil }
-            .mapValues { mark in
-                turnedDown ? PauseShorteningDownloadMark(state: .cancelled, podcastID: mark.podcastID) : nil
-            }
-        settings.updatePauseShorteningDownloadMarks(changes, modelContext: modelContext)
+    func settlePauseShorteningMarks(modelContext: ModelContext) {
+        // A later successful operation clears the error message but cannot repair a failed load.
+        guard downloads.hasLoadedRecords, !settings.pauseShorteningDownloadMarks.isEmpty else { return }
+        let stale = settings.pauseShorteningDownloadMarks
+            .filter { $0.value.state == .cancelled || downloads.record(for: $0.key) == nil }
+            .mapValues { _ -> PauseShorteningDownloadMark? in nil }
+        guard !stale.isEmpty else { return }
+        settings.updatePauseShorteningDownloadMarks(stale, modelContext: modelContext)
     }
 
     func sweepPlayedDownloadsIfEnabled(modelContext: ModelContext) {
@@ -105,7 +98,7 @@ final class DownloadCleanupCoordinator {
             return (isPlayed(record) || abandonedEpisodeIDs.contains(record.episodeID))
                 && !isInUse(record, remoteJobEpisodeIDs: remoteJobEpisodeIDs)
         }
-        deleteDownloads(removableRecords, turnedDown: false, modelContext: modelContext)
+        deleteDownloads(removableRecords, modelContext: modelContext)
     }
 
     /// The sweep's file I/O and saves must not land in the tap-to-audio turn; one main-actor turn

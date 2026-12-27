@@ -1,8 +1,6 @@
 import Foundation
 import OpenCastCore
-import OpenCastPlayback
 import OpenCastTranscription
-import SwiftData
 import os
 import Testing
 @testable import OpenCast
@@ -10,125 +8,6 @@ import Testing
 @MainActor
 @Suite("Episode download infrastructure", .serialized)
 struct EpisodeDownloadInfrastructureTests {
-    @Test("A dropped live transfer resumes from the last write on an allowed network", arguments: [
-        (wifiOnly: true, cellular: false, allowsExpensive: false),
-        (wifiOnly: false, cellular: true, allowsExpensive: true)
-    ])
-    func progressiveRetryUsesWrittenOffset(wifiOnly: Bool, cellular: Bool, allowsExpensive: Bool) async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let result = try await interruptTransfer(in: directory, wifiOnly: wifiOnly, cellular: cellular)
-        let file = try #require(result.completed)
-        #expect(try Data(contentsOf: file) == Data("abcdefgh".utf8))
-        #expect(!result.source.isInvalidated)
-        let requests = EpisodeDownloadTestURLProtocol.requests
-        #expect(requests.count == 1)
-        let request = try #require(requests.first)
-        #expect(request.allowsCellularAccess == allowsExpensive)
-        #expect(request.allowsExpensiveNetworkAccess == allowsExpensive)
-        #expect(request.allowsConstrainedNetworkAccess == allowsExpensive)
-        #expect(request.value(forHTTPHeaderField: "Range") == "bytes=5-")
-        #expect(request.value(forHTTPHeaderField: "If-Range") == "\"live\"")
-    }
-
-    @Test("An offline retry waits for the returning route and rechecks Wi-Fi Only", arguments: [
-        (cellular: false, requests: 1, state: EpisodeDownloadState.completed),
-        (cellular: true, requests: 0, state: EpisodeDownloadState.failed),
-    ])
-    func progressiveRetryAfterOutage(cellular: Bool, requests: Int, state: EpisodeDownloadState) async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let result = try await interruptTransfer(in: directory, wifiOnly: true, cellular: cellular, offline: true)
-        #expect(result.state == state)
-        #expect(EpisodeDownloadTestURLProtocol.requests.count == requests)
-    }
-
-    @Test("Losing Wi-Fi preserves the live prefix without retrying over cellular")
-    func progressiveRetryStopsOnCellular() async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let result = try await interruptTransfer(in: directory, wifiOnly: true, cellular: true)
-        #expect(result.source.isInvalidated)
-        #expect(result.state == .failed)
-        #expect(EpisodeDownloadTestURLProtocol.requests.isEmpty)
-        #expect(try Data(contentsOf: result.partial) == Data("abcde".utf8))
-    }
-
-    private func interruptTransfer(
-        in directory: URL, wifiOnly: Bool, cellular: Bool, offline: Bool = false
-    ) async throws -> (source: ProgressiveMP3Download, state: EpisodeDownloadState, completed: URL?, partial: URL) {
-        let container = try OpenCastModelContainerFactory.make(inMemory: true)
-        let context = ModelContext(container)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [EpisodeDownloadTestURLProtocol.self]
-        EpisodeDownloadTestURLProtocol.configure(stubs: [
-            (206, ["Content-Length": "3", "Content-Range": "bytes 5-7/8", "ETag": "\"live\""], Data("fgh".utf8)),
-        ])
-        let files = EpisodeDownloadFileStore(baseDirectory: directory)
-        let store = DownloadStore(
-            downloader: InterruptedEpisodeDownload(transport: URLSessionEpisodeAudioDownloader(configuration: configuration)),
-            fileStore: files
-        )
-        let settings = DownloadSettingsStore()
-        settings.load(modelContext: context)
-        try #require(settings.setAutoDownloadsRequireWiFi(wifiOnly, modelContext: context))
-        let route = NetworkPathSnapshot(isSatisfied: true, isExpensive: cellular, isConstrained: false)
-        let model = OpenCastAppModel(
-            localLibraryCacheStore: SQLiteLocalLibraryCacheStore.inMemory(),
-            downloads: store, downloadSettings: settings,
-            currentNetworkPath: { offline ? .unavailable : route },
-            networkPathUpdates: {
-                AsyncStream { continuation in
-                    continuation.yield(.unavailable)
-                    continuation.yield(route)
-                    continuation.finish()
-                }
-            },
-            allowsAutomaticFeedRefresh: false
-        )
-        let url = try #require(URL(string: "https://example.com/live.mp3"))
-        let episode = EpisodeListItemSnapshot.fixture(episodeID: "live", audioURL: url.absoluteString, guid: "live")
-        let source = ProgressiveMP3Download(sourceURL: url)
-
-        try #require(model.downloads.startDownload(for: episode, progressiveDownload: source, modelContext: context))
-        try await model.downloads.waitForDownload(episodeID: episode.episodeID)
-
-        let record = try #require(store.record(for: episode.episodeID))
-        return (source, record.state, store.localFileURL(for: record), files.pausedPartialFileURL(episodeID: episode.episodeID))
-    }
-
-    @Test("An unverified retry leaves the published prefix intact without a fresh request", arguments: [
-        (200, "bytes 3-5/6", "\"live\""),
-        (206, "bytes 3-5/6", "\"other\""),
-        (206, "bytes 4-5/6", "\"live\""),
-        (206, "bytes 3-4/6", "\"live\""),
-        (206, "bytes 3-5/7", "\"live\""),
-    ])
-    func progressiveRetryRejectsReplacement(status: Int, range: String, tag: String) async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = try #require(URL(string: "https://example.com/live.mp3"))
-        let partial = directory.appending(path: "live.partial")
-        try Data("abc".utf8).write(to: partial)
-        let source = ProgressiveMP3Download(sourceURL: url)
-        source.publish(file: partial, through: 3, expected: 6)
-        let resume = try #require(EpisodeDownloadResumeContext(continuing: source, at: partial, entityTag: "\"live\""))
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [EpisodeDownloadTestURLProtocol.self]
-        let downloader = URLSessionEpisodeAudioDownloader(configuration: configuration)
-        EpisodeDownloadTestURLProtocol.configure(stubs: [
-            (status, ["Content-Length": "3", "Content-Range": range, "ETag": tag], Data("def".utf8)),
-        ])
-
-        await #expect(throws: EpisodeDownloadError.self) {
-            try await downloader.download(
-                from: url, to: partial, resume: resume, onResponseMetadata: { _ in }, progress: { _, _ in }
-            )
-        }
-        #expect(EpisodeDownloadTestURLProtocol.requests.count == 1)
-        #expect(try Data(contentsOf: partial) == Data("abc".utf8))
-    }
-
     @Test("URLSession downloader appends ranges and restarts safely")
     func urlSessionDownloaderRangeBehavior() async throws {
         let baseDirectory = try makeTemporaryDirectory()
@@ -842,33 +721,5 @@ struct EpisodeDownloadInfrastructureTests {
         )
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
-    }
-}
-
-private struct InterruptedEpisodeDownload: EpisodeAudioDownloading {
-    let transport: URLSessionEpisodeAudioDownloader
-
-    @concurrent
-    func download(
-        from sourceURL: URL,
-        to temporaryURL: URL,
-        resume: EpisodeDownloadResumeContext?,
-        onResponseMetadata: @escaping @MainActor @Sendable (EpisodeDownloadResponseMetadata) -> Void,
-        progress: @escaping @MainActor @Sendable (Int64, Int64?) -> Void
-    ) async throws {
-        if let resume {
-            try await transport.download(
-                from: sourceURL, to: temporaryURL, resume: resume, onResponseMetadata: onResponseMetadata, progress: progress
-            )
-            return
-        }
-        await onResponseMetadata(EpisodeDownloadResponseMetadata(entityTag: "\"live\"", lastModified: nil))
-        try Data().write(to: temporaryURL)
-        let writer = try FileHandle(forWritingTo: temporaryURL)
-        defer { try? writer.close() }
-        try writer.write(contentsOf: Data("abc".utf8))
-        await progress(3, 8)
-        try writer.write(contentsOf: Data("de".utf8))
-        throw URLError(.networkConnectionLost)
     }
 }

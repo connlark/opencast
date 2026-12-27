@@ -1,5 +1,6 @@
 import Foundation
 import OpenCastCore
+import OpenCastPlayback
 import OpenCastTranscription
 import SwiftData
 import Testing
@@ -8,7 +9,7 @@ import Testing
 @MainActor
 @Suite("PlaybackChaptersCoordinator", .serialized)
 struct PlaybackChaptersCoordinatorTests {
-    @Test("Chapters follow the player item: a source switch and an unload clear the list")
+    @Test("Chapters survive player switches and clear on audio replacement and unload")
     func followsPlayerItem() async throws {
         let fixture = try await OpenCastSystemActionFixture.make()
         let model = fixture.model
@@ -24,6 +25,18 @@ struct PlaybackChaptersCoordinatorTests {
         model.refreshPlaybackSkipZonesForCurrentEpisode()
         #expect(await waitUntil { model.currentEpisodeChapters.chapters.count == 3 })
         #expect(model.currentEpisodeChapters.source == .embedded)
+
+        let installed = model.currentEpisodeChapters
+        let initialSetting = model.playback.isPauseShorteningEnabled
+        for enabled in [!initialSetting, initialSetting] {
+            let previousItem = model.playback.currentItemGeneration
+            model.playback.setPauseShorteningEnabled(enabled)
+            try #require(model.playback.currentItemGeneration != previousItem)
+
+            // Check before an asynchronous reread could hide a transient empty list.
+            model.refreshPlaybackSkipZonesForCurrentEpisode()
+            #expect(model.currentEpisodeChapters == installed)
+        }
 
         // No app-model refresh follows a download switch.
         #expect(model.playback.useDownloadedAudio(at: Self.fixture("UntaggedSilence.mp3"), for: episode.id))
@@ -151,17 +164,24 @@ struct PlaybackChaptersCoordinatorTests {
         #expect(model.currentEpisodeChapters.chapters.map(\.startTime) == [0, 5, 10])
     }
 
-    @Test("With no cached row, the playing episode's own notes and duration give the list")
-    func uncachedEpisodeUsesItsOwnNotes() async throws {
+    @Test("With no cached row, the playing episode's own notes and duration give the list", arguments: [false, true])
+    func uncachedEpisodeUsesItsOwnNotes(streaming: Bool) async throws {
         let model = try await OpenCastSystemActionFixture.make(httpClient: StubOpenCastHTTPClient()).model
-        let episode = Self.showNotesEpisode(
+        defer { model.playback.unload() }
+        var episode = Self.showNotesEpisode(
             documentURL: nil,
             showNotesHTML: "<p>0:00 Opening<br>0:05 The interview<br>0:10 Listener mail<br>0:40 Outtakes</p>",
             duration: 15
         )
         #expect(await model.library.episodeDetail(for: Self.episodeID) == nil)
 
-        try model.playback.load(episode)
+        if streaming {
+            let url = try #require(URL(string: "https://192.0.2.1/episode.mp3"))
+            episode.audioURL = url
+            try model.playback.load(episode, progressiveDownload: .streaming(sourceURL: url), pauseShorteningEnabled: true)
+        } else {
+            try model.playback.load(episode)
+        }
         await Self.settle(model)
 
         #expect(model.currentEpisodeChapters.source == .showNotes)

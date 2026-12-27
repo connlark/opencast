@@ -1,5 +1,4 @@
 import Foundation
-import OpenCastPlayback
 import SwiftData
 
 final class PodcastAutoDownloadCoordinator {
@@ -9,14 +8,10 @@ final class PodcastAutoDownloadCoordinator {
     private let downloads: DownloadStore
     private let settings: DownloadSettingsStore
     private let currentNetworkPath: () async -> NetworkPathSnapshot
-    private let networkPathUpdates: () -> AsyncStream<NetworkPathSnapshot>
     private let now: () -> Date
     private var passTask: Task<Void, Never>?
     private var passGeneration = 0
     private var rerunRequested = false
-    private var pauseShorteningRequest: (
-        episodeID: String, progressiveDownload: ProgressiveMP3Download?, task: Task<Void, Never>
-    )?
     // Live per-scene activity: a caller deciding across awaits whether its scene is active can act
     // on a stale answer. Passes run while any scene is active.
     private var sceneActivity: [UUID: Bool] = [:]
@@ -27,14 +22,12 @@ final class PodcastAutoDownloadCoordinator {
         downloads: DownloadStore,
         settings: DownloadSettingsStore,
         currentNetworkPath: @escaping () async -> NetworkPathSnapshot = NetworkPathObserver.currentPath,
-        networkPathUpdates: @escaping () -> AsyncStream<NetworkPathSnapshot> = NetworkPathObserver.pathUpdates,
         now: @escaping () -> Date = { .now }
     ) {
         self.library = library
         self.downloads = downloads
         self.settings = settings
         self.currentNetworkPath = currentNetworkPath
-        self.networkPathUpdates = networkPathUpdates
         self.now = now
     }
 
@@ -185,105 +178,6 @@ final class PodcastAutoDownloadCoordinator {
         // A completion lands in a later turn, so each marker is in place
         // before its download can finish.
         settings.addDetectAdsPendingMarkers(detectAdsPodcastIDsByEpisodeID, modelContext: modelContext)
-    }
-
-    /// Each request replaces the one before it. A nil episode only ends the wait.
-    func requestPauseShorteningDownload(
-        of episode: EpisodeListItemSnapshot?,
-        progressiveDownload: ProgressiveMP3Download? = nil,
-        modelContext: ModelContext
-    ) {
-        endPauseShorteningRequest(replacingWith: progressiveDownload)
-        guard let episode, allowsPauseShorteningDownload(episodeID: episode.episodeID) else {
-            if let progressiveDownload, !downloads.isPublishing(to: progressiveDownload) {
-                progressiveDownload.invalidate()
-            }
-            return
-        }
-
-        let requiresWiFi = settings.autoDownloadsRequireWiFi
-        let task = Task { [weak self, networkPathUpdates] in
-            if requiresWiFi {
-                guard await Self.waitForAutomaticDownloadNetwork(
-                    networkPathUpdates(), progressiveDownload: progressiveDownload
-                ) else {
-                    if !Task.isCancelled {
-                        progressiveDownload?.invalidate()
-                    }
-                    return
-                }
-            }
-            guard !Task.isCancelled else { return }
-            guard let self else {
-                progressiveDownload?.invalidate()
-                return
-            }
-            pauseShorteningRequest = nil
-            startPauseShorteningDownload(
-                of: episode, progressiveDownload: progressiveDownload, modelContext: modelContext
-            )
-        }
-        pauseShorteningRequest = (episode.episodeID, progressiveDownload, task)
-    }
-
-    // A download that appeared and disappeared during the wait was turned down.
-    func downloadRecordChanged(episodeID: String) {
-        guard pauseShorteningRequest?.episodeID == episodeID, downloads.record(for: episodeID) != nil else {
-            return
-        }
-        endPauseShorteningRequest()
-    }
-
-    private func endPauseShorteningRequest(replacingWith replacement: ProgressiveMP3Download? = nil) {
-        pauseShorteningRequest?.task.cancel()
-        if let pending = pauseShorteningRequest?.progressiveDownload, pending !== replacement {
-            pending.invalidate()
-        }
-        pauseShorteningRequest = nil
-    }
-
-    private static func waitForAutomaticDownloadNetwork(
-        _ updates: AsyncStream<NetworkPathSnapshot>,
-        progressiveDownload: ProgressiveMP3Download?
-    ) async -> Bool {
-        for await path in updates {
-            guard !Task.isCancelled else { return false }
-            if path.allowsAutomaticDownloads {
-                return true
-            }
-            progressiveDownload?.invalidate()
-        }
-        return false
-    }
-
-    private func startPauseShorteningDownload(
-        of episode: EpisodeListItemSnapshot,
-        progressiveDownload: ProgressiveMP3Download?,
-        modelContext: ModelContext
-    ) {
-        // Marked first: without its mark the download would pass for the listener's own.
-        guard allowsPauseShorteningDownload(episodeID: episode.episodeID),
-              settings.updatePauseShorteningDownloadMarks(
-                  [episode.episodeID: PauseShorteningDownloadMark(state: .made, podcastID: episode.podcastID)],
-                  modelContext: modelContext
-              )
-        else {
-            progressiveDownload?.invalidate()
-            return
-        }
-        if !downloads.startDownload(for: episode, progressiveDownload: progressiveDownload, modelContext: modelContext) {
-            progressiveDownload?.invalidate()
-        }
-        if downloads.record(for: episode.episodeID) == nil {
-            settings.updatePauseShorteningDownloadMarks([episode.episodeID: nil], modelContext: modelContext)
-        }
-    }
-
-    func allowsPauseShorteningDownload(episodeID: String) -> Bool {
-        // An episode re-keyed while it plays has left the library, and its mark moved to the new ID.
-        library.episode(with: episodeID) != nil
-            && downloads.record(for: episodeID) == nil
-            && settings.pauseShorteningDownloadMarks[episodeID]?.state != .cancelled
     }
 
     private func enabledPodcastIDs() -> [String] {

@@ -5,6 +5,9 @@ import Synchronization
 
 public nonisolated final class ProgressiveMP3Download: Sendable {
     private nonisolated struct State {
+        var stream: MP3RangeStream?
+        var durationEstimate: Double?
+        var paused = false
         var file: FileHandle?
         var length = 0
         var committed = 0
@@ -21,6 +24,7 @@ public nonisolated final class ProgressiveMP3Download: Sendable {
 
         mutating func fail() {
             invalidated = true
+            durationEstimate = nil
             file = nil
             wake()
         }
@@ -28,23 +32,78 @@ public nonisolated final class ProgressiveMP3Download: Sendable {
 
     public static let recoveryTimeout = Duration.seconds(OpenCastURLSessionFactory.downloadRequestTimeout * 2)
 
+    /// Installed by the owner of a temporary transfer only after it has been admitted.
+    /// Reader invalidation alone (a seek, user action or episode change) must not cancel a download.
+    @MainActor public var onStartupTimeout: (@MainActor (ProgressiveMP3Download) -> Void)?
+
+    @MainActor var onChapters: (([EpisodeChapter]) -> Void)?
+
+    func readBufferedChapters(audioOffset: Int) {
+        guard let stream = state.withLock({ $0.stream }),
+              let prefix = stream.chapterPrefix(audioOffset: audioOffset) else { return }
+        Task { @MainActor [weak self] in
+            guard self?.onChapters != nil,
+                  let chapters = try? await AVAssetChapterReader.chapters(inMP3Prefix: prefix),
+                  !chapters.isEmpty else { return }
+            self?.onChapters?(chapters)
+        }
+    }
+
     public let sourceURL: URL
+    public let isStreaming: Bool
     private let state = Mutex(State())
 
-    public init(sourceURL: URL) {
+    public convenience init(sourceURL: URL) {
+        self.init(sourceURL: sourceURL, streaming: false)
+    }
+
+    public static func streaming(sourceURL: URL) -> ProgressiveMP3Download {
+        ProgressiveMP3Download(sourceURL: sourceURL, streaming: true)
+    }
+
+    private init(sourceURL: URL, streaming: Bool) {
         self.sourceURL = sourceURL
+        isStreaming = streaming
+    }
+
+    deinit {
+        state.withLock { $0.stream }?.invalidate()
+    }
+
+    public var streamMetrics: MP3StreamMetrics {
+        state.withLock { $0.stream }?.metrics ?? MP3StreamMetrics()
+    }
+
+    func setStreamingPaused(_ paused: Bool) {
+        guard isStreaming else { return }
+        state.withLock {
+            $0.paused = paused
+            $0.stream?.pause(paused)
+        }
     }
 
     public var isInvalidated: Bool {
-        state.withLock { $0.invalidated }
+        state.withLock { $0.invalidated || $0.stream?.metrics.invalidated == true }
+    }
+
+    var supportsRandomAccess: Bool { state.withLock { $0.stream?.supportsRandomAccess == true } }
+    var streamBufferedRange: Range<Int> { state.withLock { $0.stream?.bufferedRange ?? 0 ..< 0 } }
+    var durationEstimate: Double? { state.withLock { $0.durationEstimate } }
+
+    func reportDurationEstimate(_ seconds: Double?) {
+        if let seconds, !seconds.isFinite || seconds <= 0 { return }
+        state.withLock {
+            guard !$0.invalidated else { return }
+            $0.durationEstimate = seconds
+        }
     }
 
     var readWaitCount: Int {
-        state.withLock { $0.waits }
+        state.withLock { $0.stream?.waitCount ?? $0.waits }
     }
 
     var readableByteCount: Int {
-        state.withLock { $0.committed }
+        state.withLock { $0.stream?.metrics.receivedBytes ?? $0.committed }
     }
 
     var completedIdentity: PlaybackLocalFileIdentity? {
@@ -53,7 +112,8 @@ public nonisolated final class ProgressiveMP3Download: Sendable {
 
     public func invalidate() {
         state.withLock {
-            if $0.identity == nil {
+            if $0.identity == nil, !$0.invalidated {
+                $0.stream?.invalidate()
                 $0.fail()
             }
         }
@@ -122,6 +182,17 @@ public nonisolated final class ProgressiveMP3Download: Sendable {
     }
 
     func read(at offset: Int, until deadline: ContinuousClock.Instant? = nil) async throws -> (data: Data, length: Int) {
+        if isStreaming {
+            let stream = try state.withLock { state in
+                guard !state.invalidated else { throw PauseShorteningError.audioEndedEarly }
+                if let stream = state.stream { return stream }
+                let stream = MP3RangeStream(url: sourceURL)
+                stream.pause(state.paused)
+                state.stream = stream
+                return stream
+            }
+            return try await stream.read(at: offset, until: deadline)
+        }
         // One feed owns the reader. Even the final prefix cannot signal clean EOF
         // until the downloader has verified and promoted this file generation.
         let wake: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)? = try state.withLock { state in

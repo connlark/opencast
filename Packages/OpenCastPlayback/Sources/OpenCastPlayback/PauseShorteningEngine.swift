@@ -22,7 +22,8 @@ final class PauseShorteningEngine {
     private let voiceBoost: PauseShorteningVoiceBoost
     private let queue = PauseShorteningQueue()
     private let progressiveDownload: ProgressiveMP3Download?
-    var isPrimed: Bool { queue.status.isPrimed }
+    // A resumed refill already has its own deadline, even with an empty queue.
+    var needsStartupMonitoring: Bool { !awaitsMedia && !queue.status.isPrimed }
     private var synchronizer: AVSampleBufferRenderSynchronizer?
     private var feed: PauseShorteningFeed?
     private var isInvalidated = false
@@ -47,7 +48,7 @@ final class PauseShorteningEngine {
     private var readWaitsAtStart = 0
     private var primingSeconds = 1
     private var refillTimeout: Task<Void, Never>?
-    private var awaitsMedia: Bool { refillTimeout != nil }
+    private var awaitsMedia = false
     #if os(iOS)
     private var bufferingTask: UIBackgroundTaskIdentifier = .invalid
     #endif
@@ -125,6 +126,7 @@ final class PauseShorteningEngine {
             return
         }
         isPlayRequested = true
+        if awaitsMedia { armRefillTimeout() }
         if !isAudible {
             beginBufferingTask()
         }
@@ -271,12 +273,8 @@ final class PauseShorteningEngine {
         let refill = refilling && isClockRunning && isPlayRequested
         endRefill()
         if refill {
-            // Individual reads can keep succeeding on a trickle that never fills the buffer.
-            refillTimeout = Task { [weak self] in
-                try? await Task.sleep(for: ProgressiveMP3Download.recoveryTimeout)
-                guard !Task.isCancelled else { return }
-                self?.fail(URLError(.timedOut))
-            }
+            awaitsMedia = true
+            armRefillTimeout()
         }
         beginBufferingTask()
         let previousRun = runTask
@@ -324,7 +322,22 @@ final class PauseShorteningEngine {
         }
     }
 
+    private func armRefillTimeout() {
+        guard refillTimeout == nil else { return }
+        // Individual reads can keep succeeding on a trickle that never fills the buffer.
+        refillTimeout = Task { [weak self] in
+            try? await Task.sleep(for: ProgressiveMP3Download.recoveryTimeout)
+            guard !Task.isCancelled else { return }
+            self?.fail(URLError(.timedOut))
+        }
+    }
+
     private func endRefill() {
+        awaitsMedia = false
+        cancelRefillTimeout()
+    }
+
+    private func cancelRefillTimeout() {
         refillTimeout?.cancel()
         refillTimeout = nil
     }
@@ -449,6 +462,7 @@ final class PauseShorteningEngine {
     }
 
     private func stopClock() {
+        cancelRefillTimeout()
         endBufferingTask()
         guard isClockRunning else {
             return

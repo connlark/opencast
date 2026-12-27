@@ -4,6 +4,9 @@ import Observation
 import OpenCastCore
 import OpenCastVoiceBoost
 import os
+#if os(iOS)
+import UIKit
+#endif
 
 typealias VoiceBoostAudioTapFactory = (
     VoiceBoostConfiguration,
@@ -36,6 +39,12 @@ public final class AVFoundationPlaybackController {
     public private(set) var state: PlaybackState = .idle
     public private(set) var position: TimeInterval = 0
     public private(set) var duration: TimeInterval?
+    /// The scrubber can use a provisional duration. It must never finish or clamp playback.
+    public private(set) var presentationDuration: TimeInterval?
+    @ObservationIgnored public private(set) var streamFeedDuration: TimeInterval?
+    public private(set) var chapterRevision = 0
+    @ObservationIgnored public private(set) var chapterSourceGeneration = 0
+    @ObservationIgnored private var embeddedChapters: [EpisodeChapter] = []
     public private(set) var progress: Double = 0
     public private(set) var progressBoundaryID = 0
     /// Advances even when a command leaves the state unchanged, so a temporary
@@ -65,8 +74,13 @@ public final class AVFoundationPlaybackController {
     @ObservationIgnored private var pauseShorteningEngine: (any PauseShorteningPlaying)?
     @ObservationIgnored private var hasPauseShorteningFailed = false
     @ObservationIgnored public private(set) var startedWithProgressiveDownload = false
+    @ObservationIgnored private var mp3StreamURL: URL?
+    public private(set) var didTimeOutProgressiveStartup = false
     @ObservationIgnored public private(set) var progressiveDownload: ProgressiveMP3Download?
     @ObservationIgnored private var progressiveStartup: Task<Void, Never>?
+    #if os(iOS)
+    @ObservationIgnored private var fallbackTask: UIBackgroundTaskIdentifier = .invalid
+    #endif
     @ObservationIgnored private var promotedDurationTask: Task<Void, Never>?
     @ObservationIgnored private let mediaSession: SystemPlaybackMediaSession
     @ObservationIgnored private var timeObserver: PlayerTimeObserver?
@@ -75,12 +89,13 @@ public final class AVFoundationPlaybackController {
     @ObservationIgnored private var skipZoneBoundaryObservers: [PlayerTimeObserver] = []
     @ObservationIgnored private var skipZoneBoundaryGeneration = 0
     @ObservationIgnored private var seeksInFlight = 0
+    @ObservationIgnored private var latestSeekIntent = PlaybackSeekIntent.restore
     @ObservationIgnored private var currentItemObservationGeneration = 0
     @ObservationIgnored private var mediaClockObservers: [UUID: PlayerTimeObserver] = [:]
     @ObservationIgnored private var mediaClockIntervals: [UUID: TimeInterval] = [:]
     @ObservationIgnored private var mediaClockContinuations: [UUID: AsyncStream<PlaybackMediaClockSample>.Continuation] = [:]
     @ObservationIgnored private var mediaClockTimers: [UUID: any DispatchSourceTimer] = [:]
-    @ObservationIgnored private var publishedPosition: (position: TimeInterval, at: ContinuousClock.Instant)?
+    @ObservationIgnored private var publishedPosition: (position: TimeInterval, at: ContinuousClock.Instant, duration: TimeInterval?)?
     @ObservationIgnored private var currentItemEndObserver: NSObjectProtocol?
     @ObservationIgnored private var currentItemPlaybackStalledObserver: NSObjectProtocol?
     @ObservationIgnored private var currentItemDurationObservation: NSKeyValueObservation?
@@ -184,6 +199,7 @@ public final class AVFoundationPlaybackController {
     }
 
     isolated deinit {
+        endFallbackTask()
         for observer in mediaClockObservers.values {
             player.removeTimeObserver(observer.token)
         }
@@ -217,7 +233,9 @@ public final class AVFoundationPlaybackController {
         _ episode: Episode,
         startPosition: TimeInterval = 0,
         boundaries: PlaybackEpisodeBoundaries = .disabled,
-        progressiveDownload: ProgressiveMP3Download? = nil
+        progressiveDownload: ProgressiveMP3Download? = nil,
+        feedDuration: TimeInterval? = nil,
+        pauseShorteningEnabled: Bool? = nil
     ) throws {
         guard let audioURL = episode.audioURL else {
             throw OpenCastCoreError.missingAudioURL
@@ -229,11 +247,15 @@ public final class AVFoundationPlaybackController {
         }
         removeCurrentItemObservations()
         retirePauseShorteningEngine()
+        if let pauseShorteningEnabled {
+            isPauseShorteningEnabled = pauseShorteningEnabled
+        }
         hasPauseShorteningFailed = false
         playbackPositionProtection.clear()
         voiceBoostTrackLoadTask?.cancel()
         voiceBoostTrackLoadTask = nil
         isPlaybackRequested = false
+        shouldResumeAfterInterruption = false
         // A cue from the previous episode's last skip must not run into this one.
         silenceAutoSkipCue()
         clearExpiredSleepTimerRearm()
@@ -249,12 +271,19 @@ public final class AVFoundationPlaybackController {
         }
 
         var episode = episode
-        if #available(macOS 27, iOS 27, *), isPauseShorteningEnabled, startPosition == 0,
+        streamFeedDuration = finitePositive(episode.duration) ?? finitePositive(feedDuration)
+        mp3StreamURL = nil
+        if progressiveDownload?.isStreaming == true, progressiveDownload?.sourceURL == audioURL,
+           boundaries.skipOutroSeconds == 0, !audioURL.isFileURL {
+            mp3StreamURL = audioURL
+        }
+        if #available(macOS 27, iOS 27, *), isPauseShorteningEnabled, startPosition == 0 || mp3StreamURL != nil,
            boundaries.skipOutroSeconds == 0, !audioURL.isFileURL, progressiveDownload?.sourceURL == audioURL {
             self.progressiveDownload = progressiveDownload
             // RSS durations can exclude inserted ads. A progress flush must not finish the episode early.
             episode.duration = nil
         }
+        didTimeOutProgressiveStartup = false
         startedWithProgressiveDownload = self.progressiveDownload != nil
         let episodeDuration = finitePositive(episode.duration)
         let initialPosition = clampPlaybackPosition(startPosition, to: episodeDuration)
@@ -310,14 +339,27 @@ public final class AVFoundationPlaybackController {
         }
     }
 
+    private func refreshChapterSource(preservingChapters: Bool = false) {
+        if !preservingChapters {
+            chapterSourceGeneration = currentItemGeneration
+            embeddedChapters = []
+        }
+        chapterRevision += 1
+    }
+
     public func loadCurrentItemChapters() async throws -> [EpisodeChapter] {
+        if !embeddedChapters.isEmpty { return embeddedChapters }
         if progressiveDownload != nil, pauseShorteningEngine?.asset.url.isFileURL != true {
             return []
         }
         guard let asset = pauseShorteningEngine?.asset ?? player.currentItem?.asset else {
             return []
         }
-        return try await AVAssetChapterReader.chapters(in: asset)
+        let generation = currentItemGeneration
+        let chapters = try await AVAssetChapterReader.chapters(in: asset)
+        guard currentItemGeneration == generation, !Task.isCancelled else { return [] }
+        embeddedChapters = chapters
+        return chapters
     }
 
     /// Replaces this episode's audio without starting a new listening session.
@@ -337,6 +379,7 @@ public final class AVFoundationPlaybackController {
         }
 
         episode.audioURL = fileURL
+        mp3StreamURL = nil
         snapshot.currentEpisode = episode
         hasPauseShorteningFailed = false
         playbackFailureRecoveryPolicy.reset()
@@ -350,6 +393,7 @@ public final class AVFoundationPlaybackController {
             pauseShorteningEngine.asset = asset
             // Chapters and source identity change, but the running renderer keeps its callbacks.
             currentItemGeneration += 1
+            refreshChapterSource()
             setBoundaries(of: pauseShorteningEngine)
             if pauseShorteningEngine.duration == nil {
                 measurePromotedDuration(of: asset, identity: fileIdentity)
@@ -400,6 +444,7 @@ public final class AVFoundationPlaybackController {
         }
 
         isPauseShorteningEnabled = isEnabled
+        if isEnabled, mp3StreamURL != nil { hasPauseShorteningFailed = false }
         // A deleted download plays on from the file it has open, and a rebuild could not open it.
         guard let audioURL = snapshot.currentEpisode?.audioURL,
               shortensPauses(in: audioURL) != (pauseShorteningEngine != nil),
@@ -408,7 +453,8 @@ public final class AVFoundationPlaybackController {
             return
         }
 
-        if rebuildCurrentItem() {
+        let sameRecording = !audioURL.isFileURL || currentItemLocalFileIdentity == PlaybackLocalFileIdentity(at: audioURL)
+        if rebuildCurrentItem(preservingChapters: sameRecording) {
             continueAfterRebuild()
         }
     }
@@ -580,6 +626,8 @@ public final class AVFoundationPlaybackController {
     }
 
     public func unload() {
+        mp3StreamURL = nil
+        didTimeOutProgressiveStartup = false
         startedWithProgressiveDownload = false
         playbackIntentRevision &+= 1
         isPlaybackRequested = false
@@ -598,6 +646,8 @@ public final class AVFoundationPlaybackController {
         player.pause()
         player.replaceCurrentItem(with: nil)
         currentItemGeneration += 1
+        refreshChapterSource()
+        streamFeedDuration = nil
         currentVoiceBoostTap = nil
         pendingVoiceBoostContinuationState = nil
         currentItemLocalFileIdentity = nil
@@ -640,7 +690,11 @@ public final class AVFoundationPlaybackController {
         if intent.supersedesTemporaryPause {
             playbackIntentRevision &+= 1
         }
-        let clamped = clampedPosition(position)
+        var clamped = clampedPosition(position)
+        // A stream must decode through EOF to verify the last frame, even at the right edge.
+        if intent == .scrub, clamped == progressiveDownload?.durationEstimate {
+            clamped = max(0, clamped - PauseShorteningFormat.seconds(1))
+        }
         currentVoiceBoostTap?.reset()
         seekPlayer(to: clamped, mode: .userInitiated(intent))
         snapshot.position = clamped
@@ -867,6 +921,9 @@ public final class AVFoundationPlaybackController {
             publishPlaybackState()
         } else {
             syncObservableState()
+            if progressiveDownload?.isStreaming == true, publishedPosition?.duration != presentationDuration {
+                publishPlaybackState()
+            }
         }
     }
 
@@ -1185,10 +1242,8 @@ public final class AVFoundationPlaybackController {
             isPlaybackRequested: isPlaybackRequested,
             state: snapshot.state
         )
-        // An interruption can pause twice, and the second must keep the first one's intent:
-        //   the engine reports the silence
-        //   the system's notification finds playback paused
-        let engineRecordedResumeIntent = pauseShorteningEngine != nil && shouldResumeAfterInterruption
+        // The engine and the system can report one interruption on opposite sides of a player switch.
+        let priorResumeIntent = shouldResumeAfterInterruption
         forgetLostAudioSession()
         guard snapshot.currentEpisode != nil else {
             isPlaybackRequested = false
@@ -1197,7 +1252,7 @@ public final class AVFoundationPlaybackController {
             return
         }
         pause(reason: "audio session interruption began")
-        shouldResumeAfterInterruption = recordedResumeIntent || engineRecordedResumeIntent
+        shouldResumeAfterInterruption = recordedResumeIntent || priorResumeIntent
     }
 
     private func forgetLostAudioSession() {
@@ -1286,6 +1341,9 @@ public final class AVFoundationPlaybackController {
             : nil
         let asset = AVURLAsset(url: audioURL, options: options)
         let playerItem = AVPlayerItem(asset: asset)
+        if audioURL == mp3StreamURL, isPauseShorteningEnabled {
+            playerItem.preferredForwardBufferDuration = 8
+        }
         installVoiceBoostTap(on: playerItem, continuationState: continuationState)
         scheduleTrackBoundVoiceBoostTapInstall(for: playerItem, asset: asset)
         return playerItem
@@ -1595,6 +1653,12 @@ public final class AVFoundationPlaybackController {
 
     private func requestPlaybackForCurrentItem() {
         if let pauseShorteningEngine {
+            if let source = progressiveDownload, source.isStreaming {
+                source.setStreamingPaused(false)
+                if pauseShorteningEngine.needsStartupMonitoring, progressiveStartup == nil {
+                    monitorStartup(source, engine: pauseShorteningEngine)
+                }
+            }
             pauseShorteningEngine.play(rate: snapshot.rate)
             snapshot.state = pauseShorteningEngine.isAudible ? .playing : .buffering
             recordDiagnosticsEvent(
@@ -1670,7 +1734,7 @@ public final class AVFoundationPlaybackController {
         return currentItem.status == .failed
     }
 
-    private func rebuildCurrentItem() -> Bool {
+    private func rebuildCurrentItem(preservingChapters: Bool = false) -> Bool {
         guard let episode = snapshot.currentEpisode,
               let audioURL = episode.audioURL
         else {
@@ -1678,6 +1742,8 @@ public final class AVFoundationPlaybackController {
             return false
         }
 
+        // A deliberate landing inside an ad should survive the player change until it actually lands.
+        let continueSeek = seeksInFlight > 0 && (latestSeekIntent == .chapter || latestSeekIntent == .scrub)
         if needsNewPlayer {
             installNewPlayer()
         }
@@ -1699,10 +1765,10 @@ public final class AVFoundationPlaybackController {
             ?? pendingVoiceBoostContinuationState
         currentVoiceBoostTap = nil
 
-        installCurrentItem(audioURL: audioURL, continuationState: continuationState)
+        installCurrentItem(audioURL: audioURL, continuationState: continuationState, preservingChapters: preservingChapters)
 
-        if snapshot.position > 0 {
-            seekPlayer(to: snapshot.position, mode: .restoredPosition)
+        if continueSeek || snapshot.position > 0 {
+            seekPlayer(to: snapshot.position, mode: continueSeek ? .userInitiated(latestSeekIntent) : .restoredPosition)
         }
 
         snapshot.state = .loading
@@ -1713,7 +1779,8 @@ public final class AVFoundationPlaybackController {
 
     private func installCurrentItem(
         audioURL: URL,
-        continuationState: VoiceBoostContinuationState? = nil
+        continuationState: VoiceBoostContinuationState? = nil,
+        preservingChapters: Bool = false
     ) {
         if #available(macOS 27, iOS 27, *), shortensPauses(in: audioURL) {
             installPauseShorteningEngine(audioURL: audioURL, continuationState: continuationState)
@@ -1722,6 +1789,7 @@ public final class AVFoundationPlaybackController {
             player.replaceCurrentItem(with: playerItem)
             observeCurrentItem(playerItem)
         }
+        refreshChapterSource(preservingChapters: preservingChapters)
         refreshOutroBoundaryObserver()
     }
 
@@ -1746,7 +1814,7 @@ public final class AVFoundationPlaybackController {
             return false
         }
         return isPauseShorteningEnabled && !hasPauseShorteningFailed
-            && (audioURL.isFileURL || progressiveDownload?.sourceURL == audioURL)
+            && (audioURL.isFileURL || progressiveDownload?.sourceURL == audioURL || audioURL == mp3StreamURL)
     }
 
     @available(macOS 27, iOS 27, *)
@@ -1762,6 +1830,22 @@ public final class AVFoundationPlaybackController {
         player.replaceCurrentItem(with: nil)
         currentItemGeneration += 1
         let generation = currentItemObservationGeneration
+        if audioURL == mp3StreamURL {
+            if progressiveDownload?.isStreaming != true || progressiveDownload?.sourceURL != audioURL
+                || progressiveDownload?.isInvalidated == true {
+                progressiveDownload?.invalidate()
+                progressiveDownload = .streaming(sourceURL: audioURL)
+            }
+            progressiveDownload?.setStreamingPaused(true)
+            progressiveDownload?.onChapters = { [weak self] chapters in
+                guard let self, currentItemObservationGeneration == generation, embeddedChapters != chapters else { return }
+                embeddedChapters = chapters
+                chapterRevision += 1
+            }
+            startedWithProgressiveDownload = true
+            snapshot.duration = nil
+            snapshot.currentEpisode?.duration = nil
+        }
         let engine = PauseShorteningEngine(
             fileURL: audioURL,
             startPosition: snapshot.position,
@@ -1773,24 +1857,35 @@ public final class AVFoundationPlaybackController {
             self?.handlePauseShorteningEvent(event, generation: generation)
         }
         pauseShorteningEngine = engine
-        if let progressiveDownload {
-            progressiveStartup = Task { [weak self, weak engine] in
-                // Give large ID3 tags a little longer only while the transfer is advancing.
-                var previous = 0
-                let graceSeconds = 4
-                for attempt in 0 ... graceSeconds {
-                    try? await Task.sleep(for: .seconds(attempt == 0 ? 2 : 1))
-                    guard !Task.isCancelled, let self, self.progressiveDownload === progressiveDownload,
-                          engine?.isPrimed == false, progressiveDownload.completedIdentity == nil else {
-                        return
-                    }
-                    let bytes = progressiveDownload.readableByteCount
-                    guard attempt < graceSeconds, bytes > previous else {
-                        handlePauseShorteningEvent(.failed(URLError(.timedOut)), generation: generation)
-                        return
-                    }
-                    previous = bytes
+        if let progressiveDownload, !progressiveDownload.isStreaming {
+            monitorStartup(progressiveDownload, engine: engine)
+        }
+    }
+
+    private func monitorStartup(_ progressiveDownload: ProgressiveMP3Download, engine: any PauseShorteningPlaying) {
+        let generation = currentItemObservationGeneration
+        progressiveStartup = Task { [weak self, weak engine] in
+            // The head, trailer and target can require separate round trips.
+            var previous = 0
+            var lastAdvance = 0
+            let lastAttempt = progressiveDownload.isStreaming ? 10 : 4
+            for attempt in 0 ... lastAttempt {
+                try? await Task.sleep(for: .seconds(attempt == 0 ? 2 : 1))
+                guard !Task.isCancelled, let self, self.progressiveDownload === progressiveDownload,
+                      engine?.needsStartupMonitoring == true, progressiveDownload.completedIdentity == nil else {
+                    return
                 }
+                let bytes = progressiveDownload.readableByteCount
+                let live = !progressiveDownload.isInvalidated
+                if bytes > previous { lastAdvance = attempt }
+                let awaitingBody = bytes == 0 && attempt < 2
+                    && (progressiveDownload.isStreaming || progressiveDownload.onStartupTimeout != nil)
+                let seeking = progressiveDownload.isStreaming && bytes > 0 && attempt - lastAdvance < 3
+                guard live, attempt < lastAttempt, bytes > previous || awaitingBody || seeking else {
+                    handlePauseShorteningEvent(.failed(URLError(.timedOut)), generation: generation)
+                    return
+                }
+                previous = bytes
             }
         }
     }
@@ -1803,6 +1898,8 @@ public final class AVFoundationPlaybackController {
         progressiveStartup = nil
         promotedDurationTask?.cancel()
         promotedDurationTask = nil
+        progressiveDownload?.onStartupTimeout = nil
+        progressiveDownload?.onChapters = nil
         progressiveDownload?.invalidate()
         progressiveDownload = nil
         guard let engine = pauseShorteningEngine else {
@@ -1851,16 +1948,51 @@ public final class AVFoundationPlaybackController {
             recordDiagnosticsEvent(
                 "pause shortening failed error=\(AVFoundationPlaybackDiagnosticsFormatter.errorSummary(for: error))"
             )
+            if let source = progressiveDownload, source.completedIdentity == nil, progressiveStartup != nil || source.isStreaming {
+                if (error as? URLError)?.code == .timedOut, !source.isInvalidated, let cancel = source.onStartupTimeout {
+                    source.onStartupTimeout = nil
+                    didTimeOutProgressiveStartup = true
+                    cancel(source)
+                    guard generation == currentItemObservationGeneration else { return }
+                }
+                if isPlaybackRequested {
+                    beginFallbackTask()
+                }
+            }
             // An unindexed seek can still use the local asset reader after promotion.
             hasPauseShorteningFailed = progressiveDownload == nil || snapshot.currentEpisode?.audioURL?.isFileURL != true
-            if rebuildCurrentItem() {
+            if rebuildCurrentItem(preservingChapters: progressiveDownload?.isStreaming == true) {
                 continueAfterRebuild()
             }
         }
     }
 
+    // Tearing down the engine ends its background time. AVPlayer still needs to
+    // fetch the item before audio can keep the app running again.
+    private func beginFallbackTask() {
+        #if os(iOS)
+        guard fallbackTask == .invalid else { return }
+        fallbackTask = UIApplication.shared.beginBackgroundTask(withName: "Start streaming playback") { [weak self] in
+            self?.endFallbackTask()
+            self?.recordDiagnosticsEvent("stream fallback background time expired")
+        }
+        recordDiagnosticsEvent(fallbackTask == .invalid
+            ? "stream fallback background time denied" : "stream fallback background time granted")
+        #endif
+    }
+
+    private func endFallbackTask() {
+        #if os(iOS)
+        guard fallbackTask != .invalid else { return }
+        let task = fallbackTask
+        fallbackTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+        #endif
+    }
+
     private func handlePauseShorteningAudibleChanged(_ isAudible: Bool, engine: any PauseShorteningPlaying) {
         if isAudible {
+            progressiveDownload?.onStartupTimeout = nil
             progressiveStartup?.cancel()
             progressiveStartup = nil
             startMediaClockTimers()
@@ -1928,6 +2060,11 @@ public final class AVFoundationPlaybackController {
 
     private func pausePlayer() {
         if let pauseShorteningEngine {
+            if let source = progressiveDownload, source.isStreaming {
+                progressiveStartup?.cancel()
+                progressiveStartup = nil
+                source.setStreamingPaused(true)
+            }
             pauseShorteningEngine.pause()
         } else {
             player.pause()
@@ -2194,6 +2331,7 @@ public final class AVFoundationPlaybackController {
         case .userInitiated, .restoredPosition:
             pendingAutoSkipTarget = nil
         }
+        latestSeekIntent = mode.intent
         let protectedSeekGeneration = playbackPositionProtection.startSeek(to: clamped)
         let itemGeneration = currentItemObservationGeneration
         if let pauseShorteningEngine {
@@ -2761,11 +2899,27 @@ public final class AVFoundationPlaybackController {
         syncObservableState()
     }
 
+    private var provisionalStreamDuration: TimeInterval? {
+        guard mp3StreamURL != nil else { return nil }
+        if let estimate = progressiveDownload?.durationEstimate, estimate > snapshot.position {
+            return estimate
+        }
+        guard let streamFeedDuration, streamFeedDuration > snapshot.position else { return nil }
+        return streamFeedDuration
+    }
+
     private func syncObservableState() {
+        #if os(iOS)
+        if fallbackTask != .invalid, !isPlaybackRequested || snapshot.state == .playing {
+            endFallbackTask()
+            recordDiagnosticsEvent("stream fallback background time released")
+        }
+        #endif
         setIfChanged(\.currentEpisode, to: snapshot.currentEpisode)
         setIfChanged(\.state, to: snapshot.state)
         setIfChanged(\.position, to: snapshot.position)
         setIfChanged(\.duration, to: snapshot.duration)
+        setIfChanged(\.presentationDuration, to: snapshot.duration ?? provisionalStreamDuration)
         let normalizedProgress = snapshot.normalizedProgress
         setIfChanged(\.progress, to: normalizedProgress)
         setIfChanged(\.progressBoundaryID, to: snapshot.progressBoundaryID)
@@ -2837,9 +2991,10 @@ public final class AVFoundationPlaybackController {
             snapshot.position = 0
         }
 
-        mediaSession.publish(snapshot, resolvedDuration: duration)
+        let shownDuration = duration ?? provisionalStreamDuration
+        mediaSession.publish(snapshot, resolvedDuration: shownDuration)
         if pauseShorteningEngine != nil {
-            publishedPosition = (snapshot.position, .now)
+            publishedPosition = (snapshot.position, .now, shownDuration)
         }
     }
 

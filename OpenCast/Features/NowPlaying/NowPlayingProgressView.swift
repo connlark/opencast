@@ -14,7 +14,28 @@ struct NowPlayingProgressView: View {
     let onEditingChanged: (Bool) -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
+        if let duration, duration.isFinite, duration > 0 {
+            timeline(duration: duration)
+        } else {
+            VStack(spacing: 6) {
+                Slider(value: .constant(0))
+                Text("0:00").font(.caption)
+            }
+            .hidden()
+            .overlay {
+                Text("\(displayedPosition.formattedPlaybackDuration) elapsed")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("Playback Progress")
+            }
+        }
+    }
+
+    private func timeline(duration: TimeInterval) -> some View {
+        let sliderUpperBound = max(duration, 1)
+        let remaining = max(duration - displayedPosition, 0).formattedPlaybackDuration
+        return VStack(spacing: 6) {
             Slider(
                 value: $scrubPosition,
                 in: 0...sliderUpperBound,
@@ -23,7 +44,7 @@ struct NowPlayingProgressView: View {
             .accessibilityHint(noteTimestamps.isEmpty ? "" : "Notes marked at " + noteTimestamps.sorted().map { $0.formattedPlaybackDuration }.joined(separator: ", "))
             .accessibilityLabel("Playback Progress")
             .accessibilityIdentifier("Playback Progress")
-            .accessibilityValue(progressAccessibilityValue)
+            .accessibilityValue("\(displayedPosition.formattedPlaybackDuration) elapsed, -\(remaining) remaining")
 
             let noteMarkers = Self.noteMarkers(duration: duration, timestamps: noteTimestamps)
             if !zones.isEmpty || !displayOnlyZones.isEmpty || !chapterMarkers.isEmpty || !noteMarkers.isEmpty {
@@ -40,7 +61,7 @@ struct NowPlayingProgressView: View {
                 Text(displayedPosition.formattedPlaybackDuration)
                     .monospacedDigit()
                 Spacer()
-                Text(remainingDurationText)
+                Text("-\(remaining)")
                     .monospacedDigit()
             }
             .font(.caption)
@@ -49,10 +70,6 @@ struct NowPlayingProgressView: View {
         .onChange(of: sliderUpperBound) { _, upperBound in
             scrubPosition = scrubPosition.clamped(to: 0...upperBound)
         }
-    }
-
-    private var sliderUpperBound: TimeInterval {
-        max(duration ?? max(displayedPosition, 1), 1)
     }
 
     private var chapterMarkers: [TimeInterval] {
@@ -67,22 +84,5 @@ struct NowPlayingProgressView: View {
             return []
         }
         return timestamps.filter { $0.isFinite && $0 >= 0 && $0 <= duration }
-    }
-
-    private var remainingDurationText: String {
-        guard let duration, duration.isFinite, duration > 0 else {
-            return "--:--"
-        }
-
-        let remaining = max(duration - displayedPosition, 0)
-        return "-\(remaining.formattedPlaybackDuration)"
-    }
-
-    private var progressAccessibilityValue: String {
-        guard let duration, duration.isFinite, duration > 0 else {
-            return "\(displayedPosition.formattedPlaybackDuration) elapsed"
-        }
-
-        return "\(displayedPosition.formattedPlaybackDuration) elapsed, \(remainingDurationText) remaining"
     }
 }

@@ -20,11 +20,11 @@ struct DiagnosticsView: View {
             DiagnosticsRefreshLogsSection(refreshLogs: refreshLogs)
 
             Section {
-                Toggle("Process MP3s While Downloading", isOn: $usesProgressiveMP3)
+                Toggle("Process MP3 Streams", isOn: $usesProgressiveMP3)
             } header: {
                 Text("Clever Speed")
             } footer: {
-                Text("Turn this off to start Clever Speed only after the download finishes. This applies to the next episode on this device.")
+                Text("Turn this off to use Clever Speed only for downloaded episodes. This applies to the next episode on this device.")
             }
 
             #if DEBUG

@@ -72,6 +72,7 @@ final class PlaybackSettingsStore {
         podcastID: String? = nil,
         rateOverride: Float? = nil,
         pauseShorteningOverride: Bool? = nil,
+        replacingCurrentItem: Bool = false,
         modelContext: ModelContext,
         playback: any PlaybackSettingsControlling
     ) {
@@ -139,7 +140,13 @@ final class PlaybackSettingsStore {
             lastErrorMessage = "Unable to load playback settings: \(error.localizedDescription)"
         }
 
-        apply(to: playback)
+        applyVoiceBoost(to: playback)
+        applySkipIntervals(to: playback)
+        applyAutoSkip(to: playback)
+        // Applying the next show's switch can rebuild the outgoing item and restart its network requests.
+        if !replacingCurrentItem {
+            playback.setPauseShorteningEnabled(isPauseShorteningEnabled)
+        }
     }
 
     /// Whether to save compares with the stored target, not `playback.rate`: the speed playing can
@@ -850,13 +857,6 @@ final class PlaybackSettingsStore {
             lastErrorMessage = "Unable to update skip interval: \(error.localizedDescription)"
             return false
         }
-    }
-
-    private func apply(to playback: any PlaybackSettingsControlling) {
-        applyVoiceBoost(to: playback)
-        applySkipIntervals(to: playback)
-        applyAutoSkip(to: playback)
-        playback.setPauseShorteningEnabled(isPauseShorteningEnabled)
     }
 
     private func applyVoiceBoost(to playback: any PlaybackSettingsControlling) {

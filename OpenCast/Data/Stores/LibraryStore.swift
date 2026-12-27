@@ -1028,8 +1028,11 @@ final class LibraryStore {
             )
         }
 
-        let duration = sanitizedDuration(progress.duration ?? episode.duration)
-        let position = sanitizedPosition(progress.position, duration: duration)
+        let completionDuration = sanitizedDuration(progress.duration ?? episode.duration)
+        let position = sanitizedPosition(progress.position, duration: completionDuration)
+        let duration = progress.duration == 0
+            ? sanitizedDuration(episode.duration).flatMap { $0 > position ? $0 : nil }
+            : completionDuration
         let fractionCompleted: Double
         let remaining: TimeInterval?
         if let duration, duration > 0 {
@@ -1045,7 +1048,7 @@ final class LibraryStore {
             duration: duration,
             fractionCompleted: fractionCompleted,
             remaining: remaining,
-            isCompleted: progress.isPlayed || EpisodeProgressRules.isPlayed(position: position, duration: duration)
+            isCompleted: progress.isPlayed || EpisodeProgressRules.isPlayed(position: position, duration: completionDuration)
         )
     }
 

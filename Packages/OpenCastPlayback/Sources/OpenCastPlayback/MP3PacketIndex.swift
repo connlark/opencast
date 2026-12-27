@@ -1,6 +1,6 @@
 import Foundation
 
-private nonisolated struct MP3Frame {
+nonisolated struct MP3Frame {
     private static let mpeg1Rates = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
     private static let mpeg2Rates = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
 
@@ -29,10 +29,14 @@ private nonisolated struct MP3Frame {
 }
 
 nonisolated final class MP3PacketIndex {
+    static let strideSample = 50
+
     let start: Int
-    private let first: MP3Frame
+    let first: MP3Frame
     private var offsets: [Int] = []
-    private var count = 0
+    private(set) var count = 0
+    private var constantBitRate = true
+    private var uniformSize = true
     private var next: Int
     private var carry = [UInt8]()
     private(set) var indexing = true
@@ -83,10 +87,39 @@ nonisolated final class MP3PacketIndex {
 
     private func advance(_ frame: MP3Frame?) -> Bool {
         guard let frame, first.compatible(frame) else { indexing = false; return false }
+        if frame.bits != first.bits { constantBitRate = false }
+        if frame.size != first.size { uniformSize = false }
         if count % 32 == 0 { offsets.append(next) }
         next += frame.size
         count += 1
         return true
+    }
+
+    // At these sample rates a full padding cycle lasts at most 49 packets.
+    var constantStride: Double? {
+        guard indexing, constantBitRate, count >= Self.strideSample else { return nil }
+        let stride = uniformSize ? Double(first.size) : first.stride
+        guard abs(Double(next - start) - Double(count) * stride) <= MP3ConstantRateSeek.tolerance else { return nil }
+        return stride
+    }
+
+    func packetCount(audioEnd: Int) -> Int? {
+        guard let stride = constantStride, audioEnd > start else { return nil }
+        let bytes = audioEnd - start
+        let packets = Int((Double(bytes) / stride).rounded())
+        let tolerance = uniformSize ? 0 : Int(MP3ConstantRateSeek.tolerance)
+        guard packets >= count, abs(Int((Double(packets) * stride).rounded()) - bytes) <= tolerance else {
+            return nil
+        }
+        return packets
+    }
+
+    // A 128-byte ID3v1 trailer is optional. A short stride can make both
+    // lengths plausible, so only use an unambiguous count without reading it.
+    func estimatedPacketCount(length: Int) -> Int? {
+        let plain = packetCount(audioEnd: length)
+        let tagged = packetCount(audioEnd: length - 128)
+        return plain != nil && tagged != nil ? nil : plain ?? tagged
     }
 
     func covers(frame: Int, priming: Int) -> Bool {

@@ -27,7 +27,7 @@ struct NowPlayingProgressSection: View {
 
         VStack(spacing: 10) {
             NowPlayingProgressView(
-                duration: appModel.playback.duration,
+                duration: appModel.playback.presentationDuration,
                 displayedPosition: displayedPosition,
                 zones: appModel.playback.skipZones,
                 displayOnlyZones: appModel.displayOnlySkipZones,
@@ -65,6 +65,13 @@ struct NowPlayingProgressSection: View {
                 self.pendingSeekPosition = nil
             }
             scrubPosition = newPosition
+        }
+        .onChange(of: appModel.playback.presentationDuration) { _, duration in
+            if duration == nil, isScrubbing {
+                isScrubbing = false
+                scrubbingEpisodeID = nil
+                scrubPosition = appModel.playback.position
+            }
         }
         .onChange(of: currentEpisodeID) { _, _ in
             isScrubbing = false

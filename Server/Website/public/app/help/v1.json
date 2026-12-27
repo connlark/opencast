@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-23T23:57:21Z",
+  "updatedAt": "2026-12-26T05:17:51Z",
   "topics": [
     {
       "id": "why-we-charge",
@@ -127,15 +127,15 @@
       "title": "Clever Speed",
       "symbol": "gauge.with.needle",
       "summary": "Shortens the pauses in speech.",
-      "updatedAt": "2026-12-23T23:57:21Z",
-      "minAppBuild": 352,
+      "updatedAt": "2026-12-26T05:17:51Z",
+      "minAppBuild": 353,
       "related": [
         "storage"
       ],
       "blocks": [
         {
           "type": "paragraph",
-          "text": "Clever Speed shortens the pauses in speech and leaves the words alone. Voices keep their pitch and pace; the silences between words and sentences get shorter. How much time it saves depends on the show: a relaxed conversation saves more than a tightly edited one."
+          "text": "Clever Speed shortens pauses in speech while voices keep their pitch and pace. A relaxed conversation usually saves more time than a tightly edited show."
         },
         {
           "type": "paragraph",
@@ -144,14 +144,18 @@
         {
           "type": "bullets",
           "items": [
-            "**Downloaded episodes** shorten right away.",
-            "**Streamed episodes** of shows you follow are downloaded in the background, and playback moves to the file when it is ready. The copy is removed once you've played the episode or after a week without listening to it, and only the five most recent copies are kept. It downloads again if you come back.",
+            "**Downloaded episodes** use Clever Speed as soon as you press Play.",
+            "**Streaming** works with supported MP3 episodes, including shows you don't follow. Clever Speed itself keeps a small buffer in memory and adds nothing to Downloads. Your automatic download and ad detection settings still apply.",
             "**One show at a time.** Turn on **Custom for This Show** in the same sheet, then flip **Clever Speed**. That show keeps its own setting on all your devices. Shows without their own setting follow this device's switch."
           ]
         },
         {
           "type": "paragraph",
-          "text": "Your place in the episode, ad skips, chapters and the transcript's highlight stay lined up. Switching Clever Speed on or off in the middle of an episode leaves a brief silence while the player changes over."
+          "text": "If the host can't send part of the episode at a time, or the player can't find your place when you resume or jump ahead, playback continues without shortening pauses. The same applies to streams with Skip Outro set. To use Clever Speed only on downloads, turn off **Process MP3 Streams** in **Settings › Diagnostics**. The change applies to the next episode."
+        },
+        {
+          "type": "paragraph",
+          "text": "Your saved position follows the original episode time. While Clever Speed processes a stream, chapters from the feed or show notes can still appear. Download the episode to use chapters embedded in its audio file. Switching Clever Speed on or off during playback can cause a brief silence."
         }
       ]
     },
@@ -556,7 +560,7 @@
       "title": "Storage",
       "symbol": "internaldrive",
       "summary": "Automatic caches are capped; downloads follow your limits.",
-      "updatedAt": "2026-12-23T23:57:21Z",
+      "updatedAt": "2026-12-26T05:17:51Z",
       "related": [
         "icloud-sync",
         "clever-speed"
@@ -568,7 +572,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Downloaded episodes stay until you delete them or a limit removes them, except the copies Clever Speed makes, described below. Keep Downloaded, set for every show in Download Settings (the gear in Downloads) or for one show in its own download settings, keeps only a show's most recently downloaded episodes; when it has more, the oldest are removed. Delete Downloads After Played removes episodes once they're played. Neither removes the current episode, or an episode being transcribed or scanned for ads. Removing a scanned episode's audio turns off its automatic ad skips; from version 2026.11.3, Detect Ads Again in the episode's menu restores them, while in earlier versions a new scan reuses the old transcript and may not restore them."
+          "text": "Episodes you download stay until you delete them or a limit removes them. Keep Downloaded, set for every show in Download Settings (the gear in Downloads) or for one show in its own download settings, keeps only a show's most recently downloaded episodes; when it has more, the oldest are removed. Delete Downloads After Played removes episodes once they're played. Neither removes the current episode, or an episode being transcribed or scanned for ads. Removing a scanned episode's audio turns off its automatic ad skips; from version 2026.11.3, Detect Ads Again in the episode's menu restores them, while in earlier versions a new scan reuses the old transcript and may not restore them."
         },
         {
           "type": "paragraph",
@@ -576,7 +580,7 @@
         },
         {
           "type": "paragraph",
-          "text": "From version 2026.12.3, with Clever Speed on (at the bottom of the Speed sheet), a streamed episode of a show you follow is downloaded in the background, so playback can move to the file. With Wi-Fi Only for Automatic Downloads on, it waits for Wi-Fi while the episode is streaming; if you pause, the wait starts over when you play again. The copy doesn't count toward Keep Downloaded. It is removed once the episode is played or after a week without listening to it, and only the five most recent copies are kept; it downloads again if you come back. If you cancel or delete it yourself, Clever Speed doesn't download that episode again."
+          "text": "From version 2026.12.3, turn on **Clever Speed** at the bottom of the **Speed** sheet in **Now Playing**. Supported MP3 streams use a small buffer in memory. Streaming can use mobile data even with **Wi-Fi Only for Automatic Downloads** on. **Download New Episodes** and **Automatically Detect Ads** can save episodes separately. Earlier test versions could save temporary copies for Clever Speed. Even with **Delete Downloads After Played** off, a temporary copy is removed once played, after seven days without a listen, or when five other copies have been played more recently. A copy in use stays until you switch episodes."
         },
         {
           "type": "paragraph",

@@ -9,6 +9,37 @@ import Testing
 @MainActor
 @Suite("Playback progress persistence")
 struct PlaybackProgressPersistenceTests {
+    @Test("A resumed stream keeps progress past the feed length, even after a hidden write", arguments: [
+        (suppressFirstWrite: false, feedDuration: 120.0),
+        (suppressFirstWrite: true, feedDuration: 600.0)
+    ])
+    func reopeningCurrentStream(suppressFirstWrite: Bool, feedDuration: Double) async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let library = LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        await library.load(modelContext: context)
+        let model = OpenCastAppModel(library: library, allowsAutomaticFeedRefresh: false)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        model.progressiveMP3Defaults = defaults
+        let episode = EpisodeListItemSnapshot.fixture(
+            episodeID: "resume-again", duration: feedDuration, audioURL: "https://192.0.2.1/episode.mp3", guid: "resume-again"
+        )
+        try #require(model.setPauseShorteningEnabled(true, modelContext: context))
+        defer { model.playback.unload() }
+        try model.playEpisode(episode, at: 150, matchingSourceSHA256: "none", presentsNowPlaying: false, autoplay: false, modelContext: context)
+        try #require(model.playback.positionToSave == 150)
+        if suppressFirstWrite {
+            try #require(model.flushPlaybackProgress(modelContext: context, refreshObservableProgress: false))
+        }
+
+        try model.playEpisode(episode, at: nil, matchingSourceSHA256: "none", presentsNowPlaying: false, autoplay: false, modelContext: context)
+
+        #expect(model.playback.positionToSave == 147)
+        #expect(library.canRestorePlayback(for: episode))
+    }
+
     @Test("Progress beyond an RSS estimate stays resumable while the recording duration is unknown")
     func progressiveResumePastFeedDuration() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
@@ -17,13 +48,17 @@ struct PlaybackProgressPersistenceTests {
         await library.load(modelContext: context)
         let model = OpenCastAppModel(library: library, allowsAutomaticFeedRefresh: false)
         let episode = EpisodeListItemSnapshot.fixture(
-            episodeID: "partial-resume", duration: 120, audioURL: "https://example.com/episode.mp3", guid: "partial-resume"
+            episodeID: "partial-resume", duration: 120, audioURL: "https://192.0.2.1/episode.mp3", guid: "partial-resume"
         )
         let original = try model.resolvedPlaybackEpisode(for: episode, modelContext: context)
-        let source = ProgressiveMP3Download(sourceURL: try #require(original.audioURL))
+        let source = ProgressiveMP3Download.streaming(sourceURL: try #require(original.audioURL))
         model.playback.setPauseShorteningEnabled(true)
         defer { model.playback.unload() }
         try model.playback.load(original, progressiveDownload: source)
+        model.playback.seek(to: 30)
+        try #require(model.flushPlaybackProgress(modelContext: context))
+        #expect(library.progressSummary(for: episode).remaining == 90)
+        #expect(library.progressSummary(for: episode).fractionCompleted == 0.25)
         model.playback.seek(to: 110)
         try #require(model.flushPlaybackProgress(modelContext: context))
         #expect(library.canRestorePlayback(for: episode))
@@ -33,6 +68,7 @@ struct PlaybackProgressPersistenceTests {
         #expect(library.progressChangeRevision == revision)
         #expect(library.canRestorePlayback(for: episode))
         #expect(library.progressSummary(for: episode).position == 150)
+        #expect(source.streamMetrics.requestCount == 0)
         let stream = try model.resolvedPlaybackEpisode(for: episode, modelContext: context)
         #expect(stream.duration == nil)
         try #require(library.updateProgress(
