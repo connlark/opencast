@@ -11,11 +11,9 @@ permissions:
   contents: read
 
 env:
-  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-  # The iOS simulator runtime that matches the SDK above (the final 27.2
-  # build). The install step downloads it when the runner image ships the
-  # Xcode without its runtime. Move it together with DEVELOPER_DIR.
-  IOS_SIMULATOR_RUNTIME_BUILD: 24B8117
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+  # The runtime build used by -downloadPlatform differs from the SDK build.
+  IOS_SIMULATOR_RUNTIME_BUILD: 24C64
 
 # Pull requests cancel their superseded runs. Pushes to main never do: every
 # commit there keeps its own run, so a follow-up push cannot erase its evidence.
