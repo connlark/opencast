@@ -1826,18 +1826,18 @@ final class OpenCastUITests: XCTestCase {
 
         scrollUntilExists(seededExtraEpisodeRow(in: app, index: 8), in: app, maxSwipes: 4)
 
-        assertExists(miniPlayer, named: "mini-player after Inbox scroll")
-        assertExists(tabBar, named: "tab bar after Inbox scroll")
-        XCTAssertTrue(miniPlayer.isHittable)
+        // iOS 27.3 exposes the inline player but omits the minimized tab bar from the accessibility tree.
         let inline = app.descendants(matching: .any)["mini-player-inline"].firstMatch
-        assertExists(inline, named: "inline player placement after scrolling")
+        assertHittable(inline.buttons["Open Now Playing"], named: "inline mini-player after Inbox scroll")
         XCTAssertFalse(app.buttons["Skip Forward 15 Seconds"].isHittable)
         attachSmokeScreenshot(named: "mini_player_tab_accessory_inbox_scrolled")
 
         scrollBackUpUntilExists(expanded, in: app, named: "expanded player restored on upward scroll")
         assertHittable(app.buttons["Skip Forward 15 Seconds"], named: "restored skip control")
 
-        openSection("Search", in: app)
+        let searchTab = tabBar.buttons["Search"]
+        assertHittable(searchTab, named: "Search in the restored tab bar")
+        searchTab.tap()
         assertExists(app.searchFields.firstMatch, named: "Search tab search field")
         openInbox(in: app)
         miniPlayer.tap()

@@ -13,8 +13,8 @@ duo_result_bundle="${APP_STORE_SCREENSHOT_RESULT_BUNDLE_PATH:-}"
 test_identifier="OpenCastUITests/AppStoreScreenshotUITests/testAppStoreScreenshotSet"
 
 # OS-pinned: bare names are ambiguous across installed runtimes.
-iphone_destination="${IPHONE_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro Max,OS=27.2}"
-ipad_destination="${IPAD_DESTINATION:-platform=iOS Simulator,name=iPad Pro 13-inch (M4),OS=27.2}"
+iphone_destination="${IPHONE_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro Max,OS=27.3}"
+ipad_destination="${IPAD_DESTINATION:-platform=iOS Simulator,name=iPad Pro 13-inch (M4),OS=27.3}"
 capture_ipad="${CAPTURE_IPAD:-1}"
 
 # Duo mode (CAPTURE_DUO=outer|inner): only the iPhone Duo, at the UDID
@@ -29,9 +29,7 @@ duo_destination="${DUO_DESTINATION:-}"
 # The raw names the run must export, from the caller (the Fastfile lists them
 # from the compositor's spec), separated by spaces or newlines.
 duo_expected_shots="${DUO_EXPECTED_SHOTS:-}"
-# The Duo's device-specific runtime carries the pinned version (preflight
-# reads every OS= pin in this file).
-duo_os_pin="OS=27.2"
+duo_os_pin="OS=27.3"
 
 if [[ -n "${duo_destination}" && -z "${capture_duo}" ]]; then
   printf 'DUO_DESTINATION names a Duo destination; a Duo capture needs CAPTURE_DUO=outer|inner.\n' >&2
@@ -269,14 +267,10 @@ duo_pinned_record() {
     | sed -nE 's/^  `([0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})` \((.+)\)\.$/\1|\2/p'
 }
 
-# The destination's device record: the pinned UDID under the pinned name and
-# no other record with that name, the Duo device type, the Duo's
-# device-specific runtime at the pinned version, available, and already booted
-# (a test command would boot it otherwise).
 validate_duo_device() {
   local udid="$1" pinned_udid="$2" pinned_name="$3"
   local version="${duo_os_pin#OS=}"
-  local runtime="com.apple.CoreSimulator.SimRuntime.iOS-${version//./-}-iPhone19-4"
+  local runtime="com.apple.CoreSimulator.SimRuntime.iOS-${version//./-}"
   local expected actual runtime_version
   if [[ "${udid}" != "${pinned_udid}" ]]; then
     printf 'DUO_DESTINATION names %s; the pinned iPhone Duo (docs/build.md) is %s.\n' "${udid}" "${pinned_udid}" >&2
