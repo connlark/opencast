@@ -11,6 +11,32 @@ struct LibraryDisplaySettingsStoreTests {
     private let sortOrderKey = "library.sortOrder"
     private let badgesKey = "library.showsNewEpisodeBadges"
 
+    @Test("Manual order keeps each active show once and appends later subscriptions")
+    func manualOrderTracksActiveShows() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let alpha = SubscriptionRecord(feedURL: "https://example.com/a", title: "Alpha")
+        let beta = SubscriptionRecord(feedURL: "https://example.com/b", title: "Beta")
+        context.insert(alpha)
+        context.insert(beta)
+        context.insert(SubscriptionRecord(feedURL: "https://EXAMPLE.com/b/", title: "Alias"))
+        try context.save()
+        let store = LibraryDisplaySettingsStore()
+        let requested = [beta.feedURL, "https://example.com/c", beta.feedURL]
+        try #require(store.setManualOrder(requested, modelContext: context))
+
+        context.insert(SubscriptionRecord(feedURL: "https://example.com/c", title: "Aaron"))
+        try context.save()
+        let library = LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        try #require(await library.load(modelContext: context))
+        let reloaded = reloadedStore(from: container)
+        #expect(reloaded.orderedSubscriptions(in: library).map(\.title) == ["Beta", "Alias", "Alpha", "Aaron"])
+
+        try #require(reloaded.setSortOrder(.title, modelContext: context))
+        let editor = reloadedStore(from: container).subscriptionsForManualOrdering(in: library)
+        #expect(editor.map(\.title) == ["Beta", "Alias", "Alpha", "Aaron"])
+    }
+
     @Test("Every setting persists and reloads in a fresh store")
     func settersPersistAndReload() throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

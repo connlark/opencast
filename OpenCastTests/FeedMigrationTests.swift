@@ -11,6 +11,76 @@ struct FeedMigrationTests {
     static let newFeedURL = "https://example.net/new.xml"
     static let dateOne = Date(timeIntervalSince1970: 1_700_000_100)
 
+    @Test(
+        "A moved feed keeps its download settings without overriding a scan opt-out at either address",
+        arguments: [
+            (false, nil, nil, nil, nil),
+            (true, false, nil, 1_700_000_100, nil),
+            (true, true, false, 1_700_000_100, nil),
+            (true, true, nil, 1_700_000_100, 1_700_000_100),
+            (true, nil, true, 1_700_000_100, nil),
+        ] as [(Bool, Bool?, Bool?, TimeInterval?, TimeInterval?)]
+    )
+    func migrationPreservesDownloadChoices(
+        downloads: Bool, scans: Bool?, targetScans: Bool?, expectedWatermark: TimeInterval?, expectedScanStart: TimeInterval?
+    ) async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let snapshot = makeSnapshot(feedURL: Self.newFeedURL, title: "Moving Show")
+        let service = OutcomeStubFeedService(outcomes: [Self.newFeedURL: [FeedFetchOutcome(snapshot: snapshot)]])
+        let library = LibraryStore(feedService: service, localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        let model = OpenCastAppModel(library: library, allowsAutomaticFeedRefresh: false)
+        let settings = model.downloadSettings
+        context.insert(SubscriptionRecord(feedURL: Self.oldFeedURL, title: "Moving Show"))
+        if targetScans != nil {
+            context.insert(SubscriptionRecord(feedURL: Self.newFeedURL, title: "Target", subscribedAt: Self.dateOne))
+        }
+        try context.save()
+        await library.load(modelContext: context)
+        try #require(settings.setDefaultKeepLimit(.three, modelContext: context))
+        try #require(settings.setDefaultDetectAds(since: Self.dateOne, modelContext: context))
+        try #require(settings.setKeepLimitOverride(.two, forPodcastID: Self.oldFeedURL, modelContext: context))
+        try #require(settings.setAutoDownloadsNewEpisodes(
+            downloads, forPodcastID: Self.oldFeedURL, watermark: Self.dateOne, modelContext: context
+        ))
+        try #require(settings.setDetectsAdsInNewEpisodes(scans, forPodcastID: Self.oldFeedURL, modelContext: context))
+        try #require(model.setDetectsAdsInNewEpisodes(targetScans, forPodcastID: Self.newFeedURL, modelContext: context))
+        if targetScans == true {
+            try #require(model.setAutoDownloadsNewEpisodes(nil, forPodcastID: Self.newFeedURL, modelContext: context))
+            try #require(model.setDefaultAutoDownloadsNewEpisodes(false, modelContext: context))
+        }
+
+        try await library.migrateSubscription(from: Self.oldFeedURL, toFeedURL: snapshot.podcast.feedURL, modelContext: context)
+
+        #expect(settings.autoDownloadOverride(forPodcastID: Self.newFeedURL) == downloads)
+        #expect(settings.detectAdsAfter(forPodcastID: Self.newFeedURL)?.timeIntervalSince1970 == expectedScanStart)
+        settings.load(modelContext: context)
+        #expect(settings.autoDownloadOverride(forPodcastID: Self.oldFeedURL) == nil)
+        #expect(settings.autoDownloadOverride(forPodcastID: Self.newFeedURL) == downloads)
+        #expect(settings.autoDownloadWatermark(forPodcastID: Self.newFeedURL)?.timeIntervalSince1970 == expectedWatermark)
+        #expect(settings.detectAdsAfter(forPodcastID: Self.newFeedURL)?.timeIntervalSince1970 == expectedScanStart)
+        #expect(settings.resolvedKeepLimit(forPodcastID: Self.newFeedURL) == .two)
+    }
+
+    @Test("A show keeps its manual Library position when its feed moves")
+    func migrationPreservesManualOrder() async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let moved = makeSnapshot(feedURL: Self.newFeedURL, title: "Moving Show")
+        let service = OutcomeStubFeedService(outcomes: [Self.newFeedURL: [FeedFetchOutcome(snapshot: moved)]])
+        let library = LibraryStore(feedService: service, localCache: SQLiteLocalLibraryCacheStore.inMemory())
+        let model = OpenCastAppModel(library: library, allowsAutomaticFeedRefresh: false)
+        context.insert(SubscriptionRecord(feedURL: Self.oldFeedURL, title: "Moving Show"))
+        context.insert(SubscriptionRecord(feedURL: "https://example.com/a", title: "A"))
+        try context.save()
+        let settings = model.libraryDisplaySettings
+        try #require(settings.setManualOrder([Self.oldFeedURL], modelContext: context))
+
+        try await library.migrateSubscription(from: Self.oldFeedURL, toFeedURL: moved.podcast.feedURL, modelContext: context)
+
+        #expect(settings.orderedSubscriptions(in: library).first?.feedURL == Self.newFeedURL)
+        settings.load(modelContext: context)
+        #expect(settings.orderedSubscriptions(in: library).first?.feedURL == Self.newFeedURL)
+    }
+
     @Test("A declared itunes:new-feed-url migrates the subscription and carries progress")
     func newFeedURLDeclarationMigratesSubscription() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

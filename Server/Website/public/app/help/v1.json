@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-26T05:17:51Z",
+  "updatedAt": "2026-12-27T10:18:12Z",
   "topics": [
     {
       "id": "why-we-charge",
@@ -164,7 +164,7 @@
       "title": "Ad detection",
       "symbol": "forward.end",
       "summary": "Find promo and ad breaks on your device or in the cloud.",
-      "updatedAt": "2026-12-03T07:10:30Z",
+      "updatedAt": "2026-12-27T10:18:12Z",
       "related": [
         "credits",
         "transcription-engines",
@@ -197,7 +197,7 @@
         },
         {
           "type": "paragraph",
-          "text": "From version 2026.11.3, **Detect Ads in New Episodes** in a show's download settings scans each episode the show downloads automatically on your device as it arrives, while opencast is open or playing, so the skips are ready before you play; each scan uses your AI key or the trial like any other, and a scan that fails is not retried by itself."
+          "text": "From version 2026.11.3, **Detect Ads in New Episodes** scans a show's automatic downloads while opencast is open or playing. It transcribes on this device. Each analysis uses your AI Services key or trial and may cost money. A failed scan does not retry on its own. Where Download Settings offers a default for all shows, turning it on also enables automatic downloads. It only scans releases published after you turn it on. Turning it off leaves scans already in the queue."
         }
       ]
     },
@@ -560,7 +560,7 @@
       "title": "Storage",
       "symbol": "internaldrive",
       "summary": "Automatic caches are capped; downloads follow your limits.",
-      "updatedAt": "2026-12-26T05:17:51Z",
+      "updatedAt": "2026-12-27T10:18:12Z",
       "related": [
         "icloud-sync",
         "clever-speed"
@@ -576,7 +576,15 @@
         },
         {
           "type": "paragraph",
-          "text": "A show set to Download New Episodes downloads its newest episode right away, then each new episode when the show refreshes while opencast is open, up to its limit at a time (three with No Limit). With Wi-Fi Only for Automatic Downloads on, these wait for Wi-Fi: on cellular or in Low Data Mode nothing is lost, they start on the next Wi-Fi refresh. Episodes you download yourself use any connection. From version 2026.11.3, a show also set to Detect Ads in New Episodes has each of these downloads scanned for ads on your device as it arrives, and Keep Downloaded removes that show's oldest downloads even when they're scanned and unplayed."
+          "text": "Where **Download Settings** offers **Defaults for New Episodes**, choose a **Keep Downloaded** limit first. Lowering the limit can remove older downloads immediately. Both defaults start off. **Download New Episodes** covers future releases on this device, including shows you subscribe to later. **Detect Ads in New Episodes** uses your AI Services key or trial for each scan. With scans on, the limit can remove even unplayed scanned episodes."
+        },
+        {
+          "type": "paragraph",
+          "text": "From version 2026.12.3, choose **Default** under **Shows** to follow Download Settings, or **On** or **Off** for an exception. Switching downloads from off to **On** includes the newest release if available. If the show has no releases yet on this device, only episodes published after you turn it on qualify. Switching scans from off to **On** enables downloads. It scans the newest episode if already downloaded or downloaded by this change. Switching from **Default (On)** to **On** keeps the current setting without repeating the work. Shows that previously downloaded without scanning keep scans off."
+        },
+        {
+          "type": "paragraph",
+          "text": "Automatic downloads start when shows refresh with opencast open, up to each show's limit at a time (three with No Limit). With **Wi-Fi Only for Automatic Downloads** on, downloads wait on cellular, personal hotspots and in Low Data Mode. Episodes you download yourself use any connection."
         },
         {
           "type": "paragraph",

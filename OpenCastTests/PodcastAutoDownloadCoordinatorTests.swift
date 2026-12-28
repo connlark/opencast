@@ -8,6 +8,102 @@ import Testing
 @MainActor
 @Suite("Automatic downloads of new episodes")
 struct PodcastAutoDownloadCoordinatorTests {
+    @Test("A default downloads after enrollment and scans only releases after scan opt-in on Wi-Fi")
+    func inheritedDownloadsAndScansStartSeparately() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1, 2])
+        defer { fixture.tearDown() }
+        let settings = fixture.settings
+        let context = fixture.context
+        try #require(settings.setDefaultKeepLimit(.three, modelContext: context))
+        try #require(settings.setDefaultAutoDownload(since: AutoDownloadFixture.release(2), modelContext: context))
+        await fixture.coordinator.runPass(modelContext: context)
+        #expect(fixture.network.callCount == 0)
+
+        fixture.network.path = AutoDownloadFixture.cellular
+        try await fixture.publish(releaseDays: [1, 2, 3])
+        await fixture.coordinator.runPass(modelContext: context)
+        #expect(fixture.startedEpisodeIDs.isEmpty)
+        try #require(settings.setDefaultDetectAds(since: AutoDownloadFixture.release(3), modelContext: context))
+        settings.load(modelContext: context)
+        try await fixture.publish(releaseDays: [1, 2, 3, 4, 5])
+        try #require(fixture.downloads.startDownload(for: fixture.snapshot(4), modelContext: context))
+        fixture.network.path = AutoDownloadFixture.wiFi
+        await fixture.coordinator.runPass(modelContext: context)
+        await fixture.coordinator.runPass(modelContext: context)
+
+        #expect(fixture.startedEpisodeIDs == [fixture.id(2), fixture.id(3), fixture.id(4)])
+        #expect(settings.detectAdsPendingPodcastIDsByEpisodeID == [fixture.id(3): fixture.feedURL])
+        #expect(fixture.watermark == AutoDownloadFixture.release(5))
+    }
+
+    @Test("A later subscription and a resubscription inherit automation only for subsequent releases")
+    func subscriptionBoundsInheritedDownloads() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [], subscribes: false)
+        defer { fixture.tearDown() }
+        let model = fixture.makeAppModel()
+        let context = fixture.context
+        let show = fixture.feedURL
+        try #require(fixture.settings.setDefaultKeepLimit(.two, modelContext: context))
+        try #require(fixture.settings.setDefaultDetectAds(since: AutoDownloadFixture.release(1), modelContext: context))
+        context.insert(SubscriptionRecord(feedURL: show, title: "Auto Show", subscribedAt: AutoDownloadFixture.release(3)))
+        try context.save()
+        try await fixture.publish(releaseDays: [2, 3, 4])
+        await fixture.coordinator.runPass(modelContext: context)
+        #expect(fixture.startedEpisodeIDs == [fixture.id(2)])
+
+        try #require(model.setAutoDownloadsNewEpisodes(false, forPodcastID: show, modelContext: context))
+        #expect(fixture.settings.detectAdsPendingPodcastIDsByEpisodeID.isEmpty)
+        try #require(await model.unsubscribe(feedURL: show, modelContext: context) == .removed(warning: nil))
+        context.insert(SubscriptionRecord(feedURL: show, title: "Rejoined", subscribedAt: AutoDownloadFixture.release(6)))
+        try context.save()
+        await fixture.refresh(releaseDays: [2, 3, 4, 5, 6, 7])
+        await fixture.coordinator.runPass(modelContext: context)
+        #expect(fixture.startedEpisodeIDs == [fixture.id(5)])
+        #expect(fixture.settings.detectAdsPendingPodcastIDsByEpisodeID == [fixture.id(5): show])
+    }
+
+    @Test("Pinning an active default or returning to it never enrolls the latest manual download")
+    func changingInheritanceSkipsExistingDownloads() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1, 2, 3])
+        defer { fixture.tearDown() }
+        let model = fixture.makeAppModel()
+        let context = fixture.context
+        let show = fixture.feedURL
+        try #require(model.setDefaultKeepLimit(.three, modelContext: context))
+        try #require(fixture.downloads.startDownload(for: fixture.snapshot(2), modelContext: context))
+        try #require(model.setDefaultDetectsAdsInNewEpisodes(true, modelContext: context))
+        try #require(model.setDetectsAdsInNewEpisodes(true, forPodcastID: show, modelContext: context))
+        try #require(model.setDefaultAutoDownloadsNewEpisodes(false, modelContext: context))
+        #expect(fixture.settings.detectsAdsInNewEpisodes(forPodcastID: show))
+        #expect(fixture.settings.detectAdsPendingPodcastIDsByEpisodeID.isEmpty)
+        try #require(model.setAutoDownloadsNewEpisodes(false, forPodcastID: show, modelContext: context))
+        try #require(model.setDefaultDetectsAdsInNewEpisodes(true, modelContext: context))
+        #expect(!fixture.settings.autoDownloadsNewEpisodes(forPodcastID: show))
+        try #require(model.setAutoDownloadsNewEpisodes(nil, forPodcastID: show, modelContext: context))
+        try #require(model.setDetectsAdsInNewEpisodes(nil, forPodcastID: show, modelContext: context))
+        await model.runAutoDownloadPass(modelContext: context)
+
+        #expect(fixture.settings.detectsAdsInNewEpisodes(forPodcastID: show))
+        #expect(fixture.settings.detectAdsPendingPodcastIDsByEpisodeID.isEmpty)
+        #expect(fixture.startedEpisodeIDs == [fixture.id(2)])
+    }
+
+    @Test("A cancelled automatic download cannot enroll a manual replacement in ad detection")
+    func manualReplacementNeverInheritsMarker() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1, 2])
+        defer { fixture.tearDown() }
+        let model = fixture.makeAppModel()
+        let context = fixture.context
+        try #require(model.setDefaultKeepLimit(.one, modelContext: context))
+        try #require(fixture.settings.setDefaultDetectAds(since: AutoDownloadFixture.release(1), modelContext: context))
+        await fixture.coordinator.runPass(modelContext: context)
+        try #require(fixture.settings.detectAdsPendingPodcastID(forEpisodeID: fixture.id(1)) == fixture.feedURL)
+        fixture.downloads.cancelDownload(episodeID: fixture.id(1), modelContext: context)
+        try #require(fixture.downloads.startDownload(for: fixture.snapshot(1), modelContext: context))
+        fixture.settings.load(modelContext: context)
+        #expect(fixture.settings.detectAdsPendingPodcastIDsByEpisodeID.isEmpty)
+    }
+
     @Test("Turning a show on downloads its newest release now and moves the watermark past it")
     func enableDownloadsNewestRelease() async throws {
         let fixture = try await AutoDownloadFixture.make(releaseDays: [1, 2, 3])
@@ -48,23 +144,29 @@ struct PodcastAutoDownloadCoordinatorTests {
         #expect(fixture.network.callCount == 0)
     }
 
-    @Test("A show with no released episode turns on without downloading; its first releases are capped")
+    @Test("Enabling an uncached show skips its archive and caps the first batch of new releases")
     func enableWithNoEpisodes() async throws {
         let fixture = try await AutoDownloadFixture.make(releaseDays: [])
         defer { fixture.tearDown() }
 
-        #expect(fixture.coordinator.enableAutoDownload(forPodcastID: fixture.feedURL, modelContext: fixture.context))
+        try #require(fixture.coordinator.enableAutoDownload(
+            forPodcastID: fixture.feedURL, detectingAds: true, modelContext: fixture.context
+        ))
         await fixture.coordinator.runPass(modelContext: fixture.context)
 
-        #expect(fixture.watermark == .distantPast)
+        await fixture.refresh(releaseDays: [1, 2, 30])
+        await fixture.coordinator.runPass(modelContext: fixture.context)
+        #expect(fixture.watermark == AutoDownloadFixture.release(30))
         #expect(fixture.startedEpisodeIDs.isEmpty)
+        #expect(fixture.settings.detectAdsPendingPodcastIDsByEpisodeID.isEmpty)
         #expect(fixture.network.callCount == 0)
 
-        try await fixture.publish(releaseDays: [1, 2, 3, 4, 5])
+        fixture.now = AutoDownloadFixture.release(34)
+        await fixture.refresh(releaseDays: [1, 2, 30, 31, 32, 33, 34])
         await fixture.coordinator.runPass(modelContext: fixture.context)
 
-        #expect(fixture.startedEpisodeIDs == [fixture.id(2), fixture.id(3), fixture.id(4)])
-        #expect(fixture.watermark == AutoDownloadFixture.release(5))
+        #expect(fixture.startedEpisodeIDs == [fixture.id(4), fixture.id(5), fixture.id(6)])
+        #expect(fixture.watermark == AutoDownloadFixture.release(34))
     }
 
     @Test("A pass downloads only releases after the watermark, then moves it")
@@ -96,6 +198,29 @@ struct PodcastAutoDownloadCoordinatorTests {
 
         #expect(fixture.startedEpisodeIDs == [fixture.id(0), fixture.id(3), fixture.id(4)])
         #expect(fixture.watermark == AutoDownloadFixture.release(5))
+    }
+
+    @Test("A full automatic queue defers a tied release together and resumes when there is room")
+    func deferredReleaseResumes() async throws {
+        let fixture = try await AutoDownloadFixture.make(releaseDays: [1, 2, 3, 4, 5, 6, 7, 8, 9])
+        defer { fixture.tearDown() }
+        let model = fixture.makeAppModel()
+        let context = fixture.context
+        try #require(model.setDefaultKeepLimit(.ten, modelContext: context))
+        try #require(fixture.settings.setDefaultDetectAds(since: AutoDownloadFixture.base, modelContext: context))
+        await model.runAutoDownloadPass(modelContext: context)
+        try #require(fixture.startedEpisodeIDs.count == 9)
+
+        try await fixture.publish(releaseDays: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10])
+        await model.runAutoDownloadPass(modelContext: context)
+        #expect(fixture.watermark == AutoDownloadFixture.release(9))
+        #expect(fixture.startedEpisodeIDs.count == 9)
+        fixture.downloads.cancelDownload(episodeID: fixture.id(0), modelContext: context)
+
+        #expect(await waitUntil { fixture.watermark == AutoDownloadFixture.release(10) })
+        #expect(fixture.startedEpisodeIDs.count == 10)
+        #expect(fixture.settings.detectAdsPendingPodcastID(forEpisodeID: fixture.id(9)) == fixture.feedURL)
+        #expect(fixture.settings.detectAdsPendingPodcastID(forEpisodeID: fixture.id(10)) == fixture.feedURL)
     }
 
     @Test("Future-dated episodes are not released yet and never move the watermark")
@@ -393,7 +518,7 @@ struct PodcastAutoDownloadCoordinatorTests {
         #expect(fixture.coordinator.isForeground)
     }
 
-    @Test("Turning a show off through the app model deletes its flag and watermark")
+    @Test("Turning a show off through the app model removes its watermark")
     func appModelDisableClearsSettings() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
@@ -404,8 +529,10 @@ struct PodcastAutoDownloadCoordinatorTests {
         )
         let feedURL = "https://example.com/app-model-auto.xml"
 
+        let started = Date.now
         #expect(appModel.setAutoDownloadsNewEpisodes(true, forPodcastID: feedURL, modelContext: context))
-        #expect(appModel.downloadSettings.autoDownloadWatermark(forPodcastID: feedURL) == .distantPast)
+        let watermark = try #require(appModel.downloadSettings.autoDownloadWatermark(forPodcastID: feedURL))
+        #expect(watermark >= started)
         #expect(appModel.setAutoDownloadsNewEpisodes(false, forPodcastID: feedURL, modelContext: context))
 
         #expect(!appModel.downloadSettings.autoDownloadsNewEpisodes(forPodcastID: feedURL))
@@ -463,11 +590,13 @@ struct PodcastAutoDownloadCoordinatorTests {
         let feedURL = "https://example.com/app-model-detect-ads.xml"
         #expect(!appModel.downloadSettings.autoDownloadsNewEpisodes(forPodcastID: feedURL))
 
+        let started = Date.now
         #expect(appModel.setDetectsAdsInNewEpisodes(true, forPodcastID: feedURL, modelContext: context))
 
         #expect(appModel.downloadSettings.detectsAdsInNewEpisodes(forPodcastID: feedURL))
         #expect(appModel.downloadSettings.autoDownloadsNewEpisodes(forPodcastID: feedURL))
-        #expect(appModel.downloadSettings.autoDownloadWatermark(forPodcastID: feedURL) == .distantPast)
+        let watermark = try #require(appModel.downloadSettings.autoDownloadWatermark(forPodcastID: feedURL))
+        #expect(watermark >= started)
 
         #expect(appModel.setAutoDownloadsNewEpisodes(false, forPodcastID: feedURL, modelContext: context))
 
@@ -475,8 +604,8 @@ struct PodcastAutoDownloadCoordinatorTests {
         #expect(!appModel.downloadSettings.detectsAdsInNewEpisodes(forPodcastID: feedURL))
         let reloaded = DownloadSettingsStore()
         reloaded.load(modelContext: context)
-        #expect(reloaded.detectAdsPodcastIDs.isEmpty)
-        #expect(reloaded.autoDownloadPodcastIDs.isEmpty)
+        #expect(reloaded.detectAdsOverride(forPodcastID: feedURL) == false)
+        #expect(reloaded.autoDownloadOverride(forPodcastID: feedURL) == false)
     }
 
     @Test(
@@ -593,6 +722,7 @@ private final class AutoDownloadFixture {
     let context: ModelContext
     let cache: SQLiteLocalLibraryCacheStore
     let library: LibraryStore
+    private let feedService = AutoDownloadFeedService()
     let downloader = RecordingHangingEpisodeAudioDownloader()
     let downloads: DownloadStore
     let settings = DownloadSettingsStore()
@@ -604,7 +734,7 @@ private final class AutoDownloadFixture {
     private init(context: ModelContext, cache: SQLiteLocalLibraryCacheStore, fileStore: EpisodeDownloadFileStore) {
         self.context = context
         self.cache = cache
-        library = LibraryStore(localCache: cache)
+        library = LibraryStore(feedService: feedService, localCache: cache)
         downloads = DownloadStore(downloader: downloader, fileStore: fileStore)
     }
 
@@ -626,7 +756,7 @@ private final class AutoDownloadFixture {
             now: { [unowned fixture] in fixture.now }
         )
         if subscribes {
-            fixture.context.insert(SubscriptionRecord(feedURL: fixture.feedURL, title: "Auto Show"))
+            fixture.context.insert(SubscriptionRecord(feedURL: fixture.feedURL, title: "Auto Show", subscribedAt: base))
             try fixture.context.save()
         }
         fixture.settings.load(modelContext: fixture.context)
@@ -636,6 +766,16 @@ private final class AutoDownloadFixture {
     }
 
     func publish(releaseDays: [Int]) async throws {
+        try await cache.upsertCache(from: feed(releaseDays), refreshedAt: Self.base)
+        await library.load(modelContext: context)
+    }
+
+    func refresh(releaseDays: [Int]) async {
+        await feedService.publish(feed(releaseDays))
+        await library.refresh(feedURL: feedURL, modelContext: context)
+    }
+
+    private func feed(_ releaseDays: [Int]) -> FeedSnapshot {
         let url = URL(string: feedURL)!
         let podcastID = URLCanonicalizer.podcastID(for: url)
         episodes = releaseDays.enumerated().map { index, day in
@@ -659,14 +799,7 @@ private final class AutoDownloadFixture {
                 guid: "auto-\(index)"
             )
         }
-        try await cache.upsertCache(
-            from: FeedSnapshot(
-                podcast: Podcast(id: podcastID, feedURL: url, title: "Auto Show"),
-                episodes: episodes
-            ),
-            refreshedAt: Self.base
-        )
-        await library.load(modelContext: context)
+        return FeedSnapshot(podcast: Podcast(id: podcastID, feedURL: url, title: "Auto Show"), episodes: episodes)
     }
 
     func id(_ index: Int) -> String {
@@ -728,6 +861,19 @@ private final class AutoDownloadFixture {
         for record in downloads.records where record.state == .downloading {
             downloads.cancelDownload(episodeID: record.episodeID, modelContext: context)
         }
+    }
+}
+
+private actor AutoDownloadFeedService: FeedService {
+    private var snapshot: FeedSnapshot?
+
+    func publish(_ snapshot: FeedSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    func fetchFeed(at url: URL) async throws -> FeedSnapshot {
+        guard let snapshot, snapshot.podcast.feedURL == url else { throw CancellationError() }
+        return snapshot
     }
 }
 

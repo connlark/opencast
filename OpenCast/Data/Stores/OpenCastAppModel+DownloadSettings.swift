@@ -3,15 +3,26 @@ import SwiftData
 
 extension OpenCastAppModel {
     @discardableResult
+    func setDefaultAutoDownloadsNewEpisodes(_ isEnabled: Bool, modelContext: ModelContext) -> Bool {
+        downloadSettings.setDefaultAutoDownload(since: isEnabled ? .now : nil, modelContext: modelContext)
+    }
+
+    @discardableResult
+    func setDefaultDetectsAdsInNewEpisodes(_ isEnabled: Bool, modelContext: ModelContext) -> Bool {
+        downloadSettings.setDefaultDetectAds(since: isEnabled ? .now : nil, modelContext: modelContext)
+    }
+
+    @discardableResult
     func setAutoDownloadsNewEpisodes(
-        _ isEnabled: Bool,
+        _ isEnabled: Bool?,
         forPodcastID podcastID: String,
         modelContext: ModelContext
     ) -> Bool {
-        guard isEnabled else {
+        guard isEnabled == true else {
             return downloadSettings.setAutoDownloadsNewEpisodes(
-                false,
+                isEnabled,
                 forPodcastID: podcastID,
+                watermark: isEnabled == nil ? .now : nil,
                 modelContext: modelContext
             )
         }
@@ -20,26 +31,24 @@ extension OpenCastAppModel {
 
     @discardableResult
     func setDetectsAdsInNewEpisodes(
-        _ isEnabled: Bool,
+        _ isEnabled: Bool?,
         forPodcastID podcastID: String,
         modelContext: ModelContext
     ) -> Bool {
-        guard isEnabled else {
+        guard isEnabled == true else {
             return downloadSettings.setDetectsAdsInNewEpisodes(
-                false,
+                isEnabled,
                 forPodcastID: podcastID,
                 modelContext: modelContext
             )
         }
-        guard !downloadSettings.detectsAdsInNewEpisodes(forPodcastID: podcastID) else {
-            return true
+        let wasEnabled = downloadSettings.detectsAdsInNewEpisodes(forPodcastID: podcastID)
+        guard autoDownloads.enableAutoDownload(
+            forPodcastID: podcastID, detectingAds: true, modelContext: modelContext
+        ) else { return false }
+        if !wasEnabled {
+            newEpisodeAdDetection.enable(forPodcastID: podcastID, modelContext: modelContext)
         }
-        guard autoDownloads.enableAutoDownload(forPodcastID: podcastID, modelContext: modelContext),
-              downloadSettings.setDetectsAdsInNewEpisodes(true, forPodcastID: podcastID, modelContext: modelContext)
-        else {
-            return false
-        }
-        newEpisodeAdDetection.enable(forPodcastID: podcastID, modelContext: modelContext)
         return true
     }
 

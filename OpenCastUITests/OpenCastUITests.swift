@@ -1083,10 +1083,8 @@ final class OpenCastUITests: XCTestCase {
         let toggle = app.switches["playback-private-notes-toggle"]
         assertExists(toggle, named: "Private Notes toggle", file: file, line: line)
         if !toggle.isHittable { app.swipeUp() }
+        scrollUntilMiniPlayerDoesNotCover(toggle, in: app)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        // The switch reports its new value once its binding updates, not in
-        // the tap's instant, so wait for it (3 s, far past one main-actor
-        // turn) before asserting; never tap again, which would toggle it back.
         let expected = isEnabled ? "1" : "0"
         _ = XCTWaiter.wait(
             for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: toggle)],
@@ -4404,9 +4402,9 @@ final class OpenCastUITests: XCTestCase {
         showRow.tap()
 
         assertScreen("UI Test Show", named: "show download settings", in: app)
-        let autoDownload = app.switches["podcast-download-settings-auto-download-toggle"]
-        assertExists(autoDownload, named: "Download New Episodes toggle")
-        XCTAssertEqual(autoDownload.value as? String, "0", "Download New Episodes ships off")
+        let autoDownload = app.buttons["podcast-download-settings-auto-download-picker"]
+        assertHittable(autoDownload, named: "Download New Episodes picker")
+        XCTAssertTrue(autoDownload.label.hasSuffix("Default (Off)"))
         let keepLimit = app.buttons["podcast-download-settings-keep-limit-picker"]
         assertHittable(keepLimit, named: "show Keep Downloaded picker")
         assertExists(elementContaining(label: "Default (No Limit)", in: app), named: "show limit following the default")
@@ -4418,9 +4416,8 @@ final class OpenCastUITests: XCTestCase {
         assertHittable(threeEpisodes, named: "3 Episodes limit option")
         threeEpisodes.tap()
         assertExists(elementContaining(label: "3 Episodes", in: app), named: "show limit after choosing 3 Episodes")
-        // The seeded show's only episode is already downloaded, so turning
-        // it on schedules nothing new to download.
-        tapToggle(autoDownload, to: true)
+        autoDownload.tap()
+        app.buttons["On"].firstMatch.tap()
         attachSmokeScreenshot(named: "podcast_download_settings_pushed")
 
         tapBackButton(in: app)
@@ -4444,8 +4441,8 @@ final class OpenCastUITests: XCTestCase {
 
         assertScreen("UI Test Show", named: "show download settings sheet", in: app)
         assertExists(
-            app.switches["podcast-download-settings-auto-download-toggle"],
-            named: "Download New Episodes toggle in the sheet"
+            app.buttons["podcast-download-settings-auto-download-picker"],
+            named: "Download New Episodes picker in the sheet"
         )
         assertExists(elementContaining(label: "3 Episodes", in: app), named: "sheet showing the saved limit")
         attachSmokeScreenshot(named: "podcast_download_settings_sheet")
@@ -4474,18 +4471,13 @@ final class OpenCastUITests: XCTestCase {
         showRow.tap()
 
         assertScreen("UI Test Show", named: "show download settings", in: app)
-        let autoDownload = app.switches["podcast-download-settings-auto-download-toggle"]
-        let detectAds = app.switches["podcast-download-settings-detect-ads-toggle"]
-        assertHittable(detectAds, named: "Detect Ads in New Episodes toggle")
-        XCTAssertEqual(detectAds.value as? String, "0", "Detect Ads in New Episodes ships off")
-        XCTAssertEqual(autoDownload.value as? String, "0", "Download New Episodes ships off")
-        assertExists(
-            elementContaining(label: "Detect Ads in New Episodes scans each of these downloads on this device", in: app),
-            named: "Detect Ads in New Episodes footer paragraph"
-        )
-
-        tapToggle(detectAds, to: true)
-        XCTAssertEqual(autoDownload.value as? String, "1", "Detect Ads in New Episodes turns Download New Episodes on")
+        let autoDownload = app.buttons["podcast-download-settings-auto-download-picker"]
+        let detectAds = app.buttons["podcast-download-settings-detect-ads-picker"]
+        assertHittable(detectAds, named: "Detect Ads in New Episodes picker")
+        XCTAssertTrue(detectAds.label.hasSuffix("Default (Off)"))
+        detectAds.tap()
+        app.buttons["On"].firstMatch.tap()
+        XCTAssertTrue(autoDownload.label.hasSuffix(", On"))
         attachSmokeScreenshot(named: "podcast_download_settings_detect_ads_on")
 
         tapBackButton(in: app)
@@ -4498,8 +4490,9 @@ final class OpenCastUITests: XCTestCase {
         scrollUntilHittable(showRow, in: app)
         showRow.tap()
         assertScreen("UI Test Show", named: "show download settings again", in: app)
-        tapToggle(autoDownload, to: false)
-        XCTAssertEqual(detectAds.value as? String, "0", "Download New Episodes off turns Detect Ads in New Episodes off")
+        autoDownload.tap()
+        app.buttons["Off"].firstMatch.tap()
+        XCTAssertTrue(detectAds.label.hasSuffix(", Off"))
 
         tapBackButton(in: app)
         assertScreen("Download Settings", named: "Download Settings after turning downloads off", in: app)

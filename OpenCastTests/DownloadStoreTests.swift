@@ -471,12 +471,12 @@ struct DownloadStoreTests {
         let outcome = await appModel.unsubscribe(feedURL: removedFeedURL, modelContext: context)
 
         #expect(outcome == .removed(warning: nil))
-        #expect(appModel.downloadSettings.autoDownloadPodcastIDs == [keptFeedURL])
+        #expect(appModel.downloadSettings.autoDownloadPodcastIDs(in: [removedFeedURL, keptFeedURL]) == [keptFeedURL])
         #expect(appModel.downloadSettings.keepLimitOverride(forPodcastID: removedFeedURL) == nil)
         #expect(appModel.downloadSettings.keepLimitOverride(forPodcastID: keptFeedURL) == .two)
         let reloadedSettings = DownloadSettingsStore()
         reloadedSettings.load(modelContext: context)
-        #expect(reloadedSettings.autoDownloadPodcastIDs == [keptFeedURL])
+        #expect(reloadedSettings.autoDownloadPodcastIDs(in: [removedFeedURL, keptFeedURL]) == [keptFeedURL])
         #expect(reloadedSettings.autoDownloadWatermark(forPodcastID: removedFeedURL) == nil)
         #expect(try context.fetch(FetchDescriptor<EpisodeDownloadRecord>()).map(\.podcastID) == [keptFeedURL])
         #expect(fileStore.fileExists(relativePath: removedPath) == false)
@@ -2022,14 +2022,24 @@ struct DownloadStoreTests {
     }
 
     @Test(
-        "Detect Ads in New Episodes makes Keep Downloaded hard for an unplayed scanned download; a download in use stays either way",
-        arguments: [true, false]
+        "Only an enrolled show can lose unheard scanned audio to Keep Downloaded",
+        arguments: [
+            (true, true, ["hard-newest-3", "hard-playing-2"]),
+            (false, true, ["hard-newest-3", "hard-playing-2", "hard-scanned-1"]),
+            (nil, true, ["hard-newest-3", "hard-playing-2"]),
+            (nil, false, ["hard-newest-3", "hard-playing-2", "hard-scanned-1"]),
+        ]
     )
-    func keepLimitIsHardForDetectAdsShows(detectsAds: Bool) async throws {
+    func keepLimitIsHardForDetectAdsShows(override: Bool?, subscribed: Bool, expected: [String]) async throws {
         let transcriptFileStore = EpisodeTranscriptFileStore(baseDirectory: try makeTemporaryDirectory())
         let transcriptions = EpisodeTranscriptionStore(fileStore: transcriptFileStore)
         let fixture = try await KeepLimitFixture.make(transcriptions: transcriptions)
         let show = KeepLimitFixture.showA
+        if subscribed {
+            fixture.context.insert(SubscriptionRecord(feedURL: show, title: "Scanned"))
+            try fixture.context.save()
+            await fixture.library.load(modelContext: fixture.context)
+        }
         let scanned = try fixture.insert("hard-scanned-1", podcastID: show, completedDay: 1)
         let playing = try fixture.insert("hard-playing-2", podcastID: show, completedDay: 2)
         try fixture.insert("hard-newest-3", podcastID: show, completedDay: 3)
@@ -2042,9 +2052,11 @@ struct DownloadStoreTests {
         try #require(transcriptions.record(for: "hard-playing-2")?.state == .completed)
         #expect(fixture.library.progressRecord(for: "hard-scanned-1")?.isPlayed != true)
         let settings = fixture.appModel.downloadSettings
-        #expect(settings.setAutoDownloadsNewEpisodes(true, forPodcastID: show, watermark: .distantPast, modelContext: fixture.context))
-        if detectsAds {
-            #expect(settings.setDetectsAdsInNewEpisodes(true, forPodcastID: show, modelContext: fixture.context))
+        try #require(settings.setDefaultKeepLimit(.three, modelContext: fixture.context))
+        try #require(settings.setDefaultDetectAds(since: .now, modelContext: fixture.context))
+        if let override {
+            try #require(settings.setAutoDownloadsNewEpisodes(true, forPodcastID: show, watermark: .distantPast, modelContext: fixture.context))
+            try #require(settings.setDetectsAdsInNewEpisodes(override, forPodcastID: show, modelContext: fixture.context))
         }
         try fixture.appModel.playDownloadedEpisode(
             fixture.episode("hard-playing-2", podcastID: show),
@@ -2055,11 +2067,7 @@ struct DownloadStoreTests {
 
         #expect(fixture.appModel.setKeepLimitOverride(.one, forPodcastID: show, modelContext: fixture.context))
 
-        #expect(fixture.episodeIDs(for: show) == (
-            detectsAds
-                ? ["hard-newest-3", "hard-playing-2"]
-                : ["hard-newest-3", "hard-playing-2", "hard-scanned-1"]
-        ))
+        #expect(fixture.episodeIDs(for: show) == expected)
     }
 
     @Test("Only the trim keeps a transcript's audio, and only an unplayed episode's exact hash match")

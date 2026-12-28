@@ -19,6 +19,7 @@ final class PlaybackSettingsStore {
     private static let voiceBoostEpisodeKeyPrefix = "playback.voiceBoost.episode."
     private static let skipBackwardIntervalKey = "playback.skip.backward"
     private static let skipForwardIntervalKey = "playback.skip.forward"
+    private static let remoteNextSkipsForwardKey = "playback.remoteNextSkipsForward"
 
     private(set) var voiceBoostMode = VoiceBoostMode.defaultMode
     private(set) var isVoiceBoostEnabled = true
@@ -26,6 +27,7 @@ final class PlaybackSettingsStore {
     private(set) var currentPodcastID: String?
     private(set) var skipBackwardOption = PlaybackSkipIntervalOption.defaultBackward
     private(set) var skipForwardOption = PlaybackSkipIntervalOption.defaultForward
+    private(set) var remoteNextSkipsForward = false
     private(set) var isAutoSkipPromosAndAdsEnabled = true
     /// nil is the None choice. Kept while Auto-Skip is off.
     private(set) var autoSkipSound: SkipSound?
@@ -92,6 +94,10 @@ final class PlaybackSettingsStore {
                 defaultOption: .defaultForward,
                 modelContext: modelContext
             )
+            remoteNextSkipsForward = try booleanPreference(
+                key: Self.remoteNextSkipsForwardKey,
+                modelContext: modelContext
+            ) ?? false
             isAutoSkipPromosAndAdsEnabled = try booleanPreference(
                 key: Self.autoSkipPromosAndAdsPreferenceKey,
                 modelContext: modelContext
@@ -126,6 +132,7 @@ final class PlaybackSettingsStore {
             voiceBoostMode = .defaultMode
             skipBackwardOption = .defaultBackward
             skipForwardOption = .defaultForward
+            remoteNextSkipsForward = false
             isAutoSkipPromosAndAdsEnabled = true
             autoSkipSound = nil
             isGlobalPauseShorteningEnabled = false
@@ -618,6 +625,18 @@ final class PlaybackSettingsStore {
             current: \.showsPrivateNoteButtons,
             assign: { showsPrivateNoteButtons = $0 },
             failureDescription: "the Private Notes setting",
+            modelContext: modelContext
+        )
+    }
+
+    @discardableResult
+    func setRemoteNextSkipsForward(_ skipsForward: Bool, modelContext: ModelContext) -> Bool {
+        updateBooleanPreference(
+            skipsForward,
+            key: Self.remoteNextSkipsForwardKey,
+            current: \.remoteNextSkipsForward,
+            assign: { remoteNextSkipsForward = $0 },
+            failureDescription: "the remote Next button",
             modelContext: modelContext
         )
     }

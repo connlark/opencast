@@ -6,6 +6,7 @@ struct DownloadSettingsView: View {
     @Environment(\.modelContext) private var modelContext
 
     @State private var isConfirmingDeleteAll = false
+    @State private var pendingLimit: DownloadKeepLimit?
 
     private var errorMessage: String? {
         appModel.downloadSettings.lastErrorMessage ?? appModel.downloads.lastErrorMessage
@@ -13,6 +14,8 @@ struct DownloadSettingsView: View {
 
     var body: some View {
         Form {
+            AutomaticDownloadDefaultsSection()
+
             Section {
                 Toggle("Wi-Fi Only for Automatic Downloads", isOn: requiresWiFiBinding)
                     .accessibilityIdentifier("download-settings-wifi-only-toggle")
@@ -21,8 +24,19 @@ struct DownloadSettingsView: View {
             }
 
             Section {
-                DownloadKeepLimitPicker(selection: defaultKeepLimitBinding)
-                    .accessibilityIdentifier("download-settings-keep-limit-picker")
+                DownloadKeepLimitPicker(
+                    selection: defaultKeepLimitBinding,
+                    requiresLimit: appModel.downloadSettings.defaultAutoDownloadsNewEpisodes
+                )
+                .accessibilityIdentifier("download-settings-keep-limit-picker")
+                .alert("Change Keep Downloaded?", item: $pendingLimit) { limit in
+                    Button("Apply Limit", role: .destructive) {
+                        appModel.setDefaultKeepLimit(limit, modelContext: modelContext)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { limit in
+                    Text("Setting \(limit.title) per show can immediately delete older downloads, including episodes you saved yourself. Shows with their own limits keep them. \(DownloadSettingsCopy.scannedEpisodesSentence)")
+                }
 
                 Toggle("Delete Downloads After Played", isOn: autoDeletesPlayedDownloadsBinding)
                     .accessibilityIdentifier("download-settings-auto-delete-toggle")
@@ -91,10 +105,15 @@ struct DownloadSettingsView: View {
         Binding {
             appModel.downloadSettings.defaultKeepLimit
         } set: { keepLimit in
-            guard let keepLimit else {
+            guard let keepLimit, keepLimit != appModel.downloadSettings.defaultKeepLimit else {
                 return
             }
-            appModel.setDefaultKeepLimit(keepLimit, modelContext: modelContext)
+            let currentLimit = appModel.downloadSettings.defaultKeepLimit.maximumCount ?? .max
+            if let count = keepLimit.maximumCount, count < currentLimit, appModel.downloads.completedDownloadCount > count {
+                pendingLimit = keepLimit
+            } else {
+                appModel.setDefaultKeepLimit(keepLimit, modelContext: modelContext)
+            }
         }
     }
 

@@ -318,28 +318,32 @@ struct CarPlayBrowseModelBuilderTests {
         #expect(orphanRow.isDownloaded)
     }
 
-    @Test("Library leads with the Playlists row only when asked, inside the same cap")
+    @Test("Library orders all shows before applying the car's cap and reserving the Playlists row")
     func libraryLeadsWithPlaylistsRowOnlyWhenRequested() async throws {
         let fixture = try await makeFixture(episodeCount: 1)
-        let subscriptions = fixture.library.subscriptions + (1..<14).map { index in
-            SubscriptionRecord(
+        for index in 1...25 {
+            fixture.context.insert(SubscriptionRecord(
                 feedURL: "https://example.com/extra-\(index).xml",
-                title: "Extra Show \(index)",
-                artworkURL: "https://example.com/extra-\(index).jpg"
-            )
+                title: "Extra Show \(index)"
+            ))
         }
+        try fixture.context.save()
+        try #require(await fixture.library.load(modelContext: fixture.context))
+        let displaySettings = LibraryDisplaySettingsStore()
 
-        let withPlaylists = CarPlayBrowseModelBuilder.library(
-            subscriptions: subscriptions,
+        let withoutPlaylists = CarPlayBrowseModelBuilder.library(
             library: fixture.library,
-            showsPlaylistsRow: true,
+            displaySettings: displaySettings,
+            showsPlaylistsRow: false,
             isLoading: false,
             limits: .fallback
         )
-        let withoutPlaylists = CarPlayBrowseModelBuilder.library(
-            subscriptions: subscriptions,
+        try #require(displaySettings.setSortOrder(.recentEpisodes, modelContext: fixture.context))
+        #expect(displaySettings.subscriptionsForManualOrdering(in: fixture.library).first?.feedURL == Self.podcastID)
+        let withPlaylists = CarPlayBrowseModelBuilder.library(
             library: fixture.library,
-            showsPlaylistsRow: false,
+            displaySettings: displaySettings,
+            showsPlaylistsRow: true,
             isLoading: false,
             limits: .fallback
         )
@@ -355,7 +359,7 @@ struct CarPlayBrowseModelBuilderTests {
 
         #expect(!withoutPlaylists.sections.flatMap(\.rows).contains(.playlists))
         #expect(withoutPlaylists.continuation?.sections.flatMap(\.rows).contains(.playlists) == false)
-        #expect(podcastRow(withoutPlaylists.sections[0].rows[0])?.feedURL == Self.podcastID)
+        #expect(podcastRow(withoutPlaylists.sections[0].rows[0])?.title == "Extra Show 1")
     }
 
     @Test("The playlists list keeps the store's order and pages at the floor limits")

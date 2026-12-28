@@ -451,7 +451,10 @@ final class OpenCastAppModel {
         })
         // The notes tracker goes first: the applier re-keys notes before any
         // migrator runs, so it must stage them before a later migrator can throw.
-        resolvedLibrary.episodeSidecarMigrators = [episodeNotes, downloads, transcriptions, adAnalyses, transcriptAnalyses, playlists]
+        resolvedLibrary.episodeSidecarMigrators = [
+            episodeNotes, downloads, transcriptions, adAnalyses, transcriptAnalyses, playlists,
+            downloadSettings, libraryDisplaySettings,
+        ]
         notificationSettings.feedHealthRecorder = { [weak resolvedLibrary] records in
             await resolvedLibrary?.recordNotificationFeedHealth(records)
         }
@@ -589,6 +592,7 @@ final class OpenCastAppModel {
             self?.chapters.refreshIfCurrentEpisode(episodeID: episodeID)
         }
         self.downloads.onEpisodeStateChanged = { [weak self] episodeID in
+            self?.autoDownloads.downloadStateChanged(episodeID: episodeID)
             self?.skipZones.refreshIfCurrentEpisode(episodeID: episodeID)
             self?.chapters.refreshIfCurrentEpisode(episodeID: episodeID)
         }
@@ -597,7 +601,13 @@ final class OpenCastAppModel {
             self?.newEpisodeAdDetection.downloadCompleted(episodeID: record.episodeID, modelContext: modelContext)
             self?.downloadCleanup.deferTrim(forPodcastID: record.podcastID, modelContext: modelContext)
         }
-        self.downloads.clearTemporaryDownloadMark = { [downloadSettings] id, modelContext in
+        self.downloads.clearTemporaryDownloadMark = { [weak downloads, downloadSettings] id, modelContext in
+            // A manual replacement can start before the next sweep sees that the marked download is gone.
+            if downloadSettings.detectAdsPendingPodcastID(forEpisodeID: id) != nil,
+               downloads?.record(for: id) == nil,
+               !downloadSettings.removeDetectAdsPendingMarkers(forEpisodeIDs: [id], modelContext: modelContext) {
+                throw EpisodeDownloadError.interrupted
+            }
             // A retry or resume now belongs to the listener, even if the original copy did not.
             guard downloadSettings.pauseShorteningDownloadMarks[id] != nil else { return }
             guard downloadSettings.updatePauseShorteningDownloadMarks([id: nil], modelContext: modelContext) else {
@@ -806,7 +816,11 @@ final class OpenCastAppModel {
             guard let self, let modelContext else {
                 return
             }
-            advanceToNextQueuedEpisode(modelContext: modelContext)
+            if playbackSettings.remoteNextSkipsForward {
+                playback.skip(by: playbackSettings.skipForwardOption.seconds)
+            } else {
+                advanceToNextQueuedEpisode(modelContext: modelContext)
+            }
         }
         if let coreStoresLoadTask {
             await coreStoresLoadTask.value

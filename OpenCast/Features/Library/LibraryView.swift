@@ -15,6 +15,7 @@ struct LibraryView: View {
     @State private var notesCount: Int?
     @State private var isChoosingOPMLFile = false
     @State private var opmlFileErrorMessage: String?
+    @State private var sheetDestination: SheetDestination?
 
     let onSearchForPodcasts: () -> Void
     let onAddByFeedURL: () -> Void
@@ -38,12 +39,7 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        // Sorting reads release dates, never progress, so playback cannot
-        // reorder the Library.
-        let subscriptions = displaySettings.sortOrder.sorted(
-            appModel.library.subscriptions,
-            latestReleaseDate: appModel.library.latestReleasedEpisodeDate(forPodcastID:)
-        )
+        let subscriptions = displaySettings.orderedSubscriptions(in: appModel.library)
 
         content(subscriptions: subscriptions)
             .animation(reduceMotion ? nil : .default, value: appModel.library.state)
@@ -67,7 +63,7 @@ struct LibraryView: View {
 
                 if !subscriptions.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
-                        LibraryViewOptionsMenu(resolvedLayout: layout)
+                        LibraryViewOptionsMenu(resolvedLayout: layout, onReorder: reorderShows)
                     }
                     .visibilityPriority(.low)
                 }
@@ -89,6 +85,9 @@ struct LibraryView: View {
                 }
             }
             .playlistNamePrompt($namePromptRequest, onCommit: createPlaylist)
+            .sheet(item: $sheetDestination) { destination in
+                SheetDestinationView(destination: destination, onDismiss: { sheetDestination = nil })
+            }
             .fileImporter(
                 isPresented: $isChoosingOPMLFile,
                 allowedContentTypes: OPMLFileDocument.readableContentTypes,
@@ -117,6 +116,11 @@ struct LibraryView: View {
             .task(id: notesCountKey) {
                 loadNotesCount()
             }
+    }
+
+    private func reorderShows() {
+        let shows = displaySettings.subscriptionsForManualOrdering(in: appModel.library)
+        sheetDestination = .libraryOrder(shows.map(LibraryOrderShow.init))
     }
 
     @ViewBuilder

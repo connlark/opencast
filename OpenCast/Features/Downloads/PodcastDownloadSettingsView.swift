@@ -19,22 +19,45 @@ struct PodcastDownloadSettingsView: View {
         appModel.downloadSettings.lastErrorMessage ?? appModel.downloads.lastErrorMessage
     }
 
+    private var detectionDefault: LocalizedStringKey {
+        let settings = appModel.downloadSettings
+        guard settings.defaultDetectsAdsInNewEpisodes else { return "Default (Off)" }
+        return settings.autoDownloadsNewEpisodes(forPodcastID: feedURL) ? "Default (On)" : "Default (Paused)"
+    }
+
+    private var detectionIsPaused: Bool {
+        let settings = appModel.downloadSettings
+        return settings.detectAdsOverride(forPodcastID: feedURL) == true
+            && !settings.autoDownloadsNewEpisodes(forPodcastID: feedURL)
+    }
+
     var body: some View {
         let completedRecords = appModel.downloads.records.filter {
             $0.podcastID == feedURL && $0.state == .completed
         }
         Form {
             Section {
-                Toggle("Download New Episodes", isOn: autoDownloadBinding)
-                    .accessibilityIdentifier("podcast-download-settings-auto-download-toggle")
-                Toggle("Detect Ads in New Episodes", isOn: detectAdsBinding)
-                    .accessibilityIdentifier("podcast-download-settings-detect-ads-toggle")
+                NewEpisodeOverridePicker(
+                    title: "Download New Episodes",
+                    defaultLabel: appModel.downloadSettings.defaultAutoDownloadsNewEpisodes ? "Default (On)" : "Default (Off)",
+                    selection: autoDownloadBinding
+                )
+                .accessibilityIdentifier("podcast-download-settings-auto-download-picker")
+                NewEpisodeOverridePicker(
+                    title: "Detect Ads in New Episodes",
+                    defaultLabel: detectionDefault,
+                    selection: detectAdsBinding
+                )
+                .accessibilityIdentifier("podcast-download-settings-detect-ads-picker")
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
+                    if detectionIsPaused {
+                        Text("Ad detection is paused. It will resume when downloads turn back on.")
+                    }
                     Text(
                         appModel.downloadSettings.autoDownloadsRequireWiFi
-                            ? "Downloads the newest episode now and each new episode when the show refreshes. Waits for Wi-Fi while Wi-Fi Only for Automatic Downloads is on."
-                            : "Downloads the newest episode now and each new episode when the show refreshes. Uses any connection; turn on Wi-Fi Only in Download Settings to wait for Wi-Fi."
+                            ? "Default follows Download Settings. Switching from off to on includes the newest episode if available and waits for Wi-Fi."
+                            : "Default follows Download Settings. Switching from off to on includes the newest episode if available and uses any connection."
                     )
                     Text(DownloadSettingsCopy.detectAdsInNewEpisodesFooter)
                 }
@@ -90,17 +113,17 @@ struct PodcastDownloadSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var autoDownloadBinding: Binding<Bool> {
+    private var autoDownloadBinding: Binding<Bool?> {
         Binding {
-            appModel.downloadSettings.autoDownloadsNewEpisodes(forPodcastID: feedURL)
+            appModel.downloadSettings.autoDownloadOverride(forPodcastID: feedURL)
         } set: { isEnabled in
             appModel.setAutoDownloadsNewEpisodes(isEnabled, forPodcastID: feedURL, modelContext: modelContext)
         }
     }
 
-    private var detectAdsBinding: Binding<Bool> {
+    private var detectAdsBinding: Binding<Bool?> {
         Binding {
-            appModel.downloadSettings.detectsAdsInNewEpisodes(forPodcastID: feedURL)
+            appModel.downloadSettings.detectAdsOverride(forPodcastID: feedURL)
         } set: { isEnabled in
             appModel.setDetectsAdsInNewEpisodes(isEnabled, forPodcastID: feedURL, modelContext: modelContext)
         }

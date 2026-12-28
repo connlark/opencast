@@ -7,6 +7,7 @@ enum SheetDestination: Identifiable {
     case episodeDiagnostics(episodeID: String)
     case helpTopic(id: String)
     case importOPMLFile(URL)
+    case libraryOrder([LibraryOrderShow])
     case notice(Notice, onAct: () -> Void, onDismissNotice: () -> Void)
     case nukeConfirmation
     case onboarding
@@ -36,6 +37,8 @@ enum SheetDestination: Identifiable {
             "helpTopic-\(id)"
         case .importOPMLFile(let url):
             "importOPMLFile-\(url.absoluteString)"
+        case .libraryOrder:
+            "libraryOrder"
         case .notice(let notice, _, _):
             "notice-\(notice.id)"
         case .nukeConfirmation:

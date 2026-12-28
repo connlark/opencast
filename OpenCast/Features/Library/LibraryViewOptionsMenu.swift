@@ -7,6 +7,7 @@ struct LibraryViewOptionsMenu: View {
     @State private var selectionFeedbackTrigger = 0
 
     let resolvedLayout: LibraryLayout
+    let onReorder: () -> Void
 
     var body: some View {
         LayoutPickerMenu(layout: layoutBinding, resolvedLayout: resolvedLayout, title: "View Options") {
@@ -19,6 +20,9 @@ struct LibraryViewOptionsMenu: View {
                 Label("Sort By", systemImage: "arrow.up.arrow.down")
             }
             .pickerStyle(.menu)
+            if appModel.libraryDisplaySettings.sortOrder == .manual {
+                Button("Reorder Shows…", systemImage: "line.3.horizontal", action: onReorder)
+            }
         }
         .accessibilityIdentifier("Library View Options")
         // Keyed to user picks, not the stored values: loading a stored
@@ -43,6 +47,10 @@ struct LibraryViewOptionsMenu: View {
         Binding {
             appModel.libraryDisplaySettings.sortOrder
         } set: { sortOrder in
+            if sortOrder == .manual {
+                onReorder()
+                return
+            }
             guard sortOrder != appModel.libraryDisplaySettings.sortOrder,
                   appModel.libraryDisplaySettings.setSortOrder(sortOrder, modelContext: modelContext)
             else {

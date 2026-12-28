@@ -9,6 +9,7 @@ final class CarPlayArtworkPatcher {
     enum Scope: Hashable {
         case inbox
         case library
+        case moreShows
         case downloads
         case pushed
     }

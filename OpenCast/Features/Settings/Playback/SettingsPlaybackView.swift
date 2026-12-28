@@ -27,7 +27,7 @@ struct SettingsPlaybackView: View {
                 }
             }
 
-            Section("Skipping") {
+            Section {
                 LabeledContent("Skip Back") {
                     Picker("Skip Back", selection: skipBackwardBinding) {
                         ForEach(PlaybackSkipIntervalOption.allCases) { option in
@@ -51,11 +51,20 @@ struct SettingsPlaybackView: View {
                     .accessibilityIdentifier("playback-skip-forward-picker")
                 }
 
+                Picker("Next Button", selection: remoteNextBinding) {
+                    Text("Play Next If Queued").tag(false)
+                    Text("Always Skip Forward").tag(true)
+                }
+
                 if let message = appModel.playbackSettings.lastErrorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }
+            } header: {
+                Text("Skipping")
+            } footer: {
+                Text("Next Button applies to CarPlay, headphones and other remotes. With an empty queue, Next always skips forward. Previous always skips back.")
             }
 
             Section("Sleep Timer") {
@@ -138,6 +147,14 @@ struct SettingsPlaybackView: View {
             appModel.playbackSettings.showsPrivateNoteButtons
         } set: { isEnabled in
             _ = appModel.setPrivateNoteButtonsEnabled(isEnabled, modelContext: modelContext)
+        }
+    }
+
+    private var remoteNextBinding: Binding<Bool> {
+        Binding {
+            appModel.playbackSettings.remoteNextSkipsForward
+        } set: { enabled in
+            _ = appModel.playbackSettings.setRemoteNextSkipsForward(enabled, modelContext: modelContext)
         }
     }
 

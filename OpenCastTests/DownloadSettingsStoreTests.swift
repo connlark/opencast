@@ -34,22 +34,61 @@ struct DownloadSettingsStoreTests {
         #expect(DownloadKeepLimit.five.shortTitle == "Keep 5")
     }
 
-    @Test("Defaults: every show manual and unlimited, Wi-Fi only on, flat list")
-    func defaultsWithoutStoredRows() throws {
+    @Test("Global enrollment requires a finite default while a show may keep No Limit")
+    func globalEnrollmentNeedsALimit() throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
         let store = DownloadSettingsStore()
+        store.load(modelContext: context)
 
-        store.load(modelContext: ModelContext(container))
-
-        #expect(store.autoDownloadPodcastIDs.isEmpty)
+        #expect(!store.setDefaultAutoDownload(since: .now, modelContext: context))
+        #expect(!store.setDefaultDetectAds(since: .now, modelContext: context))
+        try #require(store.setDefaultKeepLimit(.two, modelContext: context))
         #expect(!store.autoDownloadsNewEpisodes(forPodcastID: showA))
-        #expect(store.autoDownloadWatermark(forPodcastID: showA) == nil)
-        #expect(store.keepLimitOverride(forPodcastID: showA) == nil)
-        #expect(store.resolvedKeepLimit(forPodcastID: showA) == .noLimit)
-        #expect(store.defaultKeepLimit == .noLimit)
-        #expect(store.autoDownloadsRequireWiFi)
-        #expect(store.listGrouping == .flat)
-        #expect(store.lastErrorMessage == nil)
+        try #require(store.setDefaultDetectAds(since: .now, modelContext: context))
+        #expect(!store.setDefaultKeepLimit(.noLimit, modelContext: context))
+        #expect(store.setKeepLimitOverride(.noLimit, forPodcastID: showA, modelContext: context))
+        let reloaded = reloadedStore(from: container)
+        #expect(reloaded.detectsAdsInNewEpisodes(forPodcastID: showA))
+        #expect(reloaded.resolvedKeepLimit(forPodcastID: showA) == .noLimit)
+        #expect(reloaded.resolvedKeepLimit(forPodcastID: showB) == .two)
+
+        try LocalPreferenceRecord.deletePreferences(forKey: "downloads.defaultKeepLimit", modelContext: context)
+        try context.save()
+        store.load(modelContext: context)
+        #expect(!store.defaultAutoDownloadsNewEpisodes)
+        #expect(!store.defaultDetectsAdsInNewEpisodes)
+        try #require(store.setDefaultKeepLimit(.one, modelContext: context))
+        #expect(!reloadedStore(from: container).defaultAutoDownloadsNewEpisodes)
+    }
+
+    @Test("A legacy download-only show stays out of paid detection until it adopts the default")
+    func upgradePreservesScanChoices() throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(LocalPreferenceRecord(key: "downloads.autoDownloadNewEpisodes." + showA, value: "true"))
+        context.insert(LocalPreferenceRecord(key: "downloads.autoDownloadNewEpisodes." + showB, value: "true"))
+        context.insert(LocalPreferenceRecord(key: "downloads.detectAdsInNewEpisodes." + showB, value: "true"))
+        try context.save()
+        let store = reloadedStore(from: container)
+        try #require(store.setDefaultKeepLimit(.two, modelContext: context))
+        try #require(store.setDefaultDetectAds(since: .now, modelContext: context))
+        #expect(store.detectAdsOverride(forPodcastID: showA) == false)
+        #expect(!store.detectsAdsInNewEpisodes(forPodcastID: showA))
+        #expect(store.detectsAdsInNewEpisodes(forPodcastID: showB))
+
+        try #require(store.setDetectsAdsInNewEpisodes(nil, forPodcastID: showA, modelContext: context))
+        let reloaded = reloadedStore(from: container)
+        #expect(reloaded.detectAdsOverride(forPodcastID: showA) == nil)
+        #expect(reloaded.detectsAdsInNewEpisodes(forPodcastID: showA))
+        try #require(reloaded.addDetectAdsPendingMarkers(["a": showA, "b": showB], modelContext: context))
+        try #require(reloaded.setDefaultAutoDownload(since: nil, modelContext: context))
+
+        let disabled = reloadedStore(from: container)
+        #expect(disabled.autoDownloadsNewEpisodes(forPodcastID: showA))
+        #expect(!disabled.detectsAdsInNewEpisodes(forPodcastID: showA))
+        #expect(disabled.detectsAdsInNewEpisodes(forPodcastID: showB))
+        #expect(disabled.detectAdsPendingPodcastIDsByEpisodeID == ["b": showB])
     }
 
     @Test("Every setting round-trips through a fresh store, per show and with the exact watermark")
@@ -67,7 +106,7 @@ struct DownloadSettingsStoreTests {
         #expect(store.setListGrouping(.byShow, modelContext: context))
 
         let reloaded = reloadedStore(from: container)
-        #expect(reloaded.autoDownloadPodcastIDs == [showA])
+        #expect(reloaded.autoDownloadPodcastIDs(in: [showA, showB]) == [showA])
         #expect(reloaded.autoDownloadsNewEpisodes(forPodcastID: showA))
         #expect(!reloaded.autoDownloadsNewEpisodes(forPodcastID: showB))
         #expect(reloaded.autoDownloadWatermark(forPodcastID: showA) == watermark)
@@ -106,7 +145,7 @@ struct DownloadSettingsStoreTests {
         #expect(reloadedStore(from: container).resolvedKeepLimit(forPodcastID: showA) == .three)
     }
 
-    @Test("Turning a show off deletes its flag and watermark; a watermark needs the show on")
+    @Test("Turning a show off saves the exception and deletes its watermark")
     func disablingDeletesWatermark() throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
@@ -127,17 +166,18 @@ struct DownloadSettingsStoreTests {
 
         #expect(!store.autoDownloadsNewEpisodes(forPodcastID: showA))
         #expect(store.autoDownloadWatermark(forPodcastID: showA) == nil)
-        #expect(try storedValues(forKey: flagKey, in: container).isEmpty)
+        #expect(try storedValues(forKey: flagKey, in: container) == ["false"])
         #expect(try storedValues(forKey: watermarkKey, in: container).isEmpty)
-        #expect(reloadedStore(from: container).autoDownloadPodcastIDs.isEmpty)
+        #expect(reloadedStore(from: container).autoDownloadOverride(forPodcastID: showA) == false)
     }
 
-    @Test("Unknown stored values load as defaults")
+    @Test("Unknown settings use safe defaults and invalid automation rows block inherited work")
     func unknownStoredValuesFallBack() throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
         for (key, value) in [
             (DownloadSettingsStore.autoDownloadKeyPrefix + showA, "yes"),
+            (DownloadSettingsStore.detectAdsInNewEpisodesKeyPrefix + showB, "yes"),
             (DownloadSettingsStore.autoDownloadWatermarkKeyPrefix + showA, "yesterday"),
             (DownloadSettingsStore.keepLimitKeyPrefix + showA, "4"),
             (DownloadSettingsStore.defaultKeepLimitPreferenceKey, "7"),
@@ -151,7 +191,7 @@ struct DownloadSettingsStoreTests {
 
         let store = reloadedStore(from: container)
 
-        #expect(store.autoDownloadPodcastIDs.isEmpty)
+        #expect(store.autoDownloadPodcastIDs(in: [showA, showB]).isEmpty)
         #expect(store.autoDownloadWatermark(forPodcastID: showA) == nil)
         #expect(store.keepLimitOverride(forPodcastID: showA) == nil)
         #expect(store.keepLimitOverride(forPodcastID: "") == nil)
@@ -159,6 +199,10 @@ struct DownloadSettingsStoreTests {
         #expect(store.autoDownloadsRequireWiFi)
         #expect(store.listGrouping == .flat)
         #expect(store.lastErrorMessage == nil)
+        try #require(store.setDefaultKeepLimit(.two, modelContext: context))
+        try #require(store.setDefaultDetectAds(since: .now, modelContext: context))
+        #expect(store.autoDownloadPodcastIDs(in: [showA, showB]) == [showB])
+        #expect(!store.detectsAdsInNewEpisodes(forPodcastID: showB))
     }
 
     @Test("The newest duplicate row wins")
@@ -173,7 +217,7 @@ struct DownloadSettingsStoreTests {
         #expect(reloadedStore(from: container).keepLimitOverride(forPodcastID: showA) == .ten)
     }
 
-    @Test("Removing a show's preferences clears only that show's four rows and its markers")
+    @Test("Removing a show clears only its preferences and markers")
     func removePreferencesIsScoped() throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
@@ -198,12 +242,13 @@ struct DownloadSettingsStoreTests {
         #expect(store.removePreferences(forPodcastID: showA, modelContext: context))
 
         for reloaded in [store, reloadedStore(from: container)] {
-            #expect(reloaded.autoDownloadPodcastIDs == [showB])
+            #expect(reloaded.autoDownloadPodcastIDs(in: [showA, showB]) == [showB])
             #expect(reloaded.autoDownloadWatermark(forPodcastID: showA) == nil)
             #expect(reloaded.autoDownloadWatermark(forPodcastID: showB) == .distantPast)
             #expect(reloaded.keepLimitOverride(forPodcastID: showA) == nil)
             #expect(reloaded.keepLimitOverride(forPodcastID: showB) == .three)
-            #expect(reloaded.detectAdsPodcastIDs == [showB])
+            #expect(reloaded.detectAdsOverride(forPodcastID: showA) == nil)
+            #expect(reloaded.detectsAdsInNewEpisodes(forPodcastID: showB))
             #expect(reloaded.detectAdsPendingPodcastIDsByEpisodeID == ["b-1": showB])
             #expect(reloaded.pauseShorteningDownloadMarks == [
                 "b-1": PauseShorteningDownloadMark(state: .made, podcastID: showB),
@@ -245,7 +290,7 @@ struct DownloadSettingsStoreTests {
         #expect(store.detectsAdsInNewEpisodes(forPodcastID: showA))
         #expect(!store.detectsAdsInNewEpisodes(forPodcastID: showB))
         #expect(try storedValues(forKey: flagKey, in: container) == ["true"])
-        #expect(reloadedStore(from: container).detectAdsPodcastIDs == [showA])
+        #expect(reloadedStore(from: container).detectsAdsInNewEpisodes(forPodcastID: showA))
         #expect(store.addDetectAdsPendingMarkers(["a-1": showA], modelContext: context))
 
         #expect(store.setDetectsAdsInNewEpisodes(false, forPodcastID: showA, modelContext: context))
@@ -253,12 +298,12 @@ struct DownloadSettingsStoreTests {
         #expect(!store.detectsAdsInNewEpisodes(forPodcastID: showA))
         #expect(store.autoDownloadsNewEpisodes(forPodcastID: showA))
         #expect(store.detectAdsPendingPodcastID(forEpisodeID: "a-1") == nil)
-        #expect(try storedValues(forKey: flagKey, in: container).isEmpty)
+        #expect(try storedValues(forKey: flagKey, in: container) == ["false"])
         #expect(try storedValues(forKey: DownloadSettingsStore.detectAdsPendingKeyPrefix + "a-1", in: container).isEmpty)
         let reloaded = reloadedStore(from: container)
-        #expect(reloaded.detectAdsPodcastIDs.isEmpty)
+        #expect(reloaded.detectAdsOverride(forPodcastID: showA) == false)
         #expect(reloaded.detectAdsPendingPodcastIDsByEpisodeID.isEmpty)
-        #expect(reloaded.autoDownloadPodcastIDs == [showA])
+        #expect(reloaded.autoDownloadPodcastIDs(in: [showA, showB]) == [showA])
     }
 
     @Test("Download New Episodes off turns Detect Ads in New Episodes off and deletes only that show's markers")
@@ -276,11 +321,12 @@ struct DownloadSettingsStoreTests {
         #expect(store.setAutoDownloadsNewEpisodes(false, forPodcastID: showA, modelContext: context))
 
         for reloaded in [store, reloadedStore(from: container)] {
-            #expect(reloaded.autoDownloadPodcastIDs == [showB])
-            #expect(reloaded.detectAdsPodcastIDs == [showB])
+            #expect(reloaded.autoDownloadPodcastIDs(in: [showA, showB]) == [showB])
+            #expect(reloaded.detectAdsOverride(forPodcastID: showA) == false)
+            #expect(reloaded.detectsAdsInNewEpisodes(forPodcastID: showB))
             #expect(reloaded.detectAdsPendingPodcastIDsByEpisodeID == ["b-1": showB])
         }
-        #expect(try storedValues(forKey: DownloadSettingsStore.detectAdsInNewEpisodesKeyPrefix + showA, in: container).isEmpty)
+        #expect(try storedValues(forKey: DownloadSettingsStore.detectAdsInNewEpisodesKeyPrefix + showA, in: container) == ["false"])
         #expect(try storedValues(forKey: DownloadSettingsStore.detectAdsPendingKeyPrefix + "a-1", in: container).isEmpty)
     }
 
@@ -348,8 +394,8 @@ struct DownloadSettingsStoreTests {
 
         let store = reloadedStore(from: container)
 
-        #expect(store.autoDownloadPodcastIDs == [showA])
-        #expect(store.detectAdsPodcastIDs == [showB])
+        #expect(store.autoDownloadPodcastIDs(in: [showA, showB]) == [showA])
+        #expect(store.detectAdsOverride(forPodcastID: showB) == true)
         #expect(store.detectAdsPendingPodcastIDsByEpisodeID == ["b-1": showB])
         #expect(store.autoDownloadWatermark(forPodcastID: showB) == nil)
         #expect(store.keepLimitOverride(forPodcastID: showB) == nil)
@@ -379,7 +425,7 @@ struct DownloadSettingsStoreTests {
 
         let reloaded = reloadedStore(from: container)
         #expect(reloaded.keepLimitOverride(forPodcastID: showA) == .two)
-        #expect(reloaded.autoDownloadPodcastIDs.isEmpty)
+        #expect(reloaded.autoDownloadPodcastIDs(in: [showA, showB]).isEmpty)
         #expect(reloaded.autoDownloadsRequireWiFi)
 
         probe.failsSaves = false
@@ -416,8 +462,8 @@ struct DownloadSettingsStoreTests {
         #expect(store.setDefaultKeepLimit(.noLimit, modelContext: context))
         #expect(store.setAutoDownloadsRequireWiFi(true, modelContext: context))
         #expect(store.setListGrouping(.flat, modelContext: context))
-        #expect(store.setAutoDownloadsNewEpisodes(false, forPodcastID: showA, modelContext: context))
-        #expect(store.setDetectsAdsInNewEpisodes(false, forPodcastID: showA, modelContext: context))
+        #expect(store.setAutoDownloadsNewEpisodes(nil, forPodcastID: showA, modelContext: context))
+        #expect(store.setDetectsAdsInNewEpisodes(nil, forPodcastID: showA, modelContext: context))
         #expect(store.addDetectAdsPendingMarkers(["a-1": showA], modelContext: context))
         #expect(store.removeDetectAdsPendingMarkers(forEpisodeIDs: ["a-1"], modelContext: context))
 

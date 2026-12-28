@@ -146,7 +146,10 @@ final class DownloadCleanupCoordinator {
         }
 
         let remoteJobEpisodeIDs = remoteJobEpisodeIDs()
-        let sparesTranscriptAudio = !settings.detectsAdsInNewEpisodes(forPodcastID: podcastID)
+        let sparesTranscriptAudio = !settings.detectsAdsInNewEpisodes(
+            forPodcastID: podcastID,
+            inheritsDefaults: library.isActivelySubscribed(to: podcastID)
+        )
         let excessRecords = completedRecords
             .sorted(by: Self.isMoreRecentlyCompleted)
             .dropFirst(maximumCount)

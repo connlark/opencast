@@ -11,6 +11,30 @@ import Testing
 struct OpenCastAppModelUpNextTests {
     private static let podcastID = "https://example.com/up-next.xml"
 
+    @Test("Remote Next can skip the configured interval without consuming Up Next")
+    func remoteNextSkipsForwardWhenSelected() async throws {
+        let audio = try writeSilentAudio(duration: 60)
+        defer { try? FileManager.default.removeItem(at: audio) }
+        let fixture = try await makeFixture(queuedEpisodeID: "second", audioURLs: ["first": audio, "second": audio])
+        let app = fixture.appModel
+        defer { app.playback.unload() }
+        try #require(app.setSkipForwardOption(.thirty, modelContext: fixture.context))
+        try #require(app.playbackSettings.setRemoteNextSkipsForward(true, modelContext: fixture.context))
+        let first = try #require(app.episodeSnapshot(for: "first"))
+        try playWithoutAutoplay(first, fixture: fixture)
+
+        app.playback.handleNextTrackCommand()
+
+        #expect(app.playback.position == 30)
+        #expect(app.playback.currentEpisode?.id.rawValue == "first")
+        #expect(app.upNextQueue.items.map(\.episodeID) == ["second"])
+
+        try #require(app.playbackSettings.setRemoteNextSkipsForward(false, modelContext: fixture.context))
+        app.playback.handleNextTrackCommand()
+        #expect(app.playback.currentEpisode?.id.rawValue == "second")
+        #expect(app.upNextQueue.items.isEmpty)
+    }
+
     @Test("Queue advance marks the finished episode before loading the queue head")
     func advanceFlushesFinishedProgressBeforeLoadingNext() async throws {
         let fixture = try await makeFixture()

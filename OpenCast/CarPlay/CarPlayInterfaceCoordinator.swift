@@ -19,6 +19,7 @@ final class CarPlayInterfaceCoordinator {
     private var limits = CarPlayListLimits.fallback
     private var inboxTemplate: CPListTemplate?
     private var libraryTemplate: CPListTemplate?
+    private weak var moreShowsTemplate: CPListTemplate?
     private var downloadsTemplate: CPListTemplate?
     private var renderedSnapshots: CarPlayBrowseSnapshots?
     private var nowPlayingConfigurator: CarPlayNowPlayingConfigurator?
@@ -76,6 +77,7 @@ final class CarPlayInterfaceCoordinator {
         interfaceController = nil
         inboxTemplate = nil
         libraryTemplate = nil
+        moreShowsTemplate = nil
         downloadsTemplate = nil
         renderedSnapshots = nil
     }
@@ -266,8 +268,8 @@ final class CarPlayInterfaceCoordinator {
                 limits: limits
             ),
             library: CarPlayBrowseModelBuilder.library(
-                subscriptions: library.subscriptions,
                 library: library,
+                displaySettings: appModel.libraryDisplaySettings,
                 showsPlaylistsRow: !appModel.playlists.playlists.isEmpty,
                 isLoading: isLoading,
                 limits: limits
@@ -292,6 +294,15 @@ final class CarPlayInterfaceCoordinator {
         }
         if let libraryTemplate, renderedSnapshots?.library != snapshots.library {
             patch(update(libraryTemplate, with: snapshots.library), scope: .library)
+        }
+        if let moreShowsTemplate, renderedSnapshots?.library.continuation != snapshots.library.continuation {
+            if let page = snapshots.library.continuation {
+                patch(update(moreShowsTemplate, with: page.snapshot), scope: .moreShows)
+            } else {
+                patch([], scope: .moreShows)
+                moreShowsTemplate.emptyViewTitleVariants = ["No More Shows"]
+                moreShowsTemplate.updateSections([])
+            }
         }
         if let downloadsTemplate, renderedSnapshots?.downloads != snapshots.downloads {
             patch(update(downloadsTemplate, with: snapshots.downloads), scope: .downloads)
@@ -550,7 +561,12 @@ final class CarPlayInterfaceCoordinator {
         } else {
             interfaceController.pushTemplate(rendered.template, animated: true, completion: completion)
         }
-        artworkPatcher.patch(rendered.artworkTargets, sizing: renderer.artworkSizing, scope: .pushed)
+        if case .podcast = snapshot.sections.first?.rows.first {
+            moreShowsTemplate = rendered.template
+            patch(rendered.artworkTargets, scope: .moreShows)
+        } else {
+            patch(rendered.artworkTargets, scope: .pushed)
+        }
     }
 
     /// A list pushed from Now Playing sits right on top of it, so playing a row pops back to it

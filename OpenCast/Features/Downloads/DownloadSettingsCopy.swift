@@ -6,5 +6,5 @@ enum DownloadSettingsCopy {
     /// comparison per row.
     static let scannedEpisodesSentence = "Removing a scanned episode’s audio turns off its automatic ad skips until it is scanned again."
 
-    static let detectAdsInNewEpisodesFooter = "Detect Ads in New Episodes scans each of these downloads on this device as it arrives, so ad skips are ready before you play. Scans run while opencast is open or playing, and each uses your AI Services key or trial like any ad detection."
+    static let detectAdsInNewEpisodesFooter = "Turning on ad detection also enables downloads. It scans the newest episode if already downloaded or downloaded by this change. Each scan uses your AI Services key or trial. Automatic scans pause while downloads are off."
 }

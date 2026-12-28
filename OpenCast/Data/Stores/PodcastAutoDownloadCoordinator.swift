@@ -3,6 +3,7 @@ import SwiftData
 
 final class PodcastAutoDownloadCoordinator {
     static let unlimitedBatchCap = 3
+    private static let maximumConcurrentDownloads = DownloadKeepLimit.allCases.compactMap(\.maximumCount).max() ?? unlimitedBatchCap
 
     private let library: LibraryStore
     private let downloads: DownloadStore
@@ -12,6 +13,8 @@ final class PodcastAutoDownloadCoordinator {
     private var passTask: Task<Void, Never>?
     private var passGeneration = 0
     private var rerunRequested = false
+    private var automaticDownloads: Set<String> = []
+    private var deferredContext: ModelContext?
     // Live per-scene activity: a caller deciding across awaits whether its scene is active can act
     // on a stale answer. Passes run while any scene is active.
     private var sceneActivity: [UUID: Bool] = [:]
@@ -32,21 +35,26 @@ final class PodcastAutoDownloadCoordinator {
     }
 
     @discardableResult
-    func enableAutoDownload(forPodcastID podcastID: String, modelContext: ModelContext) -> Bool {
-        guard !settings.autoDownloadsNewEpisodes(forPodcastID: podcastID) else {
-            return true
+    func enableAutoDownload(
+        forPodcastID podcastID: String,
+        detectingAds: Bool = false,
+        modelContext: ModelContext
+    ) -> Bool {
+        let wasEnabled = settings.autoDownloadsNewEpisodes(forPodcastID: podcastID)
+        let watermark = wasEnabled ? effectiveWatermark(forPodcastID: podcastID) : initialWatermark(forPodcastID: podcastID)
+        let saved = if detectingAds {
+            settings.setDetectsAdsInNewEpisodes(
+                true, forPodcastID: podcastID, downloadWatermark: watermark, modelContext: modelContext
+            )
+        } else {
+            settings.setAutoDownloadsNewEpisodes(
+                true, forPodcastID: podcastID, watermark: watermark, modelContext: modelContext
+            )
         }
-        guard settings.setAutoDownloadsNewEpisodes(
-            true,
-            forPodcastID: podcastID,
-            watermark: initialWatermark(forPodcastID: podcastID),
-            modelContext: modelContext
-        ) else {
-            return false
+        if saved, !wasEnabled {
+            schedulePass(modelContext: modelContext)
         }
-
-        schedulePass(modelContext: modelContext)
-        return true
+        return saved
     }
 
     func schedulePass(modelContext: ModelContext) {
@@ -72,6 +80,16 @@ final class PodcastAutoDownloadCoordinator {
     func runPass(modelContext: ModelContext) async {
         schedulePass(modelContext: modelContext)
         await passTask?.value
+    }
+
+    func downloadStateChanged(episodeID: String) {
+        guard automaticDownloads.contains(episodeID),
+              downloads.record(for: episodeID)?.state != .downloading else { return }
+        automaticDownloads.remove(episodeID)
+        if let context = deferredContext {
+            deferredContext = nil
+            schedulePass(modelContext: context)
+        }
     }
 
     var isForeground: Bool {
@@ -104,6 +122,7 @@ final class PodcastAutoDownloadCoordinator {
         passTask?.cancel()
         passTask = nil
         rerunRequested = false
+        deferredContext = nil
     }
 
     /// A cancelled or superseded pass stops before touching the shared
@@ -123,10 +142,11 @@ final class PodcastAutoDownloadCoordinator {
     }
 
     private func runPassOnce(generation: Int, modelContext: ModelContext) async {
+        deferredContext = nil
         var hasCandidates = false
         let asOf = now()
         for podcastID in enabledPodcastIDs() {
-            guard let watermark = settings.autoDownloadWatermark(forPodcastID: podcastID) else {
+            guard let watermark = effectiveWatermark(forPodcastID: podcastID) else {
                 // A missing watermark row heals at the newest release with
                 // nothing downloaded.
                 if let newest = library.newestReleasedEpisode(forPodcastID: podcastID, asOf: asOf)?.publishedAt {
@@ -158,18 +178,26 @@ final class PodcastAutoDownloadCoordinator {
         // the network check; everything below is recomputed and runs in one
         // synchronous stretch, so each watermark moves with its starts.
         let startAsOf = now()
+        // Bulk deletion and identity repair can drop records without individual state callbacks.
+        automaticDownloads = automaticDownloads.filter { downloads.record(for: $0)?.state == .downloading }
         var detectAdsPodcastIDsByEpisodeID: [String: String] = [:]
         for podcastID in enabledPodcastIDs() {
-            guard let watermark = settings.autoDownloadWatermark(forPodcastID: podcastID) else {
+            guard let watermark = effectiveWatermark(forPodcastID: podcastID) else {
                 continue
             }
             let released = library.releasedEpisodes(forPodcastID: podcastID, publishedAfter: watermark, asOf: startAsOf)
             let batchCap = settings.resolvedKeepLimit(forPodcastID: podcastID).maximumCount ?? Self.unlimitedBatchCap
-            let detectsAds = settings.detectsAdsInNewEpisodes(forPodcastID: podcastID)
-            for episode in candidates(in: released).prefix(batchCap) {
-                // A false leaves a failed record and the store's error
-                // message; the record keeps later passes from retrying.
-                if downloads.startDownload(for: episode, modelContext: modelContext), detectsAds {
+            let batch = candidates(in: released).prefix(batchCap)
+            // Splitting a show across passes would skip releases sharing the new watermark.
+            guard automaticDownloads.count + batch.count <= Self.maximumConcurrentDownloads else {
+                deferredContext = modelContext
+                break
+            }
+            let detectAdsAfter = settings.detectAdsAfter(forPodcastID: podcastID)
+            for episode in batch {
+                guard downloads.startDownload(for: episode, modelContext: modelContext) else { continue }
+                automaticDownloads.insert(episode.episodeID)
+                if let detectAdsAfter, let publishedAt = episode.publishedAt, publishedAt > detectAdsAfter {
                     detectAdsPodcastIDsByEpisodeID[episode.episodeID] = podcastID
                 }
             }
@@ -181,7 +209,17 @@ final class PodcastAutoDownloadCoordinator {
     }
 
     private func enabledPodcastIDs() -> [String] {
-        settings.autoDownloadPodcastIDs.intersection(library.activePodcastIDs).sorted()
+        settings.autoDownloadPodcastIDs(in: library.activePodcastIDs)
+    }
+
+    private func effectiveWatermark(forPodcastID id: String) -> Date? {
+        let watermark = settings.autoDownloadWatermark(forPodcastID: id)
+        guard settings.autoDownloadOverride(forPodcastID: id) == nil,
+              let enrolled = settings.defaultAutoDownloadSince else {
+            return watermark
+        }
+        let subscribed = library.newEpisodeCutoffByFeedURL[id] ?? .distantPast
+        return max(enrolled, subscribed, watermark ?? .distantPast)
     }
 
     private func candidates(in released: [EpisodeListItemSnapshot]) -> [EpisodeListItemSnapshot] {
@@ -199,13 +237,12 @@ final class PodcastAutoDownloadCoordinator {
         settings.setAutoDownloadWatermark(newest, forPodcastID: podcastID, modelContext: modelContext)
     }
 
-    /// The newest release date strictly older than the newest release, so
-    /// every episode sharing the newest timestamp is a candidate.
     private func initialWatermark(forPodcastID podcastID: String) -> Date {
         let asOf = now()
         guard let newest = library.newestReleasedEpisode(forPodcastID: podcastID, asOf: asOf)?.publishedAt else {
-            return .distantPast
+            return asOf
         }
+        // A strict lower bound must include every episode tied for newest.
         return library.releasedEpisodes(forPodcastID: podcastID, publishedAfter: .distantPast, asOf: asOf)
             .lazy
             .compactMap(\.publishedAt)

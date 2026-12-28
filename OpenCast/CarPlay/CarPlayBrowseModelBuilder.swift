@@ -105,12 +105,13 @@ enum CarPlayBrowseModelBuilder {
     }
 
     static func library(
-        subscriptions: [SubscriptionRecord],
         library: LibraryStore,
+        displaySettings: LibraryDisplaySettingsStore,
         showsPlaylistsRow: Bool,
         isLoading: Bool,
         limits: CarPlayListLimits
     ) -> CarPlayBrowseSnapshot {
+        let subscriptions = displaySettings.orderedSubscriptions(in: library)
         let showRows = subscriptions.prefix(limits.maximumItemCount * 2 - (showsPlaylistsRow ? 1 : 0)).map { subscription in
             CarPlayListRow.podcast(
                 CarPlayPodcastRow(
