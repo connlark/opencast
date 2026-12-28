@@ -178,6 +178,145 @@ struct EpisodeIdentityReconciliationTests {
         #expect(Set(store.episodes.map(\.episodeID)) == Set([stable.id.rawValue, removed.id.rawValue]))
     }
 
+    @Test("A new edition reusing a departed edition's title takes none of its data")
+    func reusedTitleKeepsEditionsApart() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let monday = makeEpisode(
+            guid: "briefing-monday",
+            audio: "https://example.com/audio/monday.mp3",
+            title: "Morning Briefing",
+            date: Date(timeIntervalSince1970: 1_700_460_000)
+        )
+        let tuesday = makeEpisode(
+            guid: "briefing-tuesday",
+            audio: "https://example.com/audio/tuesday.mp3",
+            title: "Morning Briefing",
+            date: Date(timeIntervalSince1970: 1_700_546_400)
+        )
+        let mondayID = monday.id.rawValue
+        let tuesdayID = tuesday.id.rawValue
+        let store = LibraryStore(
+            feedService: SequencedStubFeedService(snapshots: [
+                Self.feedURL: [makeSnapshot(episodes: [monday]), makeSnapshot(episodes: [tuesday])]
+            ]),
+            localCache: SQLiteLocalLibraryCacheStore.inMemory()
+        )
+        let downloadFiles = EpisodeDownloadFileStore(baseDirectory: try makeTemporaryDirectory())
+        let transcriptFiles = EpisodeTranscriptFileStore(baseDirectory: try makeTemporaryDirectory())
+        store.episodeSidecarMigrators = [
+            DownloadStore(fileStore: downloadFiles),
+            EpisodeTranscriptionStore(fileStore: transcriptFiles)
+        ]
+        try await store.subscribe(to: Self.feedURL, modelContext: context)
+
+        let audio = Data("monday-audio".utf8)
+        let audioPath = downloadFiles.relativePath(
+            episodeID: mondayID,
+            sourceAudioURL: URL(string: "https://example.com/audio/monday.mp3")!
+        )
+        try downloadFiles.prepareDownloadsDirectory()
+        try audio.write(to: downloadFiles.fileURL(relativePath: audioPath))
+        let transcriptPath = transcriptFiles.relativePath(episodeID: mondayID, fingerprint: "monday")
+        let transcriptURL = transcriptFiles.fileURL(relativePath: transcriptPath)
+        try FileManager.default.createDirectory(
+            at: transcriptURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("{}".utf8).write(to: transcriptURL)
+        context.insert(
+            EpisodeProgressRecord(
+                episodeID: mondayID,
+                podcastID: Self.feedURL,
+                position: 120,
+                duration: 120,
+                isPlayed: true
+            )
+        )
+        context.insert(
+            EpisodeDownloadRecord(
+                episodeID: mondayID,
+                podcastID: Self.feedURL,
+                sourceAudioURL: "https://example.com/audio/monday.mp3",
+                localRelativePath: audioPath,
+                state: .completed,
+                bytesReceived: Int64(audio.count)
+            )
+        )
+        context.insert(
+            EpisodeTranscriptRecord(
+                episodeID: mondayID,
+                podcastID: Self.feedURL,
+                sourceAudioURL: "https://example.com/audio/monday.mp3",
+                state: .completed,
+                transcriptRelativePath: transcriptPath
+            )
+        )
+        try context.save()
+
+        await store.refresh(feedURL: Self.feedURL, modelContext: context)
+
+        #expect(store.progressRecord(for: tuesdayID) == nil)
+        #expect(try context.fetch(FetchDescriptor<EpisodeProgressRecord>()).map(\.episodeID) == [mondayID])
+        #expect(try context.fetch(FetchDescriptor<EpisodeDownloadRecord>()).map(\.episodeID) == [mondayID])
+        #expect(try context.fetch(FetchDescriptor<EpisodeTranscriptRecord>()).map(\.episodeID) == [mondayID])
+        #expect(try context.fetch(FetchDescriptor<SyncTombstoneRecord>()).isEmpty)
+        #expect(Set(store.episodes.map(\.episodeID)) == [mondayID, tuesdayID])
+    }
+
+    @Test(
+        "A shared audio URL identifies a correction unless both the GUID and publication time change",
+        arguments: [
+            (guid: "first" as String?, published: 100.0 as TimeInterval?, migrations: 0),
+            (guid: "first", published: 200.0, migrations: 1),
+            (guid: "first", published: nil, migrations: 1),
+            (guid: nil, published: 100.0, migrations: 1)
+        ]
+    )
+    func sharedAudioAcrossReleases(guid: String?, published: TimeInterval?, migrations: Int) async {
+        let audio = "https://example.com/repeat.mp3"
+        let matches = await EpisodeIdentityReconciler.matchesConcurrently(
+            departed: [.init(
+                episodeID: "old", guid: guid, audioURL: audio, title: "Story",
+                publishedAt: published.map(Date.init(timeIntervalSince1970:))
+            )],
+            successors: [.init(
+                episodeID: "new", guid: "second", audioURL: audio, title: "Story revisited",
+                publishedAt: Date(timeIntervalSince1970: 200)
+            )]
+        )
+        #expect(matches.count == migrations)
+    }
+
+    @Test("Only a unique title-based identity can follow a changed date and newly added GUID")
+    func titleFallbackRespectsOriginalIdentityAndAmbiguity() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let old = makeSnapshot(episodes: [
+            makeEpisode(guid: nil, audio: nil, title: "Special", date: nil),
+            makeEpisode(guid: "old-news", audio: nil, title: "News", date: Self.dateOne),
+            makeEpisode(guid: nil, audio: "https://example.com/old.mp3", title: "Sports", date: Self.dateOne),
+            makeEpisode(guid: nil, audio: nil, title: "Weather", date: nil),
+            makeEpisode(guid: "old-weather", audio: nil, title: "Weather", date: Self.dateOne)
+        ])
+        let new = makeSnapshot(episodes: [
+            makeEpisode(guid: "special", audio: nil, title: "Special", date: Self.dateTwo),
+            makeEpisode(guid: "news", audio: nil, title: "News", date: Self.dateTwo),
+            makeEpisode(guid: "sports", audio: nil, title: "Sports", date: Self.dateTwo),
+            makeEpisode(guid: "weather", audio: nil, title: "Weather", date: Self.dateTwo)
+        ])
+        let store = LibraryStore(
+            feedService: SequencedStubFeedService(snapshots: [Self.feedURL: [old, new]]),
+            localCache: SQLiteLocalLibraryCacheStore.inMemory()
+        )
+        try await store.subscribe(to: Self.feedURL, modelContext: context)
+
+        await store.refresh(feedURL: Self.feedURL, modelContext: context)
+
+        let tombstones = try context.fetch(FetchDescriptor<SyncTombstoneRecord>())
+        #expect(tombstones.map(\.episodeID) == [old.episodes[0].id.rawValue])
+    }
+
     @Test("Migration merges onto existing successor progress deterministically")
     func migrationMergesOntoExistingSuccessorProgress() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

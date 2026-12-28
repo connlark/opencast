@@ -49,7 +49,7 @@ struct NowPlayingTranscriptionToast: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("Transcription Progress Toast")
-        .task(id: request.phase) {
+        .task(id: request) {
             await dismissAfterTerminalDelay()
         }
     }

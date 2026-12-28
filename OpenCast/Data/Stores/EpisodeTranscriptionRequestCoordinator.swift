@@ -6,6 +6,7 @@ import SwiftData
 final class EpisodeTranscriptionRequestCoordinator {
     private(set) var request: EpisodeTranscriptionRequest?
     private(set) var isPresented = false
+    private var refusal: EpisodeTranscriptionRequest?
 
     private let library: LibraryStore
     private let downloads: DownloadStore
@@ -46,7 +47,7 @@ final class EpisodeTranscriptionRequestCoordinator {
             return
         }
 
-        guard requestTask == nil else {
+        guard activeRequestID == nil else {
             failRequest(
                 episode: episode,
                 message: EpisodeTranscriptionWorkCoordinator.Conflict.anotherLocalTranscription.localizedDescription
@@ -111,11 +112,19 @@ final class EpisodeTranscriptionRequestCoordinator {
         }
     }
 
-    func dismiss(id: UUID) {
-        guard request?.id == id else {
-            return
+    func presentedRequest(for episodeID: String) -> EpisodeTranscriptionRequest? {
+        if request?.episodeID == episodeID {
+            return isPresented ? request : nil
         }
-        isPresented = false
+        return refusal?.episodeID == episodeID ? refusal : nil
+    }
+
+    func dismiss(id: UUID) {
+        if request?.id == id {
+            isPresented = false
+        } else if refusal?.id == id {
+            refusal = nil
+        }
     }
 
     func resetForDataNuke() {
@@ -127,6 +136,7 @@ final class EpisodeTranscriptionRequestCoordinator {
         localReservation = nil
         requestTask = nil
         request = nil
+        refusal = nil
         isPresented = false
         task?.cancel()
     }
@@ -353,6 +363,7 @@ final class EpisodeTranscriptionRequestCoordinator {
         }
         activeRequestID = nil
         requestTask = nil
+        refusal = nil
         if let localReservation {
             transcriptions.releaseLocalWork(localReservation)
             self.localReservation = nil
@@ -408,12 +419,17 @@ final class EpisodeTranscriptionRequestCoordinator {
     }
 
     private func failRequest(episode: EpisodeListItemSnapshot, message: String) {
-        request = EpisodeTranscriptionRequest(
+        let failure = EpisodeTranscriptionRequest(
             episodeID: episode.episodeID,
             episodeTitle: episode.title,
             phase: .failed(message)
         )
-        isPresented = true
+        if activeRequestID != nil {
+            refusal = failure
+        } else {
+            request = failure
+            isPresented = true
+        }
     }
 
     private func ensureCurrentRequest(id: UUID) throws {

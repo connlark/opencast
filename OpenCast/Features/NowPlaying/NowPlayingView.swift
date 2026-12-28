@@ -699,8 +699,8 @@ struct NowPlayingView: View {
             NowPlayingTranscriptionToast(
                 request: transcriptionRequest,
                 canOpenEpisode: canOpenCurrentEpisode,
-                onOpenEpisode: openEpisodeFromTranscriptionToast,
-                onDismiss: dismissTranscriptionToast
+                onOpenEpisode: { openEpisodeFromTranscriptionToast(id: transcriptionRequest.id) },
+                onDismiss: { appModel.dismissTranscriptionRequest(id: transcriptionRequest.id) }
             )
             .padding(.leading, geometry.toastLeadingPadding)
             .padding(.trailing, geometry.toastTrailingPadding)
@@ -975,14 +975,8 @@ struct NowPlayingView: View {
     }
 
     private var transcriptionRequest: EpisodeTranscriptionRequest? {
-        guard appModel.isNowPlayingPresented,
-              appModel.transcriptionRequests.isPresented,
-              let request = appModel.transcriptionRequests.request,
-              request.episodeID == currentEpisodeID
-        else {
-            return nil
-        }
-        return request
+        guard appModel.isNowPlayingPresented, let currentEpisodeID else { return nil }
+        return appModel.transcriptionRequests.presentedRequest(for: currentEpisodeID)
     }
 
     private var remoteTranscriptionPresentation: RemoteTranscriptionStatusPresentation? {
@@ -1053,18 +1047,9 @@ struct NowPlayingView: View {
         return record.state == .completed && record.transcriptRelativePath == relativePath
     }
 
-    private func dismissTranscriptionToast() {
-        guard let transcriptionRequest else {
-            return
-        }
-        appModel.dismissTranscriptionRequest(id: transcriptionRequest.id)
-    }
-
-    private func openEpisodeFromTranscriptionToast() {
-        guard canOpenCurrentEpisode else {
-            return
-        }
-        dismissTranscriptionToast()
+    private func openEpisodeFromTranscriptionToast(id: UUID) {
+        guard canOpenCurrentEpisode, transcriptionRequest?.id == id else { return }
+        appModel.dismissTranscriptionRequest(id: id)
         openEpisode()
     }
 

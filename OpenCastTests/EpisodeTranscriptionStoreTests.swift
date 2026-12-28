@@ -1518,6 +1518,101 @@ struct EpisodeTranscriptionStoreTests {
         #expect(store.record(for: episode.episodeID)?.state == .interrupted)
     }
 
+    @Test("An interrupted checkpoint write advances the next resume with its words")
+    func interruptDuringResumedRunsFirstCheckpointWriteKeepsItsResume() async throws {
+        let gate = DocumentGate()
+        let harness = try makeReplacementHarness(episodeID: "resumed-write", documentWriteGate: gate)
+        try #require(await startReplacementAndCheckpoint(harness, modelIdentity: tinyModelIdentity(), policy: .discard))
+        try await resumeFromFirstCheckpoint(harness)
+
+        gate.arm()
+        harness.transcriber.emit(.checkpoint(OpenCastLongFormTranscriptionCheckpoint(
+            index: 1,
+            audioDuration: 60,
+            completedDuration: 20,
+            segments: [tenSecondSegment(index: 1)],
+            text: "segment 1"
+        )))
+        try await interruptDuringWrite(harness, gate: gate)
+
+        #expect(harness.store.record(for: harness.episodeID)?.state == .interrupted)
+        #expect(harness.store.document(for: harness.episodeID)?.text == "segment 0 segment 1")
+        try #require(startReplacement(harness, modelIdentity: tinyModelIdentity(), policy: .discard))
+        try #require(await waitUntil { harness.transcriber.requestCount == 3 })
+        #expect(harness.transcriber.lastRequest?.resumeStart == 20)
+        harness.store.cancelTranscription(episodeID: harness.episodeID, modelContext: harness.context)
+        #expect(await waitUntil { !harness.store.hasActiveJob })
+    }
+
+    @Test("An interrupt during a later write keeps the newest words over a pending checkpoint")
+    func interruptDuringLaterCheckpointWriteKeepsNewestWords() async throws {
+        let gate = DocumentGate()
+        let harness = try makeReplacementHarness(episodeID: "later-write", documentWriteGate: gate)
+        try #require(await startReplacementAndCheckpoint(harness, policy: .discard))
+
+        gate.arm()
+        for index in 2...6 {
+            harness.transcriber.emit(.checkpoint(cumulativeCheckpoint(index: index, audioDuration: 60)))
+        }
+        try await interruptDuringWrite(harness, gate: gate)
+
+        #expect(harness.store.document(for: harness.episodeID)?.segments.last?.text == "segment 5")
+        #expect(harness.store.record(for: harness.episodeID)?.completedDuration == 60)
+    }
+
+    @Test("An interruption during the final write saves the whole transcript", arguments: [0..<6, 1..<6])
+    func interruptDuringFinishedTranscriptWriteKeepsTheTranscript(start segments: Range<Int>) async throws {
+        let gate = DocumentGate()
+        let harness = try makeReplacementHarness(episodeID: "finished-write", documentWriteGate: gate)
+        try #require(await startReplacementAndCheckpoint(harness, modelIdentity: tinyModelIdentity(), policy: .discard))
+        if segments.lowerBound == 1 {
+            try await resumeFromFirstCheckpoint(harness)
+        }
+
+        gate.arm()
+        harness.transcriber.emit(.finished(manualResult(segmentRange: segments)))
+        try await interruptDuringWrite(harness, gate: gate)
+
+        #expect(harness.store.record(for: harness.episodeID)?.state == .completed)
+        #expect(harness.store.document(for: harness.episodeID)?.segments.map(\.start) == [0, 10, 20, 30, 40, 50])
+    }
+
+    @Test("Cancel during the final write preserves a paid transcript through a subsequent scene exit")
+    func cancelDuringFinishedWriteKeepsCloudTranscript() async throws {
+        let gate = DocumentGate()
+        let harness = try makeReplacementHarness(episodeID: "cancel-write", documentWriteGate: gate)
+        try await importCloudTranscript(harness)
+        try #require(await startReplacementAndCheckpoint(harness, policy: .discard))
+        let partialPath = try replacementPartialRelativePath(harness)
+
+        gate.arm()
+        harness.transcriber.emit(.finished(manualResult(segmentCount: 6)))
+        #expect(await waitUntil { gate.heldRelativePath != nil })
+        harness.store.cancelTranscription(episodeID: harness.episodeID, modelContext: harness.context)
+        harness.store.interruptActiveJob(modelContext: harness.context)
+        gate.release()
+        try #require(await waitUntil { !harness.store.hasActiveJob })
+
+        let retained = harness.store.importedRemoteDocument(jobID: "cloud-job", for: harness.episodeID)
+        #expect(retained?.text == "remote transcript")
+        #expect(!harness.fileStore.documentExists(relativePath: partialPath))
+    }
+
+    private func resumeFromFirstCheckpoint(_ harness: ReplacementHarness) async throws {
+        harness.store.interruptActiveJob(modelContext: harness.context)
+        try #require(await waitUntil { !harness.store.hasActiveJob })
+        try #require(startReplacement(harness, modelIdentity: tinyModelIdentity(), policy: .discard))
+        try #require(await waitUntil { harness.transcriber.requestCount == 2 })
+        try #require(harness.transcriber.lastRequest?.resumeStart == 10)
+    }
+
+    private func interruptDuringWrite(_ harness: ReplacementHarness, gate: DocumentGate) async throws {
+        #expect(await waitUntil { gate.heldRelativePath != nil })
+        harness.store.interruptActiveJob(modelContext: harness.context)
+        gate.release()
+        try #require(await waitUntil { !harness.store.hasActiveJob })
+    }
+
     private func tenSecondSegment(index: Int) -> OpenCastTranscriptSegment {
         OpenCastTranscriptSegment(
             id: index,

@@ -660,6 +660,40 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
         #expect(await waitUntil { !transcriptions.hasActiveJob })
     }
 
+    @Test("Refusing another episode preserves the running request through completion")
+    func refusedOtherEpisodeRequestKeepsRunningRequestPhases() async throws {
+        let downloader = GatedRequestAudioDownloader()
+        let transcriber = EpisodeTranscriptionRequestTestTranscriber { request, _ in
+            completedStream(for: request)
+        }
+        let harness = try await makeHarness(transcriber: transcriber, prefersAppleSpeech: false, downloader: downloader)
+        let coordinator = harness.coordinator
+        var phases: [EpisodeTranscriptionRequestPhase] = []
+        coordinator.onPhaseChange = { phases.append($0) }
+        let running = makeEpisode(episodeID: "running")
+        coordinator.start(episode: running, modelContext: harness.context)
+        #expect(await waitUntil { harness.downloads.record(for: running.episodeID)?.state == .downloading })
+
+        coordinator.start(episode: harness.episode, modelContext: harness.context)
+        let refusal = try #require(coordinator.presentedRequest(for: harness.episode.episodeID))
+        #expect(refusal.phase == .failed("Another transcription is in progress."))
+        coordinator.dismiss(id: refusal.id)
+        #expect(coordinator.presentedRequest(for: harness.episode.episodeID) == nil)
+        let owner = try #require(coordinator.presentedRequest(for: running.episodeID))
+        #expect(owner.phase == .downloading)
+        coordinator.dismiss(id: owner.id)
+        coordinator.start(episode: harness.episode, modelContext: harness.context)
+        #expect(coordinator.presentedRequest(for: running.episodeID) == nil)
+        coordinator.dismiss(id: refusal.id)
+        #expect(coordinator.presentedRequest(for: harness.episode.episodeID) != nil)
+        coordinator.start(episode: running, modelContext: harness.context)
+        await downloader.finish.release()
+
+        #expect(await waitUntil { coordinator.presentedRequest(for: running.episodeID)?.phase == .completed })
+        #expect(phases.filter(\.isTerminal) == [.completed])
+        #expect(coordinator.presentedRequest(for: harness.episode.episodeID) == nil)
+    }
+
     @Test("A remote reservation rejects a local request before download or model work")
     func remoteReservationRejectsLocalRequestBeforeSideEffects() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
@@ -772,7 +806,8 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
         transcriber: EpisodeTranscriptionRequestTestTranscriber,
         prefersAppleSpeech: Bool,
         transcriptionModels: TranscriptionModelStore? = nil,
-        podcastLanguageCode: String? = nil
+        podcastLanguageCode: String? = nil,
+        downloader: any EpisodeAudioDownloading = URLSessionEpisodeAudioDownloader()
     ) async throws -> (
         context: ModelContext,
         episode: EpisodeListItemSnapshot,
@@ -807,7 +842,7 @@ struct EpisodeTranscriptionRequestCoordinatorTests {
         ))
         try context.save()
 
-        let downloads = DownloadStore(fileStore: downloadFiles)
+        let downloads = DownloadStore(downloader: downloader, fileStore: downloadFiles)
         await downloads.load(modelContext: context)
         let transcriptFiles = EpisodeTranscriptFileStore(baseDirectory: directory)
         let transcriptions = EpisodeTranscriptionStore(
@@ -989,6 +1024,21 @@ private struct NeverResolvableModelInstaller: TranscriptionModelInstalling {
     nonisolated func deleteStagingDirectory() throws {}
 
     func deleteAllInstalledModels() throws {}
+}
+
+nonisolated private struct GatedRequestAudioDownloader: EpisodeAudioDownloading {
+    let finish = AsyncTestGate()
+
+    func download(
+        from sourceURL: URL,
+        to temporaryURL: URL,
+        resume: EpisodeDownloadResumeContext?,
+        onResponseMetadata: @escaping @MainActor @Sendable (EpisodeDownloadResponseMetadata) -> Void,
+        progress: @escaping @MainActor @Sendable (_ bytesReceived: Int64, _ bytesExpected: Int64?) -> Void
+    ) async throws {
+        await finish.wait()
+        try Data("gated request audio".utf8).write(to: temporaryURL)
+    }
 }
 
 private func makeEpisode(episodeID: String) -> EpisodeListItemSnapshot {

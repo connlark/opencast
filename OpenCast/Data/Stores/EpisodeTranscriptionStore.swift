@@ -549,12 +549,12 @@ final class EpisodeTranscriptionStore {
     /// With `holdsForAutoResume` the caller resumes the run by itself, so it lands as an
     /// environmental interruption does.
     func interruptActiveJob(modelContext: ModelContext, holdsForAutoResume: Bool = false) {
-        guard activeTask != nil else {
+        guard let activeTask, !activeTask.isCancelled || activeCancellationPreservesPartial else {
             return
         }
         activeCancellationPreservesPartial = true
         activeInterruptionHoldsForAutoResume = holdsForAutoResume
-        activeTask?.cancel()
+        activeTask.cancel()
     }
 
     func deleteTranscript(episodeID: String, modelContext: ModelContext) {
@@ -1031,10 +1031,46 @@ final class EpisodeTranscriptionStore {
             "transcription starting engine=\(engine.rawValue) model=\(modelIdentity.modelIdentifier) version=\(modelIdentity.version) language=\(languageCode) resume=\((resumeStart ?? 0).backgroundLogSeconds) audio=\(audioDuration.backgroundLogSeconds) sourceBytes=\(identity.byteCount) sourceSHA=\(identity.sha256) priority=\(priority?.description ?? "inherited")"
         )
 
-        // Each rewrite holds every checkpoint so far, so only every Nth is written; the latest skipped
-        // one flushes on any exit. Resume stamps advance only with a written document.
         var checkpointEventCount = 0
         var pendingCheckpoint: OpenCastLongFormTranscriptionCheckpoint?
+
+        func persistCheckpoint(
+            _ checkpoint: OpenCastLongFormTranscriptionCheckpoint,
+            ignoringCancellation: Bool = false
+        ) async throws {
+            guard isPersistableRunRecord(record, episodeID: episode.episodeID, modelContext: modelContext) else {
+                throw CancellationError()
+            }
+            let (document, completedDuration) = checkpointDocument(
+                checkpoint,
+                baseDocument: baseDocument,
+                record: record
+            )
+            let stagedURL = try await fileStore.stageOffCaller(
+                document,
+                relativePath: relativePath,
+                ignoringCancellation: ignoringCancellation
+            )
+            try placeStagedDocument(
+                at: stagedURL,
+                relativePath: relativePath,
+                record: record,
+                episodeID: episode.episodeID,
+                runID: runID,
+                modelContext: modelContext
+            )
+            // A failed save must not flush older words over the newly placed checkpoint.
+            pendingCheckpoint = nil
+            // A restore from this same file would now present a partial as complete.
+            if priorCompletedTranscriptSnapshot?.transcriptRelativePath == relativePath {
+                priorCompletedTranscriptSnapshot = nil
+            }
+            record.completedDuration = completedDuration
+            record.checkpointCount = document.checkpoints.count
+            record.updatedAt = .now
+            try commit(episodeID: episode.episodeID, modelContext: modelContext)
+        }
+
         do {
             for try await event in transcriber.transcribe(request) {
                 try Task.checkCancellation()
@@ -1060,16 +1096,8 @@ final class EpisodeTranscriptionStore {
                 case .checkpoint(let checkpoint):
                     checkpointEventCount += 1
                     if checkpointEventCount % Self.checkpointDocumentWriteInterval == 1 {
-                        try await persistCheckpoint(
-                            checkpoint,
-                            baseDocument: baseDocument,
-                            episodeID: episode.episodeID,
-                            record: record,
-                            relativePath: relativePath,
-                            runID: runID,
-                            modelContext: modelContext
-                        )
-                        pendingCheckpoint = nil
+                        try await persistCheckpoint(checkpoint)
+                        try Task.checkCancellation()
                     } else {
                         pendingCheckpoint = checkpoint
                     }
@@ -1084,33 +1112,17 @@ final class EpisodeTranscriptionStore {
                         runID: runID,
                         modelContext: modelContext
                     )
+                    try Task.checkCancellation()
                 }
             }
             if let checkpoint = pendingCheckpoint {
-                try await persistCheckpoint(
-                    checkpoint,
-                    baseDocument: baseDocument,
-                    episodeID: episode.episodeID,
-                    record: record,
-                    relativePath: relativePath,
-                    runID: runID,
-                    modelContext: modelContext,
-                    ignoresCancellation: true
-                )
+                try await persistCheckpoint(checkpoint, ignoringCancellation: true)
             }
         } catch {
             if let checkpoint = pendingCheckpoint {
                 do {
-                    try await persistCheckpoint(
-                        checkpoint,
-                        baseDocument: baseDocument,
-                        episodeID: episode.episodeID,
-                        record: record,
-                        relativePath: relativePath,
-                        runID: runID,
-                        modelContext: modelContext,
-                        ignoresCancellation: true
-                    )
+                    try await persistCheckpoint(checkpoint, ignoringCancellation: true)
+                } catch is CancellationError {
                 } catch {
                     AdFreePassBackgroundRunLog.record(
                         "transcription pending checkpoint flush failed episodeID=\(episode.episodeID) error=\(error.localizedDescription)"
@@ -1248,6 +1260,9 @@ final class EpisodeTranscriptionStore {
         episodeID: String,
         modelContext: ModelContext
     ) -> Bool {
+        guard !Task.isCancelled || activeCancellationPreservesPartial else {
+            return false
+        }
         let storedRecord = try? fetchStoredRecord(episodeID: episodeID, modelContext: modelContext)
         return storedRecord === record && storedRecord?.state == .running
     }
@@ -1269,19 +1284,11 @@ final class EpisodeTranscriptionStore {
         try fileStore.placeStagedDocument(at: stagedURL, relativePath: relativePath)
     }
 
-    private func persistCheckpoint(
+    private func checkpointDocument(
         _ checkpoint: OpenCastLongFormTranscriptionCheckpoint,
         baseDocument: EpisodeTranscriptDocument?,
-        episodeID: String,
-        record: EpisodeTranscriptRecord,
-        relativePath: String,
-        runID: UUID,
-        modelContext: ModelContext,
-        ignoresCancellation: Bool = false
-    ) async throws {
-        guard isPersistableRunRecord(record, episodeID: episodeID, modelContext: modelContext) else {
-            throw CancellationError()
-        }
+        record: EpisodeTranscriptRecord
+    ) -> (EpisodeTranscriptDocument, TimeInterval) {
         let prefixSegments = baseSegments(from: baseDocument, resumeStart: record.completedDuration)
         let segments = OpenCastTranscriptSegmentNormalizer.normalized(
             prefixSegments + checkpoint.segments
@@ -1305,34 +1312,7 @@ final class EpisodeTranscriptionStore {
             timings: baseDocument?.timings ?? EpisodeTranscriptTimings(),
             createdAt: baseDocument?.createdAt ?? record.createdAt
         )
-        let stagedURL = try await fileStore.stageOffCaller(
-            document,
-            relativePath: relativePath,
-            ignoringCancellation: ignoresCancellation
-        )
-        try placeStagedDocument(
-            at: stagedURL,
-            relativePath: relativePath,
-            record: record,
-            episodeID: episodeID,
-            runID: runID,
-            modelContext: modelContext
-        )
-        // Before anything throws: this partial is now in the prior transcript's own file, and a
-        // restore would read it as completed.
-        if priorCompletedTranscriptSnapshot?.transcriptRelativePath == relativePath {
-            priorCompletedTranscriptSnapshot = nil
-        }
-        if !ignoresCancellation {
-            try Task.checkCancellation()
-        }
-
-        record.state = .running
-        record.completedDuration = min(completedDuration, record.audioDuration)
-        record.checkpointCount = checkpoints.count
-        record.errorMessage = nil
-        record.updatedAt = .now
-        try commit(episodeID: record.episodeID, modelContext: modelContext)
+        return (document, completedDuration)
     }
 
     private func persistFinalResult(
@@ -1369,8 +1349,6 @@ final class EpisodeTranscriptionStore {
             runID: runID,
             modelContext: modelContext
         )
-        try Task.checkCancellation()
-
         record.state = .completed
         record.completedDuration = record.audioDuration
         record.checkpointCount = checkpoints.count

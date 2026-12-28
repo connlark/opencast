@@ -42,6 +42,49 @@ nonisolated enum EpisodeIdentityReconciler {
                 publishedAt: listItem.publishedAt
             )
         }
+
+        var normalizedGUID: String? {
+            guid?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        }
+
+        var publicationSecond: Int? {
+            publishedAt.map { Int($0.timeIntervalSince1970) }
+        }
+    }
+
+    private enum Tier: CaseIterable {
+        case guid
+        case audioURL
+        case titleAndDate
+        case title
+
+        func key(for candidate: Candidate) -> String? {
+            switch self {
+            case .guid:
+                candidate.normalizedGUID
+            case .audioURL:
+                candidate.audioURL.map(URLCanonicalizer.canonicalString(forRawString:))
+            case .titleAndDate:
+                candidate.publicationSecond.map { "\(EpisodeIdentity.normalizedTitle(candidate.title))|\($0)" }
+            case .title:
+                EpisodeIdentity.normalizedTitle(candidate.title).nilIfEmpty
+            }
+        }
+
+        func allows(_ departed: Candidate, _ successor: Candidate) -> Bool {
+            switch self {
+            case .guid, .titleAndDate:
+                return true
+            case .audioURL:
+                guard let oldGUID = departed.normalizedGUID, let newGUID = successor.normalizedGUID,
+                      let oldDate = departed.publicationSecond, let newDate = successor.publicationSecond else {
+                    return true
+                }
+                return oldGUID == newGUID || oldDate == newDate
+            case .title:
+                return departed.normalizedGUID == nil && departed.audioURL == nil
+            }
+        }
     }
 
     struct Match: Equatable, Sendable {
@@ -59,29 +102,12 @@ nonisolated enum EpisodeIdentityReconciler {
         var successorPool = successors
         var matches: [Match] = []
 
-        let tiers: [(Candidate) -> String?] = [
-            { candidate in
-                candidate.guid?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            },
-            { candidate in
-                candidate.audioURL.map(URLCanonicalizer.canonicalString(forRawString:))
-            },
-            { candidate in
-                candidate.publishedAt.map { publishedAt in
-                    "\(EpisodeIdentity.normalizedTitle(candidate.title))|\(Int(publishedAt.timeIntervalSince1970))"
-                }
-            },
-            { candidate in
-                EpisodeIdentity.normalizedTitle(candidate.title).nilIfEmpty
-            }
-        ]
-
-        for tier in tiers {
+        for tier in Tier.allCases {
             matchTier(
                 departed: &departedPool,
                 successors: &successorPool,
                 matches: &matches,
-                key: tier
+                tier: tier
             )
         }
 
@@ -92,19 +118,20 @@ nonisolated enum EpisodeIdentityReconciler {
         departed: inout [Candidate],
         successors: inout [Candidate],
         matches: inout [Match],
-        key: (Candidate) -> String?
+        tier: Tier
     ) {
         guard !departed.isEmpty, !successors.isEmpty else {
             return
         }
 
-        let departedByKey = candidateCountsByKey(departed, key: key)
-        let successorsByKey = candidateCountsByKey(successors, key: key)
+        let departedByKey = candidateCountsByKey(departed, key: tier.key)
+        let successorsByKey = candidateCountsByKey(successors, key: tier.key)
 
         var matchedDepartedIDs = Set<String>()
         var matchedSuccessorIDs = Set<String>()
         for (tierKey, departedGroup) in departedByKey where departedGroup.count == 1 {
-            guard let successorGroup = successorsByKey[tierKey], successorGroup.count == 1 else {
+            guard let successorGroup = successorsByKey[tierKey], successorGroup.count == 1,
+                  tier.allows(departedGroup[0], successorGroup[0]) else {
                 continue
             }
             matches.append(
