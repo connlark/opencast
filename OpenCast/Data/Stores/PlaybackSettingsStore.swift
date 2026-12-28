@@ -457,6 +457,7 @@ final class PlaybackSettingsStore {
     @discardableResult
     func setPauseShorteningEnabled(
         _ isEnabled: Bool,
+        pauseShorteningOverride: Bool? = nil,
         modelContext: ModelContext,
         playback: any PlaybackSettingsControlling
     ) -> Bool {
@@ -470,8 +471,8 @@ final class PlaybackSettingsStore {
         ) else {
             return false
         }
-        isPauseShorteningEnabled = isEnabled
-        playback.setPauseShorteningEnabled(isEnabled)
+        isPauseShorteningEnabled = pauseShorteningOverride ?? isGlobalPauseShorteningEnabled
+        playback.setPauseShorteningEnabled(isPauseShorteningEnabled)
         return true
     }
 

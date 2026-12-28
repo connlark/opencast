@@ -28,6 +28,20 @@ struct SettingsPlaybackView: View {
             }
 
             Section {
+                Toggle("On by Default", isOn: cleverSpeedBinding)
+                    .accessibilityLabel("Clever Speed by Default")
+                    .accessibilityInputLabels(["On by Default", "Clever Speed by Default"])
+                    .accessibilityIdentifier("playback-clever-speed-toggle")
+            } header: {
+                Text("Clever Speed")
+            } footer: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Shortens pauses in speech. Shows with their own Clever Speed setting keep it.")
+                    HelpFooterLink(title: "How Clever Speed works", topicID: HelpTopicID.cleverSpeed)
+                }
+            }
+
+            Section {
                 LabeledContent("Skip Back") {
                     Picker("Skip Back", selection: skipBackwardBinding) {
                         ForEach(PlaybackSkipIntervalOption.allCases) { option in
@@ -123,6 +137,14 @@ struct SettingsPlaybackView: View {
             appModel.playbackSettings.voiceBoostMode
         } set: { mode in
             _ = appModel.setVoiceBoostMode(mode, modelContext: modelContext)
+        }
+    }
+
+    private var cleverSpeedBinding: Binding<Bool> {
+        Binding {
+            appModel.playbackSettings.isGlobalPauseShorteningEnabled
+        } set: { isEnabled in
+            appModel.setGlobalPauseShorteningEnabled(isEnabled, modelContext: modelContext)
         }
     }
 

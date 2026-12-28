@@ -88,7 +88,7 @@ struct NowPlayingView: View {
                         PlaybackSpeedView()
                             .environment(appModel)
                             .modelContext(modelContext)
-                            .presentationDetents([.medium, .large])
+                            .presentationDetents(dynamicTypeSize > .large ? [.large] : [.height(390), .large])
                             .presentationDragIndicator(.visible)
                     case .sleep:
                         SleepTimerView()

@@ -375,8 +375,10 @@ export default function PrivacyPage() {
                 </p>
                 <p>
                   With Custom Endpoint, your device sends your key and any
-                  headers you enter to that server. Test sends a short sample
-                  request. Ad detection and Chapters &amp; Summary send transcript
+                  headers you enter to that server. Test Connection sends a
+                  short request. Live Test sends a built-in sample transcript
+                  and its titles. It uses nothing from your library.
+                  Ad detection and Chapters &amp; Summary send transcript
                   text and episode and show titles to your server. Its operator
                   decides what it keeps. The address, headers and model settings
                   stay with the key in Keychain. You can sync an HTTPS endpoint

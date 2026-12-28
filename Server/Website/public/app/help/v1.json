@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-28T09:34:42Z",
+  "updatedAt": "2026-12-28T22:11:47Z",
   "topics": [
     {
       "id": "why-we-charge",
@@ -127,7 +127,7 @@
       "title": "Clever Speed",
       "symbol": "gauge.with.needle",
       "summary": "Shortens the pauses in speech.",
-      "updatedAt": "2026-12-26T05:17:51Z",
+      "updatedAt": "2026-12-28T22:11:47Z",
       "minAppBuild": 353,
       "related": [
         "storage"
@@ -139,14 +139,18 @@
         },
         {
           "type": "paragraph",
-          "text": "Turn it on at the bottom of the **Speed** sheet in **Now Playing**. It is off by default."
+          "text": "Clever Speed is off by default. The switch in **Now Playing › Speed** changes the default on this device unless **Custom for This Show** is on."
+        },
+        {
+          "type": "paragraph",
+          "text": "In the 2026.12.3 release, **Settings › Playback › Clever Speed** lets you change the device default even while a show with its own setting is playing."
         },
         {
           "type": "bullets",
           "items": [
             "**Downloaded episodes** use Clever Speed as soon as you press Play.",
             "**Streaming** works with supported MP3 episodes, including shows you don't follow. Clever Speed itself keeps a small buffer in memory and adds nothing to Downloads. Your automatic download and ad detection settings still apply.",
-            "**One show at a time.** Turn on **Custom for This Show** in the same sheet, then flip **Clever Speed**. That show keeps its own setting on all your devices. Shows without their own setting follow this device's switch."
+            "**One show at a time.** In **Now Playing › Speed**, turn on **Custom for This Show**, then change **Clever Speed**. That choice syncs across your devices. A custom playback speed alone keeps the device default. Turn off **Custom for This Show** to reset both settings."
           ]
         },
         {
@@ -155,7 +159,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Your saved position follows the original episode time. While Clever Speed processes a stream, chapters from the feed or show notes can still appear. Download the episode to use chapters embedded in its audio file. Switching Clever Speed on or off during playback can cause a brief silence."
+          "text": "Your saved position follows the original episode time. While streaming, you can see chapters from the feed or show notes. Clever Speed can also read embedded chapters if the first part of the MP3 contains all the chapter metadata. If chapters are missing, try downloading the episode. Switching Clever Speed on or off during playback can cause a brief silence."
         }
       ]
     },
@@ -206,7 +210,7 @@
       "title": "Using your own API key",
       "symbol": "key",
       "summary": "Ad detection and Chapters & Summary with Google, OpenAI or a server you choose.",
-      "updatedAt": "2026-12-28T09:34:42Z",
+      "updatedAt": "2026-12-28T22:03:22Z",
       "minAppBuild": 301,
       "related": [
         "ad-detection",
@@ -251,15 +255,27 @@
         },
         {
           "type": "paragraph",
-          "text": "Tap **Test**, then **Save**. Test sends a short request that may cost money. It checks whether the server and model respond. **Untested** means opencast has not verified the quality of this model. By default you see ad markers on the timeline. The model can mistake parts of the show for ads. To allow automatic skips for this model, turn on **Automatically Skip Ads** after Test and tap **Save**. This also affects saved results for this setup on this device. Changing the endpoint or model turns it off. Choose the custom model for either feature under **Model**. If it is your only eligible key, opencast uses it automatically, including for scans you already turned on."
+          "text": "Tap **Test Connection** to check that the server and model respond. **Untested** means opencast hasn’t verified the model’s accuracy. You can save after a successful connection test."
         },
         {
           "type": "paragraph",
-          "text": "Use HTTPS when possible. For a server at home, allow **Local Network** in Settings › Privacy & Security. HTTP works only at a private address or a .local name. Your key, headers and transcript travel unencrypted on this network. The same address on another network may belong to someone else. HTTP settings stay on this device. For HTTPS you can turn on iCloud Keychain sync. Test and save the endpoint on each device before using it."
+          "text": "Open **Live Test** and choose Orbit Report (a five-minute synthetic transcript) or a full episode of Deep Dive AI (about 41 minutes). Tap **Run Live Test** to send that sample transcript to your model. Compare its detections with the known breaks, then read its chapters and summary. The preview uses nothing from your library and isn’t saved. Your provider may charge for both Test Connection and Live Test. The longer transcript can cost more."
         },
         {
           "type": "paragraph",
-          "text": "OpenRouter checks the key before the paid test. **Deny provider data collection** limits routing and can leave a model with no suitable provider. Usage shows the US dollar amounts OpenRouter reports for analyses. Check your provider’s bill for the total. Custom endpoints cannot transcribe audio or build playlists."
+          "text": "By default, opencast marks ads on the timeline. Models sometimes mistake parts of the show for ads. Turn on **Automatically Skip Ads** and tap **Save** to allow skips on this device. The switch stays on when you change models or servers. Only results from the current setup can skip. Removing the key clears the switch."
+        },
+        {
+          "type": "paragraph",
+          "text": "Choose the custom model for either feature under **Model**. If it is your only eligible key, opencast uses it automatically, including for scans you already turned on."
+        },
+        {
+          "type": "paragraph",
+          "text": "Use HTTPS when possible. For a server at home, allow **Local Network** in Settings › Privacy & Security. HTTP works only at a private address or a .local name. Your key, headers and transcript travel unencrypted on this network. The same address on another network may belong to someone else. HTTP settings stay on this device. For HTTPS you can turn on iCloud Keychain sync. Test and save the endpoint on each device. Saving with sync off removes the synced copy from your other devices."
+        },
+        {
+          "type": "paragraph",
+          "text": "OpenRouter checks the key before the connection test. **Deny provider data collection** limits routing and can leave a model with no suitable provider. Usage shows the US dollar amounts OpenRouter reports for episode analyses. Tests don’t appear in Usage. Check your provider’s bill for the total. Custom endpoints cannot transcribe audio or build playlists."
         },
         {
           "type": "heading",
@@ -323,7 +339,7 @@
           "type": "bullets",
           "items": [
             "**Google Gemini**: on Google's free tier, Google may use what you send and its answers to improve its products, and human reviewers may read them. With a paid Gemini key, Google doesn't use your prompts or responses to improve its products, and logs them for a limited period only to detect abuse and meet legal requirements. Ad detection that runs on the trial service is covered by the Free analyses bullet. The free-tier check sends Google a fixed sentence and none of your content.",
-            "**Custom Endpoint** receives your API key and any headers. Ad detection and Chapters & Summary send transcript text and episode and show titles to your server. Its operator decides what it keeps.",
+            "**Custom Endpoint** receives your API key and any headers. Live Test sends a built-in sample transcript and its titles. Ad detection and Chapters & Summary send transcript text and episode and show titles to your server. Its operator decides what it keeps.",
             "**OpenAI**: OpenAI doesn't use API data to train its models unless you opt in, and keeps abuse-monitoring logs for up to 30 days.",
             "**Free analyses**: the trial service holds the text in memory only for the request and stores no results. To count free analyses it keeps this install's App Attest key and, under one-way hashes, how many free analyses the install has used and each run's feature, times, token counts and cost, plus daily and monthly totals that carry no identifier; Google does not use trial requests to improve its products.",
             "**Build a Playlist**, where Settings › AI Services lists it: your provider receives details of your shows and episodes and which ones you have played, never transcripts, and only after you allow that provider. A Google key on the free tier is not used for it."
@@ -586,7 +602,7 @@
       "title": "Storage",
       "symbol": "internaldrive",
       "summary": "Automatic caches are capped; downloads follow your limits.",
-      "updatedAt": "2026-12-27T10:18:12Z",
+      "updatedAt": "2026-12-28T22:09:22Z",
       "related": [
         "icloud-sync",
         "clever-speed"
@@ -614,7 +630,7 @@
         },
         {
           "type": "paragraph",
-          "text": "From version 2026.12.3, turn on **Clever Speed** at the bottom of the **Speed** sheet in **Now Playing**. Supported MP3 streams use a small buffer in memory. Streaming can use mobile data even with **Wi-Fi Only for Automatic Downloads** on. **Download New Episodes** and **Automatically Detect Ads** can save episodes separately. Earlier test versions could save temporary copies for Clever Speed. Even with **Delete Downloads After Played** off, a temporary copy is removed once played, after seven days without a listen, or when five other copies have been played more recently. A copy in use stays until you switch episodes."
+          "text": "From version 2026.12.3, turn on **Clever Speed** in **Now Playing › Speed**. Supported MP3 streams use a small buffer in memory. Streaming can use mobile data even with **Wi-Fi Only for Automatic Downloads** on. **Download New Episodes** and **Automatically Detect Ads** can save episodes separately. Earlier test versions could save temporary copies for Clever Speed. Even with **Delete Downloads After Played** off, a temporary copy is removed once played, after seven days without a listen, or when five other copies have been played more recently. A copy in use stays until you switch episodes."
         },
         {
           "type": "paragraph",

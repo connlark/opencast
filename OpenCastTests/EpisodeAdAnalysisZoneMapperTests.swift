@@ -121,7 +121,7 @@ struct EpisodeAdAnalysisZoneMapperTests {
         )
         try keys.save(replacement, syncs: false)
         #expect(playback.skipZones.isEmpty)
-        try keys.setCustomAutoSkip(true, for: replacement)
+        #expect(keys.customAutoSkipID != nil)
         await appModel.waitForSkipZoneRefresh()
         #expect(playback.skipZones.isEmpty)
         #expect(appModel.displayOnlySkipZones == [certain, uncertain])

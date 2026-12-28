@@ -59,25 +59,27 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
     func storedCustomEndpoint() throws(AnalysisProviderKeyStoreError) -> StoredCustomEndpoint {
         try serialized { () throws(AnalysisProviderKeyStoreError) in
             let item = try resolved(.custom)
-            let approval = try read(Self.customTestAccount, synchronizable: false).flatMap {
-                try? JSONDecoder().decode(CustomEndpointApproval.self, from: $0)
+            let settings = try read(Self.customTestAccount, synchronizable: false).flatMap {
+                try? JSONDecoder().decode(CustomEndpointSettings.self, from: $0)
             }
             return try resolveCustomEndpoint(
-                data: item?.data, synced: item?.form == .synced, approval: approval
-            ) { () throws(AnalysisProviderKeyStoreError) in
-                try delete(account: Self.customTestAccount, synchronizable: false)
-            }
+                data: item?.data, synced: item?.form == .synced, settings: settings, replace: writeCustomSettings
+            )
         }
     }
 
-    func setCustomApproval(_ approval: CustomEndpointApproval?) throws(AnalysisProviderKeyStoreError) {
+    func setCustomSettings(_ settings: CustomEndpointSettings?) throws(AnalysisProviderKeyStoreError) {
         try serialized { () throws(AnalysisProviderKeyStoreError) in
-            if let approval {
-                guard let data = try? JSONEncoder().encode(approval) else { throw .unreadable }
-                try write(data, account: Self.customTestAccount, synchronizable: false)
-            } else {
-                try delete(account: Self.customTestAccount, synchronizable: false)
-            }
+            try writeCustomSettings(settings)
+        }
+    }
+
+    private func writeCustomSettings(_ settings: CustomEndpointSettings?) throws(AnalysisProviderKeyStoreError) {
+        if let settings {
+            guard let data = try? JSONEncoder().encode(settings) else { throw .unreadable }
+            try write(data, account: Self.customTestAccount, synchronizable: false)
+        } else {
+            try delete(account: Self.customTestAccount, synchronizable: false)
         }
     }
 

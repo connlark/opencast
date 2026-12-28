@@ -120,6 +120,31 @@ struct OpenCastAppModelPlaybackRateTests {
         #expect(try storedPauseShortening(fixture.context) == "false")
     }
 
+    @Test("Changing the device's Clever Speed affects a custom-speed show only until it has its own choice")
+    func globalPauseShorteningRespectsShowChoice() async throws {
+        let fixture = try await makeFixture()
+        let model = fixture.appModel
+        model.progressiveMP3Defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        defer { model.playback.unload() }
+        try play(Self.customEpisodeID, fixture: fixture)
+
+        try #require(model.setGlobalPauseShorteningEnabled(true, modelContext: fixture.context))
+        #expect(model.playback.isPauseShorteningEnabled)
+        #expect(try savedSubscription(Self.customShowID, fixture: fixture).pauseShortening == 0)
+
+        try #require(model.setPauseShorteningEnabled(false, modelContext: fixture.context))
+        let generation = model.playback.currentItemGeneration
+        try #require(model.setGlobalPauseShorteningEnabled(false, modelContext: fixture.context))
+        #expect(!model.playbackSettings.isGlobalPauseShorteningEnabled)
+        try #require(model.setGlobalPauseShorteningEnabled(true, modelContext: fixture.context))
+
+        #expect(try storedPauseShortening(fixture.context) == "true")
+        #expect(try savedSubscription(Self.customShowID, fixture: fixture).pauseShortening == 1)
+        #expect(!model.playbackSettings.isPauseShorteningEnabled)
+        #expect(!model.playback.isPauseShorteningEnabled)
+        #expect(model.playback.currentItemGeneration == generation)
+    }
+
     @Test(
         "Giving or clearing a show's speed leaves it no Clever Speed of its own, and changing the speed keeps the one it has",
         arguments: [

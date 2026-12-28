@@ -7,6 +7,13 @@ nonisolated protocol AnalysisKeyTesting: Sendable {
 
     func testCustom(_ endpoint: CustomAnalysisEndpoint) async -> Result<CustomAnalysisCapabilities, AnalysisProviderFailure>
 
+    func liveTestCustom(
+        _ endpoint: CustomAnalysisEndpoint,
+        snapshot: AnalysisPolicySnapshot,
+        input: AdAnalysisRequest,
+        preDispatch: @escaping AnalysisPreDispatchCheck
+    ) async throws -> CustomAnalysisLiveTestResult
+
     /// `test` cannot tell the tier: `countTokens` is not a model request.
     func checkTier(_ key: AnalysisProviderKey, snapshot: AnalysisPolicySnapshot) async -> AnalysisTierCheckResult
 }

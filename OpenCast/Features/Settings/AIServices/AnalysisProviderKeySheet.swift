@@ -12,6 +12,7 @@ struct AnalysisProviderKeySheet: View {
     let provider: AnalysisProvider
 
     @State private var custom = CustomEndpointEditor()
+    @State private var showsLiveTest = false
     @State private var draft = AnalysisKeyDraft()
     @State private var syncs = true
     @State private var test = AnalysisKeyTestState()
@@ -22,6 +23,7 @@ struct AnalysisProviderKeySheet: View {
     /// while the dialog is open is not part of it.
     @State private var removalScope = AnalysisSyncedCopyStatus.absent
     @State private var isConfirmingSyncedCopyRemoval = false
+    @State private var isConfirmingLocalSave = false
 
     var body: some View {
         NavigationStack {
@@ -29,7 +31,7 @@ struct AnalysisProviderKeySheet: View {
                 if provider == .custom {
                     CustomEndpointFields(draft: $custom.draft)
                         .disabled(!custom.isLoaded)
-                    CustomEndpointTestSection(editor: custom)
+                    CustomEndpointTestSection(editor: custom, showsLiveTest: $showsLiveTest)
                     if let errorMessage {
                         Text(errorMessage)
                             .foregroundStyle(.red)
@@ -46,15 +48,33 @@ struct AnalysisProviderKeySheet: View {
             }
             .navigationTitle(provider.displayName)
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showsLiveTest) {
+                NavigationStack {
+                    CustomEndpointLiveTestView(editor: custom)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showsLiveTest = false }
+                            }
+                        }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(AIServicesCopy.cancel, action: dismiss.callAsFunction)
                         .accessibilityIdentifier("AI Services Cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(AIServicesCopy.save, action: save)
+                    Button(AIServicesCopy.save, action: requestSave)
                         .disabled(!canSave)
                         .accessibilityIdentifier("AI Services Save Key")
+                        .confirmationDialog(
+                            "Save here and remove the key from other devices?",
+                            isPresented: $isConfirmingLocalSave,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Save on This Device Only", role: .destructive, action: save)
+                            Button(AIServicesCopy.cancel, role: .cancel) {}
+                        }
                 }
             }
         }
@@ -124,9 +144,11 @@ struct AnalysisProviderKeySheet: View {
                 Button(action: confirmSyncedCopyRemoval) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(AIServicesCopy.removeSyncedCopy)
-                        Text(AIServicesCopy.syncedCopyAlsoElsewhere)
-                            .font(.footnote)
-                            .foregroundStyle(Color.secondary)
+                        if provider != .custom {
+                            Text(AIServicesCopy.syncedCopyAlsoElsewhere)
+                                .font(.footnote)
+                                .foregroundStyle(Color.secondary)
+                        }
                     }
                 }
                 .accessibilityHint(AIServicesCopy.removeSyncedCopyHint)
@@ -143,9 +165,7 @@ struct AnalysisProviderKeySheet: View {
                 }
             }
         } footer: {
-            if custom.draft.usesHTTP {
-                Text("Saving removes any synced copy of your custom endpoint from your other devices.")
-            } else {
+            if provider != .custom {
                 Text(AIServicesCopy.syncFooter)
             }
         }
@@ -293,6 +313,14 @@ struct AnalysisProviderKeySheet: View {
                 actions.applyTierAnswer(answer)
             }
             testTask = nil
+        }
+    }
+
+    private func requestSave() {
+        if provider == .custom, savedSyncs == true, !syncs {
+            isConfirmingLocalSave = true
+        } else {
+            save()
         }
     }
 

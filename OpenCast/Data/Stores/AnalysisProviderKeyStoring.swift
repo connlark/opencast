@@ -2,16 +2,20 @@ import Foundation
 import OpenCastAnalysis
 import OpenCastAnalysisProviders
 
-nonisolated struct CustomEndpointApproval: Codable, Sendable {
-    let digest: Data
-    let id: UUID
+nonisolated struct CustomEndpointSettings: Codable, Equatable, Sendable {
+    var digest: Data?
+    var id: UUID?
     var autoSkip = false
 }
 
 nonisolated struct StoredCustomEndpoint: Sendable {
     let key: AnalysisProviderKey?
     let synced: Bool
-    let approval: CustomEndpointApproval?
+    let settings: CustomEndpointSettings
+
+    var approval: CustomEndpointSettings? {
+        settings.id == nil ? nil : settings
+    }
 }
 
 /// Implementations never log, and no textual or reflected form of one shows a key.
@@ -28,15 +32,16 @@ nonisolated protocol AnalysisProviderKeyStoring: Sendable {
     func presence(for provider: AnalysisProvider) throws(AnalysisProviderKeyStoreError) -> AnalysisKeyPresence
     func syncedCopyExists(for provider: AnalysisProvider) throws(AnalysisProviderKeyStoreError) -> Bool
     func storedCustomEndpoint() throws(AnalysisProviderKeyStoreError) -> StoredCustomEndpoint
-    func setCustomApproval(_ approval: CustomEndpointApproval?) throws(AnalysisProviderKeyStoreError)
+    func setCustomSettings(_ settings: CustomEndpointSettings?) throws(AnalysisProviderKeyStoreError)
 }
 
 nonisolated extension AnalysisProviderKeyStoring {
-    // Revoke under the storage lock so a refresh cannot discard a newer local approval.
+    // Invalidate the test under the storage lock so a refresh cannot discard a newer local approval.
     func resolveCustomEndpoint(
-        data: Data?, synced: Bool, approval: CustomEndpointApproval?,
-        revoke: () throws(AnalysisProviderKeyStoreError) -> Void
+        data: Data?, synced: Bool, settings: CustomEndpointSettings?,
+        replace: (CustomEndpointSettings?) throws(AnalysisProviderKeyStoreError) -> Void
     ) throws(AnalysisProviderKeyStoreError) -> StoredCustomEndpoint {
+        let untested = data != nil && settings?.autoSkip == true ? CustomEndpointSettings(autoSkip: true) : nil
         let key: AnalysisProviderKey?
         do throws(AnalysisProviderKeyStoreError) {
             if let data {
@@ -45,14 +50,14 @@ nonisolated extension AnalysisProviderKeyStoring {
                 key = nil
             }
         } catch {
-            if approval != nil { try revoke() }
+            if settings != untested { try replace(untested) }
             throw error
         }
-        if let approval, approval.digest != key?.digest {
-            try revoke()
-            return StoredCustomEndpoint(key: key, synced: synced, approval: nil)
+        if let key, let settings, settings.id != nil, settings.digest == key.digest {
+            return StoredCustomEndpoint(key: key, synced: synced, settings: settings)
         }
-        return StoredCustomEndpoint(key: key, synced: synced, approval: approval)
+        if settings != untested { try replace(untested) }
+        return StoredCustomEndpoint(key: key, synced: synced, settings: untested ?? CustomEndpointSettings())
     }
 
     func decodeKey(_ data: Data, provider: AnalysisProvider, synced: Bool) throws(AnalysisProviderKeyStoreError) -> AnalysisProviderKey {

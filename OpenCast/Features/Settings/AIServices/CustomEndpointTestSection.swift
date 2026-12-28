@@ -3,12 +3,14 @@ import SwiftUI
 struct CustomEndpointTestSection: View {
     @Environment(OpenCastAppModel.self) private var appModel
     @Bindable var editor: CustomEndpointEditor
+    @Binding var showsLiveTest: Bool
 
     var body: some View {
+        let needsTest = appModel.analysisKeys.customEndpointNeedsTest
         Section {
-            Text(AIServicesCopy.customDisclosure)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Button("Test Connection", systemImage: "checkmark.shield", action: test)
+                .disabled(!editor.canTest)
+                .accessibilityIdentifier("AI Services Test Key")
             AnalysisKeyTestStatusLabel(
                 provider: .custom,
                 isTesting: editor.isTesting,
@@ -19,22 +21,23 @@ struct CustomEndpointTestSection: View {
                 Text(message)
                     .foregroundStyle(.red)
             }
-            Button(AIServicesCopy.test, systemImage: "checkmark.shield", action: test)
-                .disabled(!editor.canTest)
-                .accessibilityIdentifier("AI Services Test Key")
-        } footer: {
-            Text("Test before saving a new or changed endpoint on each device.")
+            Button("Live Test", systemImage: "waveform", action: showLiveTest)
+                .disabled(!editor.canRunLiveTest(needsTest: needsTest))
+                .accessibilityIdentifier("Custom Endpoint Live Test")
         }
         Section {
             Toggle("Automatically Skip Ads", isOn: $editor.autoSkip)
-                .disabled(!editor.canChangeSkips(needsTest: appModel.analysisKeys.customEndpointNeedsTest))
+                .tint(.red)
+                .disabled(!editor.canChangeSkips(needsTest: needsTest))
                 .accessibilityIdentifier("Custom Endpoint Automatic Skips")
-        } footer: {
-            Text("This untested model may skip parts of the show by mistake. Turning this on includes saved results for this setup on this device. Changing the endpoint or model turns it off.")
         }
     }
 
     private func test() {
         editor.test(using: appModel)
+    }
+
+    private func showLiveTest() {
+        showsLiveTest = true
     }
 }

@@ -12,6 +12,118 @@ struct AnalysisProviderKeyTesterTests {
     private let googleKey = AnalysisKeyFixtures.key(AnalysisKeyFixtures.googleText)
     private let openAIKey = AnalysisKeyFixtures.key(AnalysisKeyFixtures.openAIText)
 
+    @Test("Live Test returns validated ad and chapter times from the same transcript")
+    func liveTestResults() async throws {
+        let answer = #"""
+        {"spans":[{"kind":"host_read_ad","label":"Bottomless Mug","start_segment_id":4,"end_segment_id":8,
+         "confidence":0.92,"evidence_quote":"brought to you by Bottomless Mug",
+         "start_quote":"This episode is brought to you by Bottomless Mug","end_quote":"That's code ORBIT."}]}
+        """#
+        let chapters = #"""
+        {"chapters":[{"title":"First light","start_segment_id":0,"end_segment_id":39,"confidence":0.9}],
+         "summary":{"summary":"The telescope captures its first image.","one_line_description":"Testing a telescope",
+         "claims":[{"text":"The dome is open.","evidence_segment_id":0}]}}
+        """#
+        let client = ScriptedProviderHTTPClient([completion(answer), completion(chapters)])
+        let endpoint = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: openAIKey, modelID: "vendor/model")
+
+        let result = try await AnalysisProviderKeyTester(client: client).liveTestCustom(
+            endpoint, snapshot: snapshot, input: try await CustomEndpointSample.orbitReport.request(), preDispatch: { nil }
+        )
+
+        #expect(result == .success(
+            ads: [.init(id: 0, startTime: 27.78, endTime: 57.94, confidence: 0.92)],
+            chapters: [.init(id: 0, startTime: 0, endTime: 299.88, title: "First light")],
+            summary: "The telescope captures its first image."
+        ))
+        #expect(client.sentCount == 2)
+    }
+
+    @Test("Live Test stops at a rejected ad request to the negotiated endpoint")
+    func liveTestRejection() async throws {
+        let client = StubAnalysisHTTPClient(.success(response(401, "{}")))
+        let endpoint = try CustomAnalysisEndpoint(
+            baseURL: "https://example.com/v1", key: openAIKey, modelID: "vendor/model",
+            capabilities: .init(schema: false, reasoningEffort: false, maxCompletionTokens: true)
+        )
+
+        let result = try await AnalysisProviderKeyTester(client: client).liveTestCustom(
+            endpoint, snapshot: snapshot, input: try await CustomEndpointSample.deepDiveAI.request(), preDispatch: { nil }
+        )
+
+        #expect(result == .adsFailed(.invalidKey))
+        #expect(client.requests.count == 1)
+        let request = try #require(client.requests.first)
+        #expect(request.url.absoluteString == "https://example.com/v1/chat/completions")
+        let body = try JSONParser.parse(String(decoding: try #require(request.body), as: UTF8.self))
+        #expect(body["model"] == .string("vendor/model"))
+        #expect(body["response_format"] == nil)
+        #expect(body["reasoning_effort"] == nil)
+        #expect(body["max_completion_tokens"] != nil)
+    }
+
+    @Test("Live Test keeps the ad result when the provider declines Chapters & Summary")
+    func liveTestPartialResult() async throws {
+        let client = ScriptedProviderHTTPClient([completion(AnalysisRunTestFixtures.answer(window: 1)), response(402, "{}")])
+        let endpoint = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: openAIKey, modelID: "vendor/model")
+
+        let result = try await AnalysisProviderKeyTester(client: client).liveTestCustom(
+            endpoint, snapshot: snapshot, input: AnalysisRunTestFixtures.request(), preDispatch: { nil }
+        )
+
+        #expect(result == .chaptersFailed(
+            ads: [.init(id: 0, startTime: 180, endTime: 210, confidence: 0.92)], failure: .billingOrQuota
+        ))
+        #expect(client.sentCount == 2)
+    }
+
+    @Test("Cancelling a Live Test with an outstanding ad request stops the next charge")
+    func liveTestCancellation() async throws {
+        let gate = AsyncTestGate()
+        let client = StubAnalysisHTTPClient(.success(completion(#"{"spans":[]}"#)), gate: gate)
+        let endpoint = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: openAIKey, modelID: "vendor/model")
+        let task = Task {
+            try await AnalysisProviderKeyTester(client: client).liveTestCustom(
+                endpoint, snapshot: snapshot, input: AnalysisRunTestFixtures.request(), preDispatch: { nil }
+            )
+        }
+        #expect(await waitUntil { !client.requests.isEmpty })
+        task.cancel()
+        await gate.release()
+
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(client.requests.count == 1)
+    }
+
+    @Test("Removing a saved endpoint mid-preview prevents billing the next analysis")
+    func liveTestCredentialRemoval() async throws {
+        let gate = AsyncTestGate()
+        let client = StubAnalysisHTTPClient(.success(completion(#"{"spans":[]}"#)), gate: gate)
+        let keys = AnalysisProviderKeyStore(storage: InMemoryAnalysisProviderKeyStorage())
+        let endpoint = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: openAIKey, modelID: "vendor/model")
+        try keys.save(endpoint, syncs: false)
+        let app = OpenCastAppModel(
+            library: LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory()),
+            analysisPolicy: .fixed(.baked),
+            analysisKeys: keys,
+            analysisKeyTester: AnalysisProviderKeyTester(client: client),
+            allowsAutomaticFeedRefresh: false
+        )
+        let editor = CustomEndpointEditor()
+        editor.load(from: keys)
+        editor.runLiveTest(using: app)
+        #expect(await waitUntil { !client.requests.isEmpty })
+        try keys.remove(provider: .custom, includingSyncedCopy: false)
+        await gate.release()
+        try #require(await waitUntil { !editor.isRunningLiveTest })
+        #expect(client.requests.count == 1)
+        #expect(editor.liveResult == nil)
+    }
+
+    private func completion(_ text: String) -> AnalysisHTTPResponse {
+        response(200, #"{"choices":[{"message":{"content":\#(JSONWriter.string(.string(text)))},"finish_reason":"stop"}]}"#)
+    }
+
     @Test("The tier check is one request to the paid-only model with the key, and says what Google answered")
     func tierCheck() async throws {
         let client = StubAnalysisHTTPClient(.success(response(200, "{}")))
@@ -212,10 +324,12 @@ struct AnalysisProviderKeyTesterTests {
 
 private final class StubAnalysisHTTPClient: AnalysisHTTPClient {
     private let outcome: Result<AnalysisHTTPResponse, AnalysisHTTPFailure>
+    private let gate: AsyncTestGate?
     private let sent = Mutex<[AnalysisHTTPRequest]>([])
 
-    init(_ outcome: Result<AnalysisHTTPResponse, AnalysisHTTPFailure>) {
+    init(_ outcome: Result<AnalysisHTTPResponse, AnalysisHTTPFailure>, gate: AsyncTestGate? = nil) {
         self.outcome = outcome
+        self.gate = gate
     }
 
     var requests: [AnalysisHTTPRequest] {
@@ -228,6 +342,7 @@ private final class StubAnalysisHTTPClient: AnalysisHTTPClient {
         maximumBodyBytes: Int
     ) async throws(AnalysisHTTPFailure) -> AnalysisHTTPResponse {
         sent.withLock { $0.append(request) }
+        await gate?.wait()
         return try outcome.get()
     }
 }

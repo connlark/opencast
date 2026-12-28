@@ -5,6 +5,7 @@ import SwiftUI
 struct PlaybackSpeedView: View {
     @Environment(OpenCastAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.modelContext) private var modelContext
     @State private var errorMessage: String?
 
@@ -17,8 +18,6 @@ struct PlaybackSpeedView: View {
         return podcastID
     }
 
-    /// Read from the library's saved record, never cached: a speed another
-    /// device cleared reads as off, and a failed save leaves it where it was.
     private var isCustomForShow: Bool {
         subscribedPodcastID.flatMap(appModel.library.podcastPlaybackRateOverride(forPodcastID:)) != nil
     }
@@ -38,54 +37,92 @@ struct PlaybackSpeedView: View {
         )
     }
 
+    private var columnCount: Int {
+        if dynamicTypeSize.isAccessibilitySize { return 1 }
+        return dynamicTypeSize > .large ? 2 : 3
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                if subscribedPodcastID != nil {
-                    Section {
+                Section {
+                    Toggle("Clever Speed", isOn: pauseShorteningBinding)
+                        .accessibilityIdentifier("playback-speed-pause-shortening-toggle")
+                    if subscribedPodcastID != nil {
                         Toggle("Custom for This Show", isOn: customForShowBinding)
                             .accessibilityIdentifier("playback-speed-custom-for-show-toggle")
-                    }
-                }
-
-                Section {
-                    ForEach(PlaybackRateSteps.steps, id: \.self) { speed in
-                        Button {
-                            select(speed)
-                        } label: {
-                            HStack {
-                                Text(speed.formattedSpeed)
-                                Spacer()
-                                if appModel.playback.rate == speed {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
                     }
                 } header: {
                     if isCustomForShow, let showTitle = appModel.playback.currentEpisode?.podcastTitle {
                         Text("Speed for \(showTitle)")
-                    }
-                } footer: {
-                    if isCustomForShow {
-                        Text("This show has its own speed\(hasOwnPauseShortening ? " and Clever Speed" : ""). Other shows play at \(appModel.playbackSettings.globalPlaybackRate.formattedSpeed).")
+                            .lineLimit(1)
                     }
                 }
 
                 Section {
-                    Toggle("Clever Speed", isOn: pauseShorteningBinding)
-                        .accessibilityIdentifier("playback-speed-pause-shortening-toggle")
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columnCount),
+                        spacing: 10
+                    ) {
+                        ForEach(PlaybackRateSteps.steps, id: \.self) { speed in
+                            speedButton(speed)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                 } footer: {
-                    Text("Shortens pauses in speech on downloaded episodes and supported MP3 streams. Streaming doesn’t save a copy in Downloads.")
+                    if isCustomForShow {
+                        if hasOwnPauseShortening {
+                            Text("Clever Speed is set for this show.")
+                        } else {
+                            Text("Clever Speed follows this device’s default.")
+                        }
+                    }
                 }
             }
+            .listSectionSpacing(16)
+            .contentMargins(.top, 8, for: .scrollContent)
             .navigationTitle("Speed")
+            .navigationBarTitleDisplayMode(.inline)
             .sensoryFeedback(.selection, trigger: appModel.playback.rate)
             .alert("Couldn’t Change Speed", item: $errorMessage) { _ in
             } message: { message in
                 Text(message)
             }
         }
+    }
+
+    private func speedButton(_ speed: Float) -> some View {
+        let selected = appModel.playback.rate == speed
+        return Button {
+            select(speed)
+        } label: {
+            HStack(spacing: 5) {
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.bold())
+                        .accessibilityHidden(true)
+                }
+                Text(speed.formattedSpeed)
+                    .font(.title3.monospacedDigit().bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64)
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .background {
+                if selected {
+                    Color.accentColor
+                } else {
+                    Rectangle().fill(.quaternary)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 18))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func setCustomForShow(_ isOn: Bool) {
@@ -98,8 +135,6 @@ struct PlaybackSpeedView: View {
             modelContext: modelContext
         )
         if !didSave {
-            // Shown here; left on the library it would raise the root
-            // Library alert as well.
             errorMessage = appModel.library.lastErrorMessage
                 ?? "This show’s speed could not be saved."
             appModel.library.clearLastError()

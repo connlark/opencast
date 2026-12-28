@@ -446,8 +446,8 @@ struct AnalysisProviderKeyStoreTests {
         #expect(reloaded.customAutoSkipID == nil)
     }
 
-    @Test("Stale consent cannot enable automatic skips after a change to tested capabilities")
-    func customAutoSkipRequiresExactEndpoint() throws {
+    @Test("Retesting changed capabilities moves automatic skips to the newly approved endpoint")
+    func customAutoSkipFollowsNewApproval() throws {
         let endpoint = try CustomAnalysisEndpoint(
             baseURL: "https://example.com/v1", key: AnalysisKeyFixtures.key(Self.k), modelID: "model"
         )
@@ -461,14 +461,16 @@ struct AnalysisProviderKeyStoreTests {
         try keys.save(endpoint.with(capabilities: .init(schema: false)), syncs: true)
         let changedID = try #require(keys.customEndpointID)
         #expect(changedID != id)
-        #expect(keys.customAutoSkipID == nil)
+        #expect(keys.customAutoSkipID == changedID)
         #expect(throws: AnalysisProviderKeyStoreError.customEndpointNeedsTest) {
-            try keys.setCustomAutoSkip(true, for: endpoint)
+            try keys.setCustomAutoSkip(false, for: endpoint)
         }
     }
 
-    @Test("A synced replacement or removal revokes consent even if the original returns", arguments: [true, false])
-    func customAutoSkipRevokedBySync(removing: Bool) async throws {
+    @Test("A synced change invalidates the test but only removal clears the device's skip choice", arguments: [
+        (removing: true, enabled: false), (removing: false, enabled: true)
+    ])
+    func customAutoSkipAfterSync(removing: Bool, enabled: Bool) async throws {
         let endpoint = try CustomAnalysisEndpoint(
             baseURL: "https://example.com/v1", key: AnalysisKeyFixtures.key(Self.k), modelID: "model"
         )
@@ -476,6 +478,7 @@ struct AnalysisProviderKeyStoreTests {
         let keys = AnalysisProviderKeyStore(storage: storage)
         try keys.save(endpoint, syncs: true)
         try keys.setCustomAutoSkip(true, for: endpoint)
+        let originalID = try #require(keys.customAutoSkipID)
 
         let changed = endpoint.with(capabilities: .init(reasoningEffort: false))
         let data = removing ? nil : AnalysisKeyFixtures.bytes(of: changed.credential)
@@ -483,6 +486,7 @@ struct AnalysisProviderKeyStoreTests {
         await keys.refreshPresences()
         #expect(keys.customAutoSkipID == nil)
         #expect(keys.customEndpointID == nil)
+        #expect(keys.customAutoSkipEnabled == enabled)
         #expect(throws: AnalysisProviderKeyStoreError.customEndpointNeedsTest) {
             try keys.setCustomAutoSkip(true, for: changed)
         }
@@ -492,6 +496,12 @@ struct AnalysisProviderKeyStoreTests {
         await relaunched.refreshPresences()
         #expect(relaunched.customAutoSkipID == nil)
         #expect(relaunched.customEndpointNeedsTest)
+        #expect(relaunched.customAutoSkipEnabled == enabled)
+
+        try relaunched.save(endpoint, syncs: true)
+        let newID = try #require(relaunched.customEndpointID)
+        #expect(newID != originalID)
+        #expect((relaunched.customAutoSkipID == newID) == enabled)
     }
 
     @Test("A failed Keychain update cannot enable automatic skips")

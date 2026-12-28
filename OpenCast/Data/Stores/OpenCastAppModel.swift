@@ -3403,6 +3403,20 @@ final class OpenCastAppModel {
     }
 
     @discardableResult
+    func setGlobalPauseShorteningEnabled(
+        _ isEnabled: Bool,
+        modelContext: ModelContext
+    ) -> Bool {
+        let podcastID = playback.currentEpisode?.podcastID.rawValue
+        return playbackSettings.setPauseShorteningEnabled(
+            isEnabled,
+            pauseShorteningOverride: podcastID.flatMap(library.podcastPauseShorteningOverride(forPodcastID:)),
+            modelContext: modelContext,
+            playback: playback
+        )
+    }
+
+    @discardableResult
     func setPauseShorteningEnabled(
         _ isEnabled: Bool,
         modelContext: ModelContext
@@ -3410,11 +3424,7 @@ final class OpenCastAppModel {
         guard let feedURL = playback.currentEpisode?.podcastID.rawValue,
               library.podcastPlaybackRateOverride(forPodcastID: feedURL) != nil
         else {
-            return playbackSettings.setPauseShorteningEnabled(
-                isEnabled,
-                modelContext: modelContext,
-                playback: playback
-            )
+            return setGlobalPauseShorteningEnabled(isEnabled, modelContext: modelContext)
         }
 
         guard library.setPodcastPauseShorteningOverride(

@@ -2,6 +2,13 @@ import Foundation
 import OpenCastAnalysisProviders
 
 nonisolated struct CustomEndpointDraft: Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    static let thinkingLevels: [(value: String, title: LocalizedStringResource)] = [
+        ("none", "None"),
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High")
+    ]
+
     struct Header: Identifiable, Equatable {
         let id = UUID()
         var name = ""

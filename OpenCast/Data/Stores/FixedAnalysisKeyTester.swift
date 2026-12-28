@@ -36,6 +36,35 @@ nonisolated struct FixedAnalysisKeyTester: AnalysisKeyTesting {
         }
     }
 
+    func liveTestCustom(
+        _ endpoint: CustomAnalysisEndpoint,
+        snapshot: AnalysisPolicySnapshot,
+        input: AdAnalysisRequest,
+        preDispatch: @escaping AnalysisPreDispatchCheck
+    ) async throws -> CustomAnalysisLiveTestResult {
+        try Task.checkCancellation()
+        let adResult = await nextResult()
+        try Task.checkCancellation()
+        if case .failed(let failure) = adResult { return .adsFailed(failure) }
+        let ads: [CustomAnalysisLiveTestResult.Ad] = [
+            .init(id: 0, startTime: 28, endTime: 58, confidence: 0.97),
+            .init(id: 1, startTime: 212, endTime: 232, confidence: 0.91),
+        ]
+        let chapterResult = await nextResult()
+        try Task.checkCancellation()
+        if case .failed(let failure) = chapterResult { return .chaptersFailed(ads: ads, failure: failure) }
+        return .success(
+            ads: ads,
+            chapters: [
+                .init(id: 0, startTime: 0, endTime: 58, title: "First light"),
+                .init(id: 1, startTime: 58, endTime: 158, title: "Inspecting the image"),
+                .init(id: 2, startTime: 158, endTime: 232, title: "Calibrating the camera"),
+                .init(id: 3, startTime: 232, endTime: input.transcript.audioDuration, title: "What comes next"),
+            ],
+            summary: "The team studies the first image from a new telescope and explains how they calibrate its camera."
+        )
+    }
+
     private func nextResult() async -> AnalysisKeyTestResult {
         let call = calls.next()
         if let gate {

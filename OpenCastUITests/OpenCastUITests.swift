@@ -2972,8 +2972,6 @@ final class OpenCastUITests: XCTestCase {
             app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Speed for UI Test Show")).firstMatch,
             named: "Speed for UI Test Show header"
         )
-        // The sheet opens at its medium detent; the last step sits below it.
-        expandSheetToLargeDetent(in: app)
         let twoX = app.buttons["2.0x"]
         assertHittable(twoX, named: "2.0x speed step")
         twoX.tap()
@@ -9350,7 +9348,6 @@ final class OpenCastUITests: XCTestCase {
     ) {
         app.buttons["Playback Speed"].tap()
         assertScreen("Speed", named: "Speed sheet", in: app, file: file, line: line)
-        expandSheetToLargeDetent(in: app, file: file, line: line)
         let cleverSpeed = app.switches["playback-speed-pause-shortening-toggle"]
         assertHittable(cleverSpeed, named: "Clever Speed toggle", file: file, line: line)
         tapToggle(cleverSpeed, to: isOn, file: file, line: line)

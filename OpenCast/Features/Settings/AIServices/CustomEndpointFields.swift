@@ -14,15 +14,9 @@ struct CustomEndpointFields: View {
             } else {
                 Button("Use OpenRouter", action: useOpenRouter)
             }
-        } header: {
-            Text("OpenAI-compatible server")
-        } footer: {
             if draft.usesHTTP {
-                Label(AIServicesCopy.httpDisclosure, systemImage: "exclamationmark.triangle")
-            } else if draft.isOpenRouter {
-                Text("Limiting data collection can leave a model with no available provider.")
-            } else {
-                Text("Include the API prefix, such as /v1. Changing the address clears your key and header values.")
+                Label("Unencrypted HTTP", systemImage: "lock.open")
+                    .foregroundStyle(.orange)
             }
         }
         .textInputAutocapitalization(.never)
@@ -35,13 +29,10 @@ struct CustomEndpointFields: View {
                 .accessibilityIdentifier("AI Services Key Field")
             PasteButton(payloadType: String.self, onPaste: pasteKey)
             Picker("Thinking", selection: $draft.thinking) {
-                Text("None").tag("none")
-                Text("Low").tag("low")
-                Text("Medium").tag("medium")
-                Text("High").tag("high")
+                ForEach(CustomEndpointDraft.thinkingLevels, id: \.value) { level in
+                    Text(level.title).tag(level.value)
+                }
             }
-        } footer: {
-            Text("Untested model. Test checks the connection and response format. It can’t tell how accurately the model finds ads.")
         }
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -56,10 +47,6 @@ struct CustomEndpointFields: View {
             .onDelete(perform: removeHeaders)
             Button("Add Header", systemImage: "plus", action: addHeader)
                 .disabled(draft.headers.count >= 8)
-        } footer: {
-            if !draft.headers.isEmpty {
-                Text("Use {run_id} in a value to send the same ID for every request in one analysis. Swipe left to delete a header.")
-            }
         }
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()

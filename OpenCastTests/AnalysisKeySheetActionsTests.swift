@@ -82,6 +82,32 @@ struct AnalysisKeySheetActionsTests {
         #expect(keys.customAutoSkipID == nil)
     }
 
+    @Test("Changing the model retains the listener’s skip choice through Test and Save")
+    func retainSkipsAfterModelChange() async throws {
+        let keys = AnalysisProviderKeyStore(storage: InMemoryAnalysisProviderKeyStorage())
+        let app = OpenCastAppModel(
+            library: LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory()),
+            analysisPolicy: .fixed(.baked),
+            analysisKeys: keys,
+            analysisKeyTester: FixedAnalysisKeyTester(),
+            allowsAutomaticFeedRefresh: false
+        )
+        let endpoint = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: Self.typed, modelID: "original")
+        try keys.save(endpoint, syncs: false)
+        try keys.setCustomAutoSkip(true, for: endpoint)
+        let editor = CustomEndpointEditor()
+        editor.load(from: keys)
+        editor.draft.model = "replacement"
+        #expect(editor.autoSkip)
+        #expect(!editor.canSave(syncChanged: false, needsTest: false))
+        editor.test(using: app)
+        try #require(await waitUntil { !editor.isTesting })
+        try #require(editor.save(to: keys, syncs: false))
+        editor.load(from: keys)
+        #expect(editor.draft.model == "replacement")
+        #expect(editor.autoSkip)
+    }
+
     @Test("Turning off automatic skips takes effect even if enabling sync fails")
     func skipOptOutSurvivesFailedSync() throws {
         let stack = try Stack()

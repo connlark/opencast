@@ -200,8 +200,6 @@ nonisolated enum AIServicesCopy {
     static let localNetworkDenied = "Allow Local Network access for opencast in Settings › Privacy & Security › Local Network."
     static let noMatchingProvider = "No provider for this model meets your routing requirements. Check the model and privacy setting."
     static let customEndpointNeedsTest = "Test and save the custom endpoint on this device in Settings › AI Services."
-    static let customDisclosure = "Test sends a short request that may cost money. Ad detection and Chapters & Summary send transcript text and episode and show titles to your server. Its operator decides what it keeps."
-    static let httpDisclosure = "Your key, headers and transcript travel unencrypted on this network. On another network the same address may reach a different server. HTTP settings stay on this device."
 
     static let testResultFreeTier = "Key works, but it is on Google's free tier, which is too limited for these features. Set up billing for its project in Google AI Studio."
 
@@ -209,7 +207,7 @@ nonisolated enum AIServicesCopy {
         let name = shortName(provider)
         switch result {
         case .accepted:
-            return provider == .custom ? "Server and model responded" : "Key works"
+            return provider == .custom ? "Connected" : "Key works"
         case .failed(let failure):
             switch failure {
             case .localNetworkDenied:

@@ -88,7 +88,18 @@ final class AIServicesSettingsUITests: XCTestCase {
         scrollUntilHittable(test, in: app)
         XCTAssertTrue(waitForStableFrame(of: test))
         test.tap()
-        assertTestResult("Server and model responded", in: app)
+        assertTestResult("Connected", in: app)
+        let liveTest = app.buttons["Custom Endpoint Live Test"]
+        scrollUntilHittable(liveTest, in: app)
+        liveTest.tap()
+        let run = app.buttons["Run Live Test"]
+        assertHittable(run, named: "Live Test confirmation")
+        run.tap()
+        let results = app.staticTexts["Inspecting the image"]
+        scrollUntilHittable(results, in: app)
+        attachSmokeScreenshot(named: "ai_services_custom_preview")
+        app.navigationBars["Live Test"].buttons["Done"].tap()
+        assertTestResult("Connected", in: app)
         let automaticSkips = app.switches["Custom Endpoint Automatic Skips"]
         scrollUntilHittable(automaticSkips, in: app)
         assertToggle(automaticSkips, isOn: false)

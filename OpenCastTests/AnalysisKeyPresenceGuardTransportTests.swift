@@ -87,8 +87,8 @@ nonisolated final class CountingKeyStorage: AnalysisProviderKeyStoring {
         try inner.storedCustomEndpoint()
     }
 
-    func setCustomApproval(_ approval: CustomEndpointApproval?) {
-        inner.setCustomApproval(approval)
+    func setCustomSettings(_ settings: CustomEndpointSettings?) {
+        inner.setCustomSettings(settings)
     }
 }
 

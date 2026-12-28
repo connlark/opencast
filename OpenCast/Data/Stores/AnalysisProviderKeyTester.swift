@@ -34,6 +34,51 @@ nonisolated struct AnalysisProviderKeyTester: AnalysisKeyTesting {
         await CustomAnalysisTransport(endpoint: endpoint, client: client, logger: logger).probe()
     }
 
+    @concurrent
+    func liveTestCustom(
+        _ endpoint: CustomAnalysisEndpoint,
+        snapshot: AnalysisPolicySnapshot,
+        input: AdAnalysisRequest,
+        preDispatch: @escaping AnalysisPreDispatchCheck
+    ) async throws -> CustomAnalysisLiveTestResult {
+        try Task.checkCancellation()
+        guard let adPolicy = endpoint.adDetection(in: snapshot),
+              let chaptersPolicy = endpoint.chaptersSummary(in: snapshot)
+        else { return .adsFailed(.modelUnavailable) }
+
+        func runner(_ sends: AnalysisProviderSendLog) -> AnalysisRunner {
+            AnalysisRunner(transport: CustomAnalysisTransport(
+                endpoint: endpoint, client: client, observer: sends, logger: logger, preDispatch: preDispatch
+            ))
+        }
+
+        let adSends = AnalysisProviderSendLog()
+        let adOutcome = await runner(adSends).detectAds(input, policy: adPolicy)
+        try Task.checkCancellation()
+        guard case .adDetection(let response) = adOutcome else {
+            return .adsFailed(AnalysisProviderFailure.resolve(adOutcome, sends: adSends.sends) ?? .requestRejected)
+        }
+        let ads = response.spans.enumerated().map { index, span in
+            CustomAnalysisLiveTestResult.Ad(
+                id: index, startTime: span.startTime, endTime: span.endTime, confidence: span.confidence
+            )
+        }
+
+        let chapterSends = AnalysisProviderSendLog()
+        let chapterOutcome = await runner(chapterSends).generateChapters(input.chaptersRequest, policy: chaptersPolicy)
+        try Task.checkCancellation()
+        guard case .chaptersSummary(let analysis) = chapterOutcome else {
+            let failure = AnalysisProviderFailure.resolve(chapterOutcome, sends: chapterSends.sends) ?? .requestRejected
+            return .chaptersFailed(ads: ads, failure: failure)
+        }
+        let chapters = analysis.chapters.enumerated().map { index, chapter in
+            CustomAnalysisLiveTestResult.Chapter(
+                id: index, startTime: chapter.startTime, endTime: chapter.endTime, title: chapter.title
+            )
+        }
+        return .success(ads: ads, chapters: chapters, summary: analysis.summary?.summary)
+    }
+
     func checkTier(_ key: AnalysisProviderKey, snapshot: AnalysisPolicySnapshot) async -> AnalysisTierCheckResult {
         guard let endpoint = snapshot.bundle.providers[.google],
               let transport = try? GeminiAnalysisTransport(endpoint: endpoint, key: key, client: client, pacer: nil, logger: logger)
@@ -56,5 +101,29 @@ nonisolated struct AnalysisProviderKeyTester: AnalysisKeyTesting {
         case .custom:
             throw .unpinnedEndpoint
         }
+    }
+}
+
+private extension AdAnalysisRequest {
+    nonisolated var chaptersRequest: TranscriptAnalysisRequest {
+        TranscriptAnalysisRequest(
+            requestID: requestID,
+            episodeID: episodeID,
+            podcastID: podcastID,
+            episodeTitle: episodeTitle,
+            podcastTitle: podcastTitle,
+            transcript: TranscriptAnalysisTranscript(
+                languageCode: transcript.languageCode,
+                audioDuration: transcript.audioDuration,
+                modelIdentifier: transcript.modelIdentifier,
+                modelVersion: transcript.modelVersion,
+                modelTreeSHA256: transcript.modelTreeSHA256,
+                fingerprint: transcript.fingerprint,
+                updatedAt: transcript.updatedAt,
+                state: transcript.state,
+                segmentCount: transcript.segmentCount
+            ),
+            segments: segments
+        )
     }
 }

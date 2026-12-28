@@ -8,7 +8,6 @@ final class CustomEndpointEditor {
         didSet {
             if oldValue != draft {
                 invalidate()
-                autoSkip = false
             }
         }
     }
@@ -19,6 +18,17 @@ final class CustomEndpointEditor {
     private var savedEndpointID: UUID?
     private var savedAutoSkip = false
     private var testing: Task<Void, Never>?
+    private var liveTask: Task<Void, Never>?
+    var sample = CustomEndpointSample.orbitReport {
+        didSet {
+            if sample != oldValue {
+                cancelLiveTest()
+                liveResult = nil
+            }
+        }
+    }
+    private(set) var liveResult: CustomAnalysisLiveTestResult?
+    var isRunningLiveTest: Bool { liveTask != nil }
     private var saved: CustomAnalysisEndpoint?
     private var tested: CustomAnalysisEndpoint?
 
@@ -34,7 +44,7 @@ final class CustomEndpointEditor {
             saved = try keys.customEndpoint()
             draft = CustomEndpointDraft(saved: saved)
             savedEndpointID = keys.customEndpointID
-            savedAutoSkip = keys.customAutoSkipID != nil
+            savedAutoSkip = keys.customAutoSkipEnabled
             autoSkip = savedAutoSkip
             isLoaded = true
         } catch {
@@ -83,12 +93,59 @@ final class CustomEndpointEditor {
                     return
                 }
                 tested = endpoint.with(capabilities: capabilities)
-                if tested?.credential.digest != saved?.credential.digest { autoSkip = false }
                 result = .accepted
             case .failure(let failure):
                 result = .failed(failure)
             }
         }
+    }
+
+    private var liveTestEndpoint: CustomAnalysisEndpoint? { tested ?? saved }
+
+    var liveTestThinking: LocalizedStringResource {
+        guard let endpoint = liveTestEndpoint else { return "Unavailable" }
+        guard endpoint.capabilities.reasoningEffort else { return "Server Default" }
+        return CustomEndpointDraft.thinkingLevels.first { $0.value == endpoint.thinking }?.title ?? "Unavailable"
+    }
+
+    func canRunLiveTest(needsTest: Bool) -> Bool {
+        if case .failed = result { return false }
+        return message == nil && !isRunningLiveTest && canChangeSkips(needsTest: needsTest)
+    }
+
+    func runLiveTest(using appModel: OpenCastAppModel) {
+        let keys = appModel.analysisKeys
+        guard canRunLiveTest(needsTest: keys.customEndpointNeedsTest),
+              stillCurrent(in: keys), let endpoint = liveTestEndpoint else { return }
+        let storage = keys.storage
+        let original = saved?.credential.digest
+        let approval = savedEndpointID
+        let tester = appModel.analysisKeyTester
+        let snapshot = appModel.analysisPolicy.snapshot
+        liveResult = nil
+        liveTask = Task {
+            do {
+                let input = try await sample.request()
+                try Task.checkCancellation()
+                let response = try await tester.liveTestCustom(endpoint, snapshot: snapshot, input: input) {
+                    guard !Task.isCancelled, let current = try? storage.storedCustomEndpoint(),
+                          current.key?.digest == original, current.approval?.id == approval
+                    else { return AnalysisKeyPresenceGuardTransport.refusal }
+                    return nil
+                }
+                guard !Task.isCancelled else { return }
+                if stillCurrent(in: keys) { liveResult = response }
+            } catch {
+                guard !Task.isCancelled else { return }
+                message = "Couldn’t run the sample."
+            }
+            liveTask = nil
+        }
+    }
+
+    func cancelLiveTest() {
+        liveTask?.cancel()
+        liveTask = nil
     }
 
     func save(to keys: AnalysisProviderKeyStore, syncs: Bool) -> Bool {
@@ -103,7 +160,7 @@ final class CustomEndpointEditor {
             } else if keys.presence(for: .custom) != .saved(synced: syncs) {
                 try keys.setSyncs(syncs, provider: .custom)
             }
-            if autoSkip, keys.customAutoSkipID == nil, let endpoint = tested ?? saved {
+            if autoSkip, !keys.customAutoSkipEnabled, let endpoint = tested ?? saved {
                 return saveSkips(to: keys, for: endpoint)
             }
             return true
@@ -138,7 +195,7 @@ final class CustomEndpointEditor {
         do {
             guard try keys.customEndpoint()?.credential.digest == saved?.credential.digest,
                   keys.customEndpointID == savedEndpointID,
-                  (keys.customAutoSkipID != nil) == savedAutoSkip else {
+                  keys.customAutoSkipEnabled == savedAutoSkip else {
                 discard()
                 message = "The saved endpoint changed. Reopen Custom Endpoint to review it."
                 return false
@@ -161,6 +218,8 @@ final class CustomEndpointEditor {
     }
 
     private func invalidate() {
+        cancelLiveTest()
+        liveResult = nil
         testing?.cancel()
         testing = nil
         tested = nil

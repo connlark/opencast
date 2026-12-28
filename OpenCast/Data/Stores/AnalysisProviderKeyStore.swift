@@ -10,7 +10,8 @@ final class AnalysisProviderKeyStore {
     @ObservationIgnored var onCustomAutoSkipChange: (() -> Void)?
     @ObservationIgnored private var customDigest: Data?
     private(set) var customEndpointID: UUID?
-    private(set) var customAutoSkipID: UUID?
+    private(set) var customAutoSkipEnabled = false
+    var customAutoSkipID: UUID? { customAutoSkipEnabled ? customEndpointID : nil }
     private(set) var customEndpointNeedsTest = false
     private(set) var presences: [AnalysisProvider: AnalysisKeyPresence]
     private(set) var syncedCopyStatuses: [AnalysisProvider: AnalysisSyncedCopyStatus]
@@ -76,18 +77,21 @@ final class AnalysisProviderKeyStore {
             try storage.save(credential, provider: .custom, syncs: syncs)
         }
         if stored.approval?.digest != digest {
-            try storage.setCustomApproval(CustomEndpointApproval(digest: digest, id: UUID()))
+            let settings = CustomEndpointSettings(digest: digest, id: UUID(), autoSkip: stored.settings.autoSkip)
+            try storage.setCustomSettings(settings)
         }
     }
 
     func setCustomAutoSkip(_ enabled: Bool, for endpoint: CustomAnalysisEndpoint) throws(AnalysisProviderKeyStoreError) {
         noteMutation(of: .custom)
         defer { readBack(.custom) }
-        guard var approval = try storage.storedCustomEndpoint().approval,
-              approval.digest == endpoint.credential.digest else { throw .customEndpointNeedsTest }
-        guard approval.autoSkip != enabled else { return }
-        approval.autoSkip = enabled
-        try storage.setCustomApproval(approval)
+        let stored = try storage.storedCustomEndpoint()
+        guard stored.key?.digest == endpoint.credential.digest,
+              !enabled || stored.approval != nil else { throw .customEndpointNeedsTest }
+        var settings = stored.settings
+        guard settings.autoSkip != enabled else { return }
+        settings.autoSkip = enabled
+        try storage.setCustomSettings(stored.approval == nil ? nil : settings)
     }
 
     func customEndpoint() throws(AnalysisProviderKeyStoreError) -> CustomAnalysisEndpoint? {
@@ -102,10 +106,10 @@ final class AnalysisProviderKeyStore {
     private func currentCustomEndpoint() throws(AnalysisProviderKeyStoreError) -> StoredCustomEndpoint {
         do throws(AnalysisProviderKeyStoreError) {
             let stored = try storage.storedCustomEndpoint()
-            updateCustomEndpoint(digest: stored.key?.digest, approval: stored.approval)
+            updateCustomEndpoint(digest: stored.key?.digest, settings: stored.settings)
             return stored
         } catch {
-            updateCustomEndpoint(digest: nil, approval: nil)
+            updateCustomEndpoint(digest: nil, settings: CustomEndpointSettings())
             throw error
         }
     }
@@ -117,7 +121,7 @@ final class AnalysisProviderKeyStore {
     func remove(provider: AnalysisProvider, includingSyncedCopy: Bool) throws(AnalysisProviderKeyStoreError) {
         noteMutation(of: provider)
         defer { readBack(provider) }
-        if provider == .custom { try storage.setCustomApproval(nil) }
+        if provider == .custom { try storage.setCustomSettings(nil) }
         try storage.remove(provider: provider, includingSyncedCopy: includingSyncedCopy)
     }
 
@@ -151,7 +155,7 @@ final class AnalysisProviderKeyStore {
         var presence: AnalysisKeyPresence?
         var syncedCopy: AnalysisSyncedCopyStatus
         var customDigest: Data?
-        var customApproval: CustomEndpointApproval?
+        var customSettings = CustomEndpointSettings()
     }
 
     @concurrent
@@ -175,7 +179,7 @@ final class AnalysisProviderKeyStore {
                 presence: stored.key == nil ? AnalysisKeyPresence.none : .saved(synced: stored.synced),
                 syncedCopy: syncedCopy,
                 customDigest: stored.key?.digest,
-                customApproval: stored.approval
+                customSettings: stored.settings
             )
         }
         return Reading(presence: try? storage.presence(for: provider), syncedCopy: syncedCopy)
@@ -185,7 +189,7 @@ final class AnalysisProviderKeyStore {
     /// synced proves a synced copy, whatever the earlier read found.
     private func publish(_ reading: Reading, for provider: AnalysisProvider) {
         if provider == .custom {
-            updateCustomEndpoint(digest: reading.customDigest, approval: reading.customApproval)
+            updateCustomEndpoint(digest: reading.customDigest, settings: reading.customSettings)
         }
         if let presence = reading.presence {
             if presences[provider] != presence {
@@ -211,17 +215,16 @@ final class AnalysisProviderKeyStore {
         mutationCounts[provider, default: 0] += 1
     }
 
-    private func updateCustomEndpoint(digest: Data?, approval: CustomEndpointApproval?) {
-        let autoSkipID = approval?.autoSkip == true ? approval?.id : nil
-        let skipChanged = customAutoSkipID != autoSkipID
-        guard customDigest != digest || customEndpointID != approval?.id || skipChanged else { return }
+    private func updateCustomEndpoint(digest: Data?, settings: CustomEndpointSettings) {
+        guard customDigest != digest || customEndpointID != settings.id || customAutoSkipEnabled != settings.autoSkip else { return }
+        let previousSkipID = customAutoSkipID
         let replacing = customDigest != nil && customDigest != digest
         customDigest = digest
-        customEndpointID = approval?.id
-        customAutoSkipID = autoSkipID
-        customEndpointNeedsTest = digest != nil && approval == nil
+        customEndpointID = settings.id
+        customAutoSkipEnabled = settings.autoSkip
+        customEndpointNeedsTest = digest != nil && settings.id == nil
         noteMutation(of: .custom)
-        if skipChanged { onCustomAutoSkipChange?() }
+        if previousSkipID != customAutoSkipID { onCustomAutoSkipChange?() }
         if replacing { onCustomEndpointChange?() }
     }
 }
