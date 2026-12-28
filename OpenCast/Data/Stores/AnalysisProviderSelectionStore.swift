@@ -98,6 +98,7 @@ final class AnalysisProviderSelectionStore {
 
     @discardableResult
     func select(_ model: AnalysisModelIdentity, for feature: AnalysisFeature, modelContext: ModelContext) -> Bool {
+        if model.provider == .custom, feature == .playlistBuilder || model.modelID != "custom" { return false }
         let choice = StoredChoice(provider: model.provider, modelID: model.modelID)
         guard storedChoices[feature] != choice else {
             return true
@@ -142,8 +143,11 @@ final class AnalysisProviderSelectionStore {
         presences: [AnalysisProvider: AnalysisKeyPresence],
         snapshot: AnalysisPolicySnapshot
     ) -> [AnalysisModelEntry] {
-        eligibleProviders(for: feature, presences: presences, snapshot: snapshot).flatMap {
-            snapshot.modelEntries(for: feature, provider: $0)
+        eligibleProviders(for: feature, presences: presences, snapshot: snapshot).flatMap { provider in
+            if provider == .custom {
+                return snapshot.customModel(for: feature).map { [$0] } ?? []
+            }
+            return snapshot.modelEntries(for: feature, provider: provider)
         }
     }
 
@@ -173,7 +177,7 @@ final class AnalysisProviderSelectionStore {
         if let stored, eligible.contains(stored) {
             return stored
         }
-        return eligible.contains(.google) ? .google : eligible.first
+        return AnalysisProvider.allCases.first { eligible.contains($0) }
     }
 
     /// The stored model applies only under its own provider and while the snapshot lists it, so a
@@ -184,7 +188,7 @@ final class AnalysisProviderSelectionStore {
         stored: StoredChoice?,
         snapshot: AnalysisPolicySnapshot
     ) -> AnalysisModelEntry? {
-        if let stored, stored.provider == provider, let modelID = stored.modelID,
+        if provider != .custom, let stored, stored.provider == provider, let modelID = stored.modelID,
            let entry = snapshot.modelEntries(for: feature, provider: provider).first(where: { $0.modelID == modelID }) {
             return entry
         }

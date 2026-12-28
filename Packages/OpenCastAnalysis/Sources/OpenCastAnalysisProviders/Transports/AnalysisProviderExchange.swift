@@ -6,6 +6,7 @@ struct AnalysisProviderInterpretation: Sendable {
     var reply: AnalysisProviderReply
     var finishReason: AnalysisFinishReason?
     var usage: AnalysisBilledUsage?
+    var failure: AnalysisProviderErrorClassification?
 }
 
 /// Records and logs each send without any body, header or key.
@@ -32,7 +33,7 @@ struct AnalysisProviderExchange: Sendable {
             request,
             refusal: refusal,
             perform: { (deadline, _) throws(AnalysisHTTPFailure) -> AnalysisHTTPResponse in
-                guard let http else { throw AnalysisHTTPFailure.network }
+                guard !Task.isCancelled, let http else { throw AnalysisHTTPFailure.network }
                 return try await client.send(
                     http,
                     timeoutSeconds: deadline - clock.now(),
@@ -60,7 +61,10 @@ struct AnalysisProviderExchange: Sendable {
                 perform: perform,
                 interpret: { text in
                     let interpretation = interpret(text)
-                    return Interpreted(value: interpretation.reply, finishReason: interpretation.finishReason, usage: interpretation.usage)
+                    return Interpreted(
+                        value: interpretation.reply, finishReason: interpretation.finishReason,
+                        usage: interpretation.usage, failure: interpretation.failure
+                    )
                 },
                 classify: classify,
                 record: { measures, failure, cancelled in record(request, measures, failure: failure, cancelled: cancelled) }
@@ -74,6 +78,7 @@ struct AnalysisProviderExchange: Sendable {
         var value: Value
         var finishReason: AnalysisFinishReason?
         var usage: AnalysisBilledUsage?
+        var failure: AnalysisProviderErrorClassification?
     }
 
     /// One send: admission, the pre-dispatch check, the exchange, classification, and exactly one
@@ -137,24 +142,28 @@ struct AnalysisProviderExchange: Sendable {
             await pacer?.release()
             throw finish(.invalidEncoding)
         }
-        guard (200..<300).contains(response.status) else {
-            let classification = classify(response.status, response.retryAfter, text)
-            if classification.listener == .rateLimited, case .retryable(_, let retryAfter) = classification.transport {
-                // Noted in the same step that frees the slot, so no queued
-                // request starts before the cooldown applies.
-                await pacer?.release(rateLimited: true, retryAfterSeconds: retryAfter)
-                logger.log("pacing provider=\(provider.rawValue) serial=true retry_after=\(retryAfter.map(String.init) ?? "none")")
-            } else {
+        let classification: AnalysisProviderErrorClassification
+        if (200..<300).contains(response.status) {
+            let interpretation = interpret(text)
+            measures.finishReason = interpretation.finishReason
+            measures.usage = interpretation.usage
+            guard let failure = interpretation.failure else {
                 await pacer?.release()
+                record(measures, nil, false)
+                return interpretation.value
             }
-            throw finish(classification)
+            classification = failure
+        } else {
+            classification = classify(response.status, response.retryAfter, text)
         }
-        await pacer?.release()
-        let interpretation = interpret(text)
-        measures.finishReason = interpretation.finishReason
-        measures.usage = interpretation.usage
-        record(measures, nil, false)
-        return interpretation.value
+        if classification.listener == .rateLimited, case .retryable(_, let retryAfter) = classification.transport {
+            // Publish the cooldown before a queued call can take the released slot.
+            await pacer?.release(rateLimited: true, retryAfterSeconds: retryAfter)
+            logger.log("pacing provider=\(provider.rawValue) serial=true retry_after=\(retryAfter.map(String.init) ?? "none")")
+        } else {
+            await pacer?.release()
+        }
+        throw finish(classification)
     }
 
     struct Measures {

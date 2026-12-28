@@ -352,11 +352,15 @@ final class OpenCastAppModel {
         #else
         resolvedRemoteTranscriptionAPI = remoteTranscriptionAPI ?? RemoteTranscriptionRoutedAPIClient()
         #endif
+        let remotePodcastLanguage: (String) -> String? = { [weak resolvedLibrary] podcastID in
+            resolvedLibrary?.podcastCache(for: podcastID)?.languageCode
+        }
         self.remoteTranscription = EpisodeRemoteTranscriptionCoordinator(
             api: resolvedRemoteTranscriptionAPI,
             downloads: downloads,
             transcriptions: transcriptions,
-            store: remoteTranscriptionJobStore
+            store: remoteTranscriptionJobStore,
+            podcastLanguageCode: remotePodcastLanguage
         )
         // Cloud detect passes get their own runner over the same job store: references are
         // purpose-keyed and share one balance.
@@ -364,7 +368,8 @@ final class OpenCastAppModel {
             api: resolvedRemoteTranscriptionAPI,
             downloads: downloads,
             transcriptions: transcriptions,
-            store: remoteTranscription.store
+            store: remoteTranscription.store,
+            podcastLanguageCode: remotePodcastLanguage
         )
         self.remoteTranscriptionPurchases = remoteTranscriptionPurchases ?? RemoteTranscriptionPurchaseStore(
             api: resolvedRemoteTranscriptionAPI,
@@ -512,7 +517,8 @@ final class OpenCastAppModel {
             playback: self.playback,
             downloads: downloads,
             transcriptions: transcriptions,
-            adAnalyses: adAnalyses
+            adAnalyses: adAnalyses,
+            analysisKeys: analysisKeys
         )
         chapters = PlaybackChaptersCoordinator(
             playback: self.playback,
@@ -622,6 +628,12 @@ final class OpenCastAppModel {
                 movedDownload: movedDownload,
                 modelContext: modelContext
             )
+        }
+        analysisKeys.onCustomEndpointChange = { [weak self] in
+            self?.cancelAnalysisRuns(onProvider: .custom)
+        }
+        analysisKeys.onCustomAutoSkipChange = { [weak self] in
+            self?.skipZones.customAutoSkipChanged()
         }
         self.transcriptAnalyses.producer = makeChaptersSummaryProducer()
         self.transcriptAnalyses.dispatchedRunLookup = { [analysisRuns] episodeID in
@@ -2208,17 +2220,7 @@ final class OpenCastAppModel {
                 try analysisTransports.makeTransport(for: resolution, runID: runID, observer: observer)
             },
             session: analysisExecutionSession,
-            recordUsage: { [analysisUsage] provider, inputTokens, outputTokens, runID, modelContext in
-                analysisUsage.record(
-                    provider: provider,
-                    feature: .chaptersSummary,
-                    inputTokens: inputTokens,
-                    outputTokens: outputTokens,
-                    at: .now,
-                    runID: runID,
-                    modelContext: modelContext
-                )
-            },
+            recordUsage: analysisUsage.record,
             presentKeyRequired: { [weak self] reason in
                 self?.presentAnalysisKeyRequired(feature: .chaptersSummary, reason: reason)
             },
@@ -2246,7 +2248,7 @@ final class OpenCastAppModel {
             appleSpeechAssets: appleSpeechAssets,
             transcriptions: transcriptions,
             adAnalyses: adAnalyses,
-            currentZoneCount: playback.skipZones.count,
+            currentZoneCount: skipZones.currentZoneCount,
             podcastLanguageCode: episode.flatMap { podcastLanguageCode(forPodcastID: $0.podcastID) }
         )
     }
@@ -2990,7 +2992,7 @@ final class OpenCastAppModel {
 
     /// A key saved for a provider the builder can use, whatever the policy holds now.
     var hasPlaylistBuilderKey: Bool {
-        AnalysisProvider.allCases.contains { (analysisKeys.presences[$0] ?? .none).isSaved }
+        analysisKeys.presence(for: .google).isSaved || analysisKeys.presence(for: .openai).isSaved
     }
 
     var playlistBuilderEntryProvider: AnalysisProvider? {
@@ -3069,6 +3071,7 @@ final class OpenCastAppModel {
     }
 
     func presentAnalysisKeyRequired(feature: AnalysisFeature, reason: AnalysisKeyRequiredReason) {
+        guard reason != .customEndpointNeedsTest else { return }
         analysisKeyRequired.present(
             feature: feature,
             trialStatus: reason.trialStatus(lastKnown: analysisTrialStatus.status?.trialStatus ?? analysisKeyNotice.trialStatus)

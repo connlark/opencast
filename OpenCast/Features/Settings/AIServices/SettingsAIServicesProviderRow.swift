@@ -1,7 +1,6 @@
 import OpenCastAnalysis
 import SwiftUI
 
-/// The row owns its sheet, so the sheet is keyed by the provider it was opened for.
 struct SettingsAIServicesProviderRow: View {
     @Environment(OpenCastAppModel.self) private var appModel
 
@@ -11,11 +10,17 @@ struct SettingsAIServicesProviderRow: View {
 
     var body: some View {
         let presence = appModel.analysisKeys.presence(for: provider)
-        let isUnread = appModel.analysisKeys.lastReadFailed(provider)
+        let notice: String? = if appModel.analysisKeys.lastReadFailed(provider) {
+            AIServicesCopy.statusUnavailable
+        } else if provider == .custom && appModel.analysisKeys.customEndpointNeedsTest {
+            "Test on this device"
+        } else {
+            nil
+        }
 
         Button(action: editKey) {
             LabeledContent {
-                Text(isUnread ? AIServicesCopy.statusUnavailable : AIServicesCopy.status(presence))
+                Text(notice ?? AIServicesCopy.status(presence))
                     .foregroundStyle(.secondary)
             } label: {
                 Text(provider.displayName)
@@ -23,7 +28,7 @@ struct SettingsAIServicesProviderRow: View {
             }
         }
         .accessibilityLabel(provider.displayName)
-        .accessibilityValue(isUnread ? AIServicesCopy.statusUnavailable : AIServicesCopy.statusAccessibilityValue(presence))
+        .accessibilityValue(notice ?? AIServicesCopy.statusAccessibilityValue(presence))
         .accessibilityHint(AIServicesCopy.providerRowHint(provider))
         .accessibilityIdentifier("AI Services Provider \(provider.rawValue)")
         .sheet(isPresented: $isEditingKey) {

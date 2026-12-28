@@ -17,6 +17,7 @@ nonisolated enum AnalysisUITestConversationScript {
         let body = switch provider {
         case .google: geminiBody(text: text, calls: calls, inputTokens: inputTokens, outputTokens: outputTokens)
         case .openai: openAIBody(text: text, calls: calls, inputTokens: inputTokens, outputTokens: outputTokens)
+        case .custom: JSONValue.object([:])
         }
         return response(body)
     }

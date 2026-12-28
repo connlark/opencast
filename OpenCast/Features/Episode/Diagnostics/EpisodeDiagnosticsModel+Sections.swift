@@ -303,7 +303,7 @@ extension EpisodeDiagnosticsModel {
         return EpisodeDiagnosticsSection(rows: rows)
     }
 
-    func adSpansSection(outcome: DocumentOutcome<EpisodeAdAnalysisDocument>) -> EpisodeDiagnosticsSection {
+    func adSpansSection(outcome: DocumentOutcome<EpisodeAdAnalysisDocument>, customAutoSkipID: UUID?) -> EpisodeDiagnosticsSection {
         guard let document = outcome.document else {
             return EpisodeDiagnosticsSection(rows: [
                 ("Status", outcome.documentErrorDescription ?? "No analysis document."),
@@ -312,7 +312,7 @@ extension EpisodeDiagnosticsModel {
 
         var rows: [(String, String)] = [("Span Count", "\(document.spans.count)")]
         for span in document.spans {
-            let tier = span.confidence >= EpisodeAdAnalysisZoneMapper.autoSkipConfidenceFloor
+            let tier = document.allowsAutoSkip(customAutoSkipID: customAutoSkipID) && span.confidence >= EpisodeAdAnalysisZoneMapper.autoSkipConfidenceFloor
                 ? "auto-skip"
                 : "display-only"
             rows.append((
@@ -337,12 +337,13 @@ extension EpisodeDiagnosticsModel {
         }
         return EpisodeDiagnosticsSection(
             rows: rows,
-            footnote: "Raw spans as stored. Spans at or above confidence \(EpisodeAdAnalysisZoneMapper.autoSkipConfidenceFloor.formatted()) install as automatic skips; lower spans render display-only."
+            footnote: "Raw spans as stored. Automatic skips need confidence of at least \(EpisodeAdAnalysisZoneMapper.autoSkipConfidenceFloor.formatted()). A custom result also needs automatic skips turned on for that endpoint on this device."
         )
     }
 
     func zoneMatrixSection(
         outcome: DocumentOutcome<EpisodeAdAnalysisDocument>,
+        customAutoSkipID: UUID?,
         rssDuration: TimeInterval?,
         transcriptDuration: TimeInterval?,
         localMediaDuration: TimeInterval?,
@@ -369,6 +370,7 @@ extension EpisodeDiagnosticsModel {
         let matrix = EpisodeDiagnosticsZoneMatrix.make(
             document: document,
             bases: bases,
+            customAutoSkipID: customAutoSkipID,
             installedAutoSkipZones: isCurrentEpisode ? snapshot.installedAutoSkipZones : nil
         )
 

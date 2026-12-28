@@ -78,6 +78,7 @@ vendor_model, input_count, latency_ms, finish_reason`.
 |---|---|---|---|
 | `gemini-helium`, `gemini-3.5-flash`, `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite` | direct, `x-goog-api-key` | `generateContent`, `countTokens` | `responseJsonSchema` |
 | `gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-5.6-*`, `gpt-6-luna` | direct, Bearer | Responses, `/responses/input_tokens` | strict `json_schema` |
+| `meta/muse-ember-1.1` | OpenRouter, Bearer | chat completions, estimated | strict `json_schema`, `provider.require_parameters` |
 | `claude-haiku-5-5`, `claude-opus-5-5` (no `none`: Opus 5.5 rejects `thinking: disabled`) | direct, `x-api-key` + `anthropic-version` | `/v1/messages`, `count_tokens` (with `output_config` + `thinking`) | `output_config.format` json_schema |
 | `cf/openai/gpt-6-luna`, `cf/google/gemini-3.8-flash` | AI Gateway unified billing: `api.cloudflare.com/.../ai/v1/chat/completions`, Bearer + `cf-aig-gateway-id` | chat completions, estimated | strict (openai) / validator-only (google) |
 | `cf/anthropic/claude-haiku-5.5` | same gateway, `.../ai/v1/messages` | Anthropic Messages, estimated | validator-only |
@@ -94,6 +95,7 @@ Thinking matrix (`--thinking`; anything else is rejected before any call):
 | Gemini 3.x Flash, Gemini 4 | model default | rejected | `thinkingLevel` |
 | Gemini lite (3.1, 2.5) | model default | `thinkingBudget: 0` | `thinkingBudget` 1024 / 4096 / 16384 |
 | OpenAI Responses | `reasoning.effort: low` | `effort: none` (gpt-6-luna rejects `minimal`; `gpt-6.1-sol`, `gpt-6.2-sol` and `gpt-6.2-astra` reject `none` and `minimal`, so `none` is not offered) | `effort` |
+| OpenRouter | rejected | rejected | `reasoning_effort: medium` only |
 | Anthropic (direct and gateway) | rejected | `thinking: disabled` + `effort: low` (not offered on `claude-opus-5-5`, a 400) | `thinking: adaptive` + `output_config.effort` |
 | Gateway `openai/*` | `reasoning_effort: low` | `reasoning_effort: none` | `reasoning_effort` |
 | Gateway `google/*` | omitted | rejected | `reasoning_effort` |
@@ -107,11 +109,20 @@ Usage notes: Anthropic `input` = `input_tokens + cache_read + cache_creation`,
 reasoning; the gateway's Google route excludes it, so its output is
 `completion_tokens + reasoning_tokens` (Step 0, 2026-10-18).
 
-Credentials (`--key-file`, absolute paths): a bare key file for Gemini,
-OpenAI (Responses and Decisions), Anthropic and Perplexity; the Cloudflare
-JSON `{"account_id", "api_token", "gateway_id", "gateway_token"?}` for every
-Workers AI, gateway, Clef and Jev route. Errors redact every credential value
-and every `sk-`, `AIza`, `AQ.`, `pplx-` shape.
+Pass an absolute path to `--key-file`. Use a bare key file for Gemini,
+OpenAI (Responses and Decisions), OpenRouter, Anthropic and Perplexity.
+Workers AI, Cloudflare AI Gateway, Clef and Jev use Cloudflare JSON
+`{"account_id", "api_token", "gateway_id", "gateway_token"?}`.
+Errors redact every credential value and every `sk-`, `AIza`, `AQ.`, `pplx-` shape.
+
+For OpenRouter, run one window at a time with `--thinking medium`. The route
+caps provider prices at $0.07 per million input tokens, $0.35 per million
+output tokens and no per-request fee. With no count endpoint, each call
+reserves the full 1,048,576-token input context plus the output cap, up to
+$0.07913472 at 16,384 output tokens. The ledger settles the reported
+`usage.cost`, including cache discounts. Missing or invalid charges leave
+the reservation in place. Forecasts use list prices. The scorer checks
+the effort in `wire-request.json` because chat replies can omit it.
 
 ### Decision models (`providers.systemone`)
 

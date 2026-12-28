@@ -2926,7 +2926,8 @@ impl TranscriptionJob {
         let canonical = record.canonical_duration_seconds.unwrap_or_default();
         let mut repair_reports = Vec::new();
         let mut chunk_transcriptions = Vec::with_capacity(record.chunks.len());
-        for chunk in &record.chunks {
+        let mut languages = ai::TranscriptLanguage::default();
+        for (index, chunk) in record.chunks.iter().enumerate() {
             let key = job::r2_response_key(&record.job_id, chunk.index);
             let Some(object) = bucket.get(&key).execute().await? else {
                 worker::console_error!("stitch input missing: job {} key {key}", record.job_id);
@@ -2941,8 +2942,31 @@ impl TranscriptionJob {
                 return Ok(None);
             };
             let bytes = body.bytes().await?;
-            let response: ai::WhisperResponse = serde_json::from_slice(&bytes)
-                .map_err(|error| worker::Error::RustError(format!("response decode: {error}")))?;
+            let Ok(response) = serde_json::from_slice::<ai::WhisperResponse>(&bytes) else {
+                worker::console_error!(
+                    "invalid saved transcription: job {} chunk {}",
+                    record.job_id,
+                    chunk.index
+                );
+                self.preserve_stitch_debug_responses(record, config).await;
+                self.release_and_fail(record.clone(), config, types::ERROR_TRANSCRIPTION_FAILED)
+                    .await?;
+                return Ok(None);
+            };
+            let start = if index == 0 {
+                chunk.valid_start_seconds
+            } else {
+                chunk.valid_start_seconds + job::OVERLAP_SECONDS / 2.0
+            };
+            let end = record
+                .chunks
+                .get(index + 1)
+                .map_or(chunk.valid_end_seconds, |next| {
+                    chunk
+                        .valid_end_seconds
+                        .min(next.valid_start_seconds + job::OVERLAP_SECONDS / 2.0)
+                });
+            languages.observe(&response, end - start);
             if let Some(report) = response.extra.get("gap_repair") {
                 repair_reports
                     .push(serde_json::json!({ "chunk_index": chunk.index, "report": report }));
@@ -3038,7 +3062,7 @@ impl TranscriptionJob {
                 .await?;
             return Ok(None);
         }
-        let language = record.language_code.clone().unwrap_or_else(|| "en".into());
+        let language = languages.resolve(record.language_code.as_deref());
         let normalized_transcript_sha256 = stitched.normalized_transcript_sha256.clone();
         let result = serde_json::json!({
             "schema_version": SCHEMA_VERSION,
@@ -4426,7 +4450,7 @@ impl TranscriptionJob {
         }
 
         let encoded = base64::engine::general_purpose::STANDARD.encode(audio);
-        let request = ai::WhisperRequest::transcribe(encoded, record.language_code.clone());
+        let request = ai::WhisperRequest::transcribe(encoded, record.language_code.as_deref());
         self.run_whisper(config, &request).await
     }
 
@@ -4456,10 +4480,8 @@ impl TranscriptionJob {
         record: &JobRecord,
         config: &AppConfig,
         chunk_index: u32,
+        response: &ai::WhisperResponse,
     ) -> Option<GapRepairMode> {
-        if !config.gap_repair_enabled {
-            return None;
-        }
         if self.fake_ai_enabled(config) {
             let hooks = ai::parse_fake_hooks(record.language_code.as_deref());
             let rule = hooks.gap?;
@@ -4467,7 +4489,9 @@ impl TranscriptionJob {
                 .applies(chunk_index)
                 .then_some(GapRepairMode::Fake(rule));
         }
-        config.gap_repair_enabled.then_some(GapRepairMode::Real)
+        response
+            .repair_language(record.language_code.as_deref())
+            .map(GapRepairMode::Real)
     }
 
     /// One gap-repair model call: the window's frames with `vad_filter` on
@@ -4501,10 +4525,9 @@ impl TranscriptionJob {
                 );
                 serde_json::to_vec(&response).map_err(|error| error.to_string())
             }
-            GapRepairMode::Real => {
+            GapRepairMode::Real(language) => {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(audio);
-                let request =
-                    ai::WhisperRequest::with_vad(encoded, record.language_code.clone(), true);
+                let request = ai::WhisperRequest::with_vad(encoded, Some(language), true);
                 self.run_whisper(config, &request).await
             }
         }
@@ -4520,7 +4543,13 @@ impl TranscriptionJob {
         chunk: &job::ChunkRef,
         response_json: Vec<u8>,
     ) -> Vec<u8> {
-        let Some(mode) = self.gap_repair_mode(record, config, chunk.index) else {
+        if !config.gap_repair_enabled {
+            return response_json;
+        }
+        let Ok(mut response) = serde_json::from_slice::<ai::WhisperResponse>(&response_json) else {
+            return response_json;
+        };
+        let Some(mode) = self.gap_repair_mode(record, config, chunk.index, &response) else {
             return response_json;
         };
         let valid_span = chunk.valid_end_seconds - chunk.requested_start_seconds;
@@ -4535,10 +4564,6 @@ impl TranscriptionJob {
             return response_json;
         }
         let mut ledger = repair_budget::ledger(&current, chunk.index);
-        let mut response: ai::WhisperResponse = match serde_json::from_slice(&response_json) {
-            Ok(response) => response,
-            Err(_) => return response_json,
-        };
         let min_gap = config.gap_repair_min_gap_seconds;
         let initial_gaps = gap_repair::detect_gaps(&response, duration, min_gap);
         if initial_gaps.is_empty() {
@@ -4559,7 +4584,7 @@ impl TranscriptionJob {
             };
             let (window_bytes, actual): (&[u8], gap_repair::Window) = match &mode {
                 GapRepairMode::Fake(_) => (&[], window),
-                GapRepairMode::Real => match gap_repair::slice_frames(audio, &window) {
+                GapRepairMode::Real(_) => match gap_repair::slice_frames(audio, &window) {
                     Some(slice) => (
                         &audio[slice.byte_range],
                         gap_repair::Window {
@@ -4731,9 +4756,13 @@ impl TranscriptionJob {
             }
         }
         worker::console_log!(
-            "gap repair: job {} chunk {} calls={} seconds={:.2} words={} unfilled={}",
+            "gap repair: job {} chunk {} language={} calls={} seconds={:.2} words={} unfilled={}",
             record.job_id,
             chunk.index,
+            match mode {
+                GapRepairMode::Real(language) => language,
+                GapRepairMode::Fake(_) => "fake",
+            },
             report.calls,
             report.audio_seconds,
             report.words_filled,
@@ -5042,9 +5071,8 @@ struct ChunkOutcome {
     result: ChunkCallResult,
 }
 
-/// How gap repair serves its model calls for one chunk.
 enum GapRepairMode {
-    Real,
+    Real(&'static str),
     Fake(ai::FakeGapRule),
 }
 

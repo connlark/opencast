@@ -103,6 +103,28 @@ struct AnalysisUsageStoreTests {
         #expect(store.lastErrorMessage == nil)
     }
 
+    @Test("A resumed custom run adds only its newly reported cost to the new month")
+    func resumedCostAfterRollover() throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let clock = TestClock(october31Late)
+        let store = AnalysisUsageStore(now: { clock.now })
+        #expect(store.record(
+            provider: .custom, feature: .adDetection, inputTokens: 120, outputTokens: 20,
+            costUSD: 0.125, at: october31Late, runID: "custom", modelContext: context
+        ))
+        clock.now = november1Early
+        let reloaded = AnalysisUsageStore(now: { clock.now })
+        reloaded.load(modelContext: context)
+        #expect(reloaded.usage(for: .custom).lastRun?.costUSD == 0.125)
+        #expect(reloaded.usage(for: .custom).monthCostUSD == nil)
+        #expect(reloaded.record(
+            provider: .custom, feature: .adDetection, inputTokens: 120, outputTokens: 20,
+            costUSD: 0.375, at: november1Early, runID: "custom", modelContext: context
+        ))
+        #expect(reloaded.usage(for: .custom).monthCostUSD == 0.25)
+        #expect(reloaded.usage(for: .custom).lastRun?.costUSD == 0.375)
+    }
+
     @Test("Totals read zero once the UTC month turns, and the stored bucket stays")
     func rolloverIsAReadProjection() throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

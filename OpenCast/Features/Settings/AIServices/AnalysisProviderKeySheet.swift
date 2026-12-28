@@ -1,9 +1,8 @@
 import OpenCastAnalysis
 import OpenCastAnalysisProviders
+import SwiftData
 import SwiftUI
 
-/// The typed key lives only in the field's state: it becomes an `AnalysisProviderKey` only
-/// inside Test and Save, and is cleared after Save and on dismissal.
 struct AnalysisProviderKeySheet: View {
     @Environment(OpenCastAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
@@ -12,6 +11,7 @@ struct AnalysisProviderKeySheet: View {
 
     let provider: AnalysisProvider
 
+    @State private var custom = CustomEndpointEditor()
     @State private var draft = AnalysisKeyDraft()
     @State private var syncs = true
     @State private var test = AnalysisKeyTestState()
@@ -26,9 +26,20 @@ struct AnalysisProviderKeySheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                keySection
-                syncSection
-                actionsSection
+                if provider == .custom {
+                    CustomEndpointFields(draft: $custom.draft)
+                        .disabled(!custom.isLoaded)
+                    CustomEndpointTestSection(editor: custom)
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .foregroundStyle(.red)
+                    }
+                    syncSection
+                } else {
+                    keySection
+                    syncSection
+                    actionsSection
+                }
                 if presence.isSaved {
                     removeSection
                 }
@@ -47,7 +58,15 @@ struct AnalysisProviderKeySheet: View {
                 }
             }
         }
-        .onAppear(perform: loadSyncChoice)
+        .task {
+            syncs = savedSyncs ?? (provider != .custom)
+            if provider == .custom {
+                custom.load(from: appModel.analysisKeys)
+            }
+        }
+        .onChange(of: custom.draft.usesHTTP) { _, usesHTTP in
+            if usesHTTP { syncs = false }
+        }
         .onDisappear(perform: discardDraft)
         .onChange(of: draft) { _, _ in
             invalidateTestResult()
@@ -98,6 +117,7 @@ struct AnalysisProviderKeySheet: View {
     private var syncSection: some View {
         Section {
             Toggle(AIServicesCopy.syncToggle, isOn: $syncs)
+                .disabled(custom.draft.usesHTTP)
                 .accessibilityIdentifier("AI Services Sync Toggle")
 
             if appModel.analysisKeys.syncedCopyBesideLocalKey(for: provider) {
@@ -123,7 +143,11 @@ struct AnalysisProviderKeySheet: View {
                 }
             }
         } footer: {
-            Text(AIServicesCopy.syncFooter)
+            if custom.draft.usesHTTP {
+                Text("Saving removes any synced copy of your custom endpoint from your other devices.")
+            } else {
+                Text(AIServicesCopy.syncFooter)
+            }
         }
     }
 
@@ -186,6 +210,12 @@ struct AnalysisProviderKeySheet: View {
     }
 
     private var canSave: Bool {
+        if provider == .custom {
+            return custom.canSave(
+                syncChanged: savedSyncs != syncs,
+                needsTest: appModel.analysisKeys.customEndpointNeedsTest
+            )
+        }
         if hasDraft {
             return isDraftPlausible
         }
@@ -213,10 +243,6 @@ struct AnalysisProviderKeySheet: View {
     }
 
     // MARK: Actions
-
-    private func loadSyncChoice() {
-        syncs = savedSyncs ?? true
-    }
 
     private func pasteKey(_ pastedStrings: [String]) {
         guard let pasted = pastedStrings.first else {
@@ -272,7 +298,12 @@ struct AnalysisProviderKeySheet: View {
 
     private func save() {
         errorMessage = nil
-        // Save clears the result, and the answer must outlive that.
+        if provider == .custom {
+            if canSave, custom.save(to: appModel.analysisKeys, syncs: syncs) {
+                dismiss()
+            }
+            return
+        }
         let tested = test.tier
         invalidateTestResult()
         if hasDraft {
@@ -356,6 +387,7 @@ struct AnalysisProviderKeySheet: View {
     }
 
     private func discardDraft() {
+        custom.discard()
         invalidateTestResult()
         draft = AnalysisKeyDraft()
     }

@@ -10,6 +10,8 @@ nonisolated struct EpisodeAdAnalysisDocument: Codable, Sendable, Equatable {
     var transcriptSegmentCount: Int
     var transcriptState: EpisodeTranscriptState
     var model: String
+    var usesCustomEndpoint: Bool
+    var customEndpointID: UUID?
     var policy: String
     var policyRevision: String?
     var spans: [EpisodeAdAnalysisSpan]
@@ -17,6 +19,17 @@ nonisolated struct EpisodeAdAnalysisDocument: Codable, Sendable, Equatable {
     var usage: EpisodeAdAnalysisUsage?
     var createdAt: Date
     var updatedAt: Date
+
+    var isCustomAnalysis: Bool {
+        usesCustomEndpoint || model == "custom" || customEndpointID != nil
+    }
+
+    func allowsAutoSkip(customAutoSkipID: UUID?) -> Bool {
+        if let customEndpointID {
+            return customEndpointID == customAutoSkipID
+        }
+        return !isCustomAnalysis
+    }
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion
@@ -28,6 +41,8 @@ nonisolated struct EpisodeAdAnalysisDocument: Codable, Sendable, Equatable {
         case transcriptSegmentCount
         case transcriptState
         case model
+        case usesCustomEndpoint
+        case customEndpointID
         case policy
         case policyRevision
         case spans
@@ -53,7 +68,9 @@ nonisolated struct EpisodeAdAnalysisDocument: Codable, Sendable, Equatable {
         usage: EpisodeAdAnalysisUsage?,
         createdAt: Date,
         updatedAt: Date,
-        policyRevision: String? = nil
+        policyRevision: String? = nil,
+        usesCustomEndpoint: Bool = false,
+        customEndpointID: UUID? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.episodeID = episodeID
@@ -64,6 +81,8 @@ nonisolated struct EpisodeAdAnalysisDocument: Codable, Sendable, Equatable {
         self.transcriptSegmentCount = transcriptSegmentCount
         self.transcriptState = transcriptState
         self.model = model
+        self.usesCustomEndpoint = usesCustomEndpoint
+        self.customEndpointID = customEndpointID
         self.policy = policy
         self.policyRevision = policyRevision
         self.spans = spans
@@ -87,6 +106,8 @@ nonisolated struct EpisodeAdAnalysisDocument: Codable, Sendable, Equatable {
             forKey: .transcriptState
         ) ?? .completed
         model = try container.decode(String.self, forKey: .model)
+        usesCustomEndpoint = try container.decodeIfPresent(Bool.self, forKey: .usesCustomEndpoint) ?? false
+        customEndpointID = try container.decodeIfPresent(UUID.self, forKey: .customEndpointID)
         policy = try container.decode(String.self, forKey: .policy)
         policyRevision = try container.decodeIfPresent(String.self, forKey: .policyRevision)
         spans = try container.decode([EpisodeAdAnalysisSpan].self, forKey: .spans)

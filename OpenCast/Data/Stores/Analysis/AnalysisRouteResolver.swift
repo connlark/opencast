@@ -146,7 +146,7 @@ final class AnalysisRouteResolver {
         let choice = storedChoice(.playlistBuilder)
         let pick: KeyedEntry<AnalysisModelEntry>?
         do {
-            pick = try keyedEntry(stored: choice?.provider) { provider in
+            pick = try keyedEntry(for: .playlistBuilder, snapshot: snapshot, stored: choice?.provider) { provider, _ in
                 AnalysisProviderSelectionStore.effectiveModel(for: .playlistBuilder, provider: provider, stored: choice, snapshot: snapshot)
             }
         } catch {
@@ -169,9 +169,12 @@ final class AnalysisRouteResolver {
         let choice = storedChoice(feature)
         let pick: KeyedEntry<AnalysisRoutePolicy>?
         do {
-            pick = try keyedEntry(stored: choice?.provider) { provider in
-                Self.directPolicy(feature: feature, provider: provider, stored: choice, snapshot: snapshot)
+            pick = try keyedEntry(for: feature, snapshot: snapshot, stored: choice?.provider) { provider, key in
+                Self.directPolicy(feature: feature, provider: provider, stored: choice, snapshot: snapshot, key: key)
             }
+            if let pick, pick.provider == .custom { try keys.requireCustomTest(for: pick.key) }
+        } catch AnalysisProviderKeyStoreError.customEndpointNeedsTest {
+            return .keyRequired(.customEndpointNeedsTest, feature: feature)
         } catch {
             return .keyRequired(.keychainUnreadable, feature: feature)
         }
@@ -184,7 +187,8 @@ final class AnalysisRouteResolver {
             policy: pick.entry,
             key: pick.key,
             resumingRunID: nil,
-            trialExchange: nil
+            trialExchange: nil,
+            customEndpointID: pick.provider == .custom && feature == .adDetection ? keys.customEndpointID : nil
         )
     }
 
@@ -194,17 +198,17 @@ final class AnalysisRouteResolver {
     /// read throws, never "no key", unless the stored choice read a key; `nil` means no provider
     /// with an entry holds one.
     private func keyedEntry<Entry>(
+        for feature: AnalysisFeature,
+        snapshot: AnalysisPolicySnapshot,
         stored: AnalysisProvider?,
-        entry: (AnalysisProvider) -> Entry?
+        entry: (AnalysisProvider, AnalysisProviderKey) -> Entry?
     ) throws(AnalysisProviderKeyStoreError) -> KeyedEntry<Entry>? {
         var eligible: [KeyedEntry<Entry>] = []
         var failure: AnalysisProviderKeyStoreError?
         for provider in AnalysisProvider.allCases {
-            guard let providerEntry = entry(provider) else {
-                continue
-            }
+            guard snapshot.modelEntry(for: feature, provider: provider) != nil else { continue }
             do throws(AnalysisProviderKeyStoreError) {
-                if let key = try keys.key(for: provider) {
+                if let key = try keys.key(for: provider), let providerEntry = entry(provider, key) {
                     eligible.append((provider, key, providerEntry))
                 }
             } catch {
@@ -225,25 +229,30 @@ final class AnalysisRouteResolver {
         switch record.route {
         case .direct:
             let model = AnalysisModelIdentity(provider: record.provider, modelID: record.modelID)
-            guard let routePolicy = Self.directPolicy(feature: record.feature, model: model, snapshot: snapshot),
-                  Self.matches(record, routePolicy)
-            else {
-                return nil
-            }
-            let key: AnalysisProviderKey?
+            let key: AnalysisProviderKey
             do {
-                key = try keys.key(for: record.provider)
+                guard let current = try keys.key(for: record.provider) else { return nil }
+                key = current
+                if record.provider == .custom {
+                    try keys.requireCustomTest(for: current)
+                    guard record.matchesCustomCredential(current.digest) else { return nil }
+                }
+            } catch AnalysisProviderKeyStoreError.customEndpointNeedsTest {
+                return .keyRequired(.customEndpointNeedsTest, feature: record.feature)
             } catch {
                 return .keyRequired(.keychainUnreadable, feature: record.feature)
             }
-            guard let key else { return nil }
+            guard let routePolicy = Self.directPolicy(feature: record.feature, model: model, snapshot: snapshot, key: key),
+                  Self.matches(record, routePolicy)
+            else { return nil }
             return AnalysisRouteResolution(
                 feature: record.feature,
                 route: .direct(provider: record.provider),
                 policy: routePolicy,
                 key: key,
                 resumingRunID: record.id,
-                trialExchange: nil
+                trialExchange: nil,
+                customEndpointID: record.customEndpointID
             )
         case .trial:
             guard let routePolicy = Self.trialPolicy(feature: record.feature, snapshot: snapshot),
@@ -275,18 +284,28 @@ final class AnalysisRouteResolver {
         feature: AnalysisFeature,
         provider: AnalysisProvider,
         stored: AnalysisProviderSelectionStore.StoredChoice? = nil,
-        snapshot: AnalysisPolicySnapshot
+        snapshot: AnalysisPolicySnapshot,
+        key: AnalysisProviderKey? = nil
     ) -> AnalysisRoutePolicy? {
         AnalysisProviderSelectionStore.effectiveModel(for: feature, provider: provider, stored: stored, snapshot: snapshot)
-            .flatMap { directPolicy(feature: feature, model: $0.identity, snapshot: snapshot) }
+            .flatMap { directPolicy(feature: feature, model: $0.identity, snapshot: snapshot, key: key) }
     }
 
     nonisolated static func directPolicy(
         feature: AnalysisFeature,
         model: AnalysisModelIdentity,
-        snapshot: AnalysisPolicySnapshot
+        snapshot: AnalysisPolicySnapshot,
+        key: AnalysisProviderKey? = nil
     ) -> AnalysisRoutePolicy? {
-        switch feature {
+        if model.provider == .custom {
+            guard let endpoint = key?.customEndpoint else { return nil }
+            return switch feature {
+            case .adDetection: endpoint.adDetection(in: snapshot).map(AnalysisRoutePolicy.adDetection)
+            case .chaptersSummary: endpoint.chaptersSummary(in: snapshot).map(AnalysisRoutePolicy.chaptersSummary)
+            case .playlistBuilder: nil
+            }
+        }
+        return switch feature {
         case .adDetection: snapshot.adDetection(model: model).map(AnalysisRoutePolicy.adDetection)
         case .chaptersSummary: snapshot.chaptersSummary(model: model).map(AnalysisRoutePolicy.chaptersSummary)
         case .playlistBuilder: nil

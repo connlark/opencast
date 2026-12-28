@@ -2,7 +2,6 @@ import CryptoKit
 import OpenCastAnalysis
 import Foundation
 
-/// No textual or reflected form shows the key, and it goes only to its provider's pinned host.
 public struct AnalysisProviderKey: Sendable {
     let value: String
 
@@ -12,16 +11,24 @@ public struct AnalysisProviderKey: Sendable {
         self.value = trimmed
     }
 
+    init(serializedCredential: String) {
+        value = serializedCredential
+    }
+
+    private var secrets: [String] {
+        customEndpoint?.secrets ?? [value]
+    }
+
     public func safeLine(_ text: String) -> String {
-        RedactingLogger.safeLine(text, secrets: [value])
+        RedactingLogger.safeLine(text, secrets: secrets)
     }
 
     public func safeRecording(_ text: String) -> AnalysisSafeRecording {
-        RedactingLogger.safeRecording(text, secrets: [value])
+        RedactingLogger.safeRecording(text, secrets: secrets)
     }
 
     public func safeRecording(_ value: JSONValue) -> AnalysisSafeRecording {
-        RedactingLogger.safeRecording(value, secrets: [self.value])
+        RedactingLogger.safeRecording(value, secrets: secrets)
     }
 
     public func verifiedRecording(_ value: JSONValue) -> AnalysisSafeRecording {
@@ -29,7 +36,7 @@ public struct AnalysisProviderKey: Sendable {
     }
 
     public var verifier: SecretVerifier {
-        SecretVerifier(secrets: [value])
+        SecretVerifier(secrets: secrets)
     }
 
     /// Only for persisting the key in the Keychain. Not a confinement boundary: whatever `body`

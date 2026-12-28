@@ -22,11 +22,12 @@ struct TranscriptAdAnalysisBanner: View {
                 )
                 .font(.footnote)
                 .foregroundStyle(.orange)
-                if let message = record.errorMessage {
+                if let message = record.failureKind?.passUsesCardCopy == true
+                    ? EpisodePipelineState.analysisFailedMessage(for: record.failureKind) : record.errorMessage {
                     Text(message)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(record.failureKind?.passUsesCardCopy == true ? nil : 2)
                 }
             }
             .padding(.vertical, 4)

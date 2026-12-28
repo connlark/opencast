@@ -112,7 +112,7 @@ nonisolated struct PlaylistBuilderEvaluationCaseFile: Decodable, Sendable {
         guard let requests = attempt.requests else { throw .missing("requests") }
         guard let budget = attempt.inputBudgetTokens, budget > 0 else { throw .missing("input budget") }
         guard let outputCap = attempt.maxOutputTokens, outputCap > 0 else { throw .missing("output cap") }
-        guard let provider = AnalysisProvider(rawValue: providerName) else {
+        guard let provider = AnalysisProvider(rawValue: providerName), provider != .custom else {
             throw .unknownProvider(providerName)
         }
         guard reservation == launchReservation else {

@@ -28,6 +28,8 @@ enum AIServicesPreviewSamples {
         switch provider {
         case .google:
             AnalysisProviderKey(["AIza", "PreviewSampleOnly", "0000000000000000"].joined())
+        case .custom:
+            nil
         case .openai:
             AnalysisProviderKey(["sk-", "preview-", "sample-only-0123456789"].joined())
         }

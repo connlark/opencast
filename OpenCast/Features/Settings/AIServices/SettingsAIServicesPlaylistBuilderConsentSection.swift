@@ -11,7 +11,9 @@ struct SettingsAIServicesPlaylistBuilderConsentSection: View {
     var body: some View {
         if appModel.isPlaylistBuilderEligible {
             let consent = appModel.playlistBuilderConsent
-            let providers = AnalysisProvider.allCases.filter { consent.isGranted($0) || withdrawnHere.contains($0) }
+            let providers = AnalysisProvider.allCases.filter {
+                $0 != .custom && (consent.isGranted($0) || withdrawnHere.contains($0))
+            }
             if !providers.isEmpty {
                 Section {
                     Text(AIServicesCopy.playlistBuilderConsentLine)

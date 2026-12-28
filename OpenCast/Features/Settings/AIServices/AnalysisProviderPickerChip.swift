@@ -13,17 +13,17 @@ struct AnalysisProviderPickerChip: View {
             Menu {
                 Picker(AIServicesCopy.pickerLabel(feature), selection: binding(selected: selection.identity)) {
                     ForEach(options, id: \.identity) { option in
-                        Text(option.label)
+                        Text(title(for: option))
                             .tag(option.identity)
                     }
                 }
             } label: {
-                AnalysisProviderChipLabel(title: selection.label, isInteractive: true)
+                AnalysisProviderChipLabel(title: title(for: selection), isInteractive: true)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .accessibilityLabel(AIServicesCopy.pickerLabel(feature))
-            .accessibilityValue(selection.label)
+            .accessibilityValue(title(for: selection))
             .accessibilityInputLabels([AIServicesCopy.pickerLabel(feature), selection.label])
             .accessibilityIdentifier("AI Services Picker \(feature.rawValue)")
         } else {
@@ -33,6 +33,10 @@ struct AnalysisProviderPickerChip: View {
                 .accessibilityValue(AIServicesCopy.noKey)
                 .accessibilityIdentifier("AI Services Picker \(feature.rawValue)")
         }
+    }
+
+    private func title(for entry: AnalysisModelEntry) -> String {
+        entry.provider == .custom ? "Custom · Untested" : entry.label
     }
 
     /// Re-picking the checked model calls `onSelect` too, which makes the

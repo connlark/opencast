@@ -1245,6 +1245,24 @@ describe("remote transcription dev lane", () => {
     expect((await bootstrapBalance()).balance.available_seconds).toBe(GRANT - 1500);
   });
 
+  it("releases the reservation when a saved model response has null word timings", async () => {
+    const before = (await bootstrapBalance()).balance;
+    const job = await createJob({
+      clientRequestId: "null-word-timings",
+      episodeId: "episode-null-words",
+      durationSeconds: 90,
+    });
+    await env.TRANSCRIPTION_AUDIO.put(
+      `responses/${job.job_id}/0.json`,
+      JSON.stringify({ segments: [{ start: 0, end: 2, text: "話", words: null }] }),
+    );
+    await reportSource(job.job_id, await deviceIdentity(90));
+    const failed = await waitForState(job.job_id, ["failed"]);
+    expect(failed.job.error.code).toBe("transcription_failed");
+    expect((await bootstrapBalance()).balance).toEqual(before);
+    await expectJobStorageEmpty(job.job_id);
+  });
+
   it("expires waiting_for_device_source at its deadline", async () => {
     const job = await createJob({
       clientRequestId: "e2e-deadline-1",
@@ -1533,6 +1551,7 @@ describe("remote transcription dev lane", () => {
         schema_version: 1,
       })
     ).json();
+    expect(payload.result.language_code).toBe("en");
     const words = payload.result.segments.flatMap((segment) => segment.words);
     const texts = words.map(({ text }) => text);
     expect(texts).toEqual(["remote", "repair0", "repair1", "transcription", "chunk0"]);

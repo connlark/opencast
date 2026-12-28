@@ -37,12 +37,13 @@ nonisolated struct EpisodeDiagnosticsZoneMatrix: Sendable, Equatable {
     static func make(
         document: EpisodeAdAnalysisDocument,
         bases: [DurationBasis],
+        customAutoSkipID: UUID? = nil,
         installedAutoSkipZones: [PlaybackSkipZone]?
     ) -> EpisodeDiagnosticsZoneMatrix {
         let columns = bases.map { basis in
-            let tiers = EpisodeAdAnalysisZoneMapper.zoneTiers(for: document, duration: basis.duration)
+            let tiers = EpisodeAdAnalysisZoneMapper.zoneTiers(for: document, duration: basis.duration, customAutoSkipID: customAutoSkipID)
             let outcomes = document.spans.map { span in
-                spanOutcome(for: span, in: document, duration: basis.duration, tiers: tiers)
+                spanOutcome(for: span, in: document, duration: basis.duration, customAutoSkipID: customAutoSkipID, tiers: tiers)
             }
             return Column(
                 basis: basis,
@@ -60,12 +61,13 @@ nonisolated struct EpisodeDiagnosticsZoneMatrix: Sendable, Equatable {
         for span: EpisodeAdAnalysisSpan,
         in document: EpisodeAdAnalysisDocument,
         duration: TimeInterval?,
+        customAutoSkipID: UUID?,
         tiers: EpisodeAdAnalysisZoneTiers
     ) -> SpanOutcome {
         var soloDocument = document
         soloDocument.spans = [span]
-        let soloTiers = EpisodeAdAnalysisZoneMapper.zoneTiers(for: soloDocument, duration: duration)
-        let isAutoSkip = span.confidence >= EpisodeAdAnalysisZoneMapper.autoSkipConfidenceFloor
+        let soloTiers = EpisodeAdAnalysisZoneMapper.zoneTiers(for: soloDocument, duration: duration, customAutoSkipID: customAutoSkipID)
+        let isAutoSkip = document.allowsAutoSkip(customAutoSkipID: customAutoSkipID) && span.confidence >= EpisodeAdAnalysisZoneMapper.autoSkipConfidenceFloor
         let soloZone = (isAutoSkip ? soloTiers.autoSkip : soloTiers.displayOnly).first
 
         guard let soloZone else {

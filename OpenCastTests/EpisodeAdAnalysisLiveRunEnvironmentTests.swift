@@ -21,7 +21,8 @@ struct EpisodeAdAnalysisLiveRunEnvironmentTests {
 
     private func makeEnvironment(
         _ stack: AnalysisRouteResolverTests.Stack,
-        keyTier: AnalysisKeyTierStore = AnalysisKeyTierStore()
+        keyTier: AnalysisKeyTierStore = AnalysisKeyTierStore(),
+        client: CapturingAnalysisHTTPClient = CapturingAnalysisHTTPClient()
     ) -> EpisodeAdAnalysisLiveRunEnvironment {
         let policy = AnalysisPolicySnapshotStore.fixed(stack.snapshot)
         return EpisodeAdAnalysisLiveRunEnvironment(
@@ -30,7 +31,7 @@ struct EpisodeAdAnalysisLiveRunEnvironmentTests {
                 policy: policy,
                 runs: stack.runs,
                 keys: stack.keys.storage,
-                client: CapturingAnalysisHTTPClient()
+                client: client
             ),
             runs: stack.runs,
             usage: AnalysisUsageStore(),
@@ -40,6 +41,39 @@ struct EpisodeAdAnalysisLiveRunEnvironmentTests {
             presentKeyRequired: { _ in },
             holdsContinuedProcessingCard: { false }
         )
+    }
+
+    @Test("A custom ad run saves its origin and reports the quoted OpenRouter cost")
+    func customAdRun() async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let stack = AnalysisRouteResolverTests.Stack(effective: .custom)
+        let endpoint = try CustomAnalysisEndpoint(
+            baseURL: CustomAnalysisEndpoint.openRouterBaseURL, key: AnalysisRouteResolverTests.openAIKey, modelID: "vendor/model"
+        )
+        try stack.keys.save(endpoint, syncs: false)
+        let endpointID = try #require(stack.keys.customEndpointID)
+        let response = #"""
+        {"choices":[{"message":{"role":"assistant","content":"{\"spans\":[]}"},"finish_reason":"stop"}],
+         "usage":{"prompt_tokens":100,"completion_tokens":8,"cost":0.00013}}
+        """#
+        let client = CapturingAnalysisHTTPClient(status: 200, body: response)
+        let store = EpisodeAdAnalysisStore(
+            client: UnpolledAdAnalysisClient(),
+            fileStore: EpisodeAdAnalysisFileStore(baseDirectory: stack.runs.directory.appending(path: "ads")),
+            runEnvironment: makeEnvironment(stack, client: client)
+        )
+        let transcript = TranscriptRecapTestFixtures.document(segments: TranscriptRecapTestFixtures.segments(count: 2))
+        store.startAnalysis(transcript: transcript, modelContext: context)
+        try #require(await waitUntil { !store.hasActiveJob })
+
+        let document = try #require(store.document(for: transcript.episodeID))
+        #expect(document.usesCustomEndpoint)
+        #expect(document.customEndpointID == endpointID)
+        #expect(document.model == "custom")
+        let usage = AnalysisUsageStore()
+        usage.load(modelContext: context)
+        #expect(usage.usage(for: .custom).monthCostUSD == 0.00013)
+        #expect(client.sent.count == 1)
     }
 
     @Test("Before the date a service out of reach closes the window and leaves the date alone")

@@ -670,17 +670,14 @@ private final class Harness {
                 return transport.observing(observer)
             },
             session: session,
-            recordUsage: { [unowned self] provider, input, output, runID, modelContext in
-                usage.append(UsageCall(provider: provider, input: input, output: output, runID: runID))
-                return usageStore?.record(
-                    provider: provider,
-                    feature: .chaptersSummary,
-                    inputTokens: input,
-                    outputTokens: output,
-                    at: .now,
-                    runID: runID,
-                    modelContext: modelContext
-                ) ?? true
+            recordUsage: { [unowned self] run, modelContext in
+                usage.append(UsageCall(
+                    provider: run.provider,
+                    input: Int(clamping: run.inputTokens),
+                    output: Int(clamping: run.outputTokens),
+                    runID: run.id
+                ))
+                return usageStore?.record(run, modelContext: modelContext) ?? true
             },
             presentKeyRequired: { [unowned self] reason in
                 presented.append(reason)

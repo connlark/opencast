@@ -36,7 +36,8 @@ final class EpisodeAdAnalysisSectionModel {
         let runningStamp = appModel.adAnalyses.isRunning(for: episodeID) ? "active" : "idle"
         let downloadStamp = appModel.downloads.record(for: episodeID)
             .map { "\($0.state.rawValue):\($0.sourceFileSHA256)" } ?? "none"
-        return "\(episodeID)|\(transcriptStamp)|\(analysisStamp)|\(runningStamp)|\(downloadStamp)"
+        let customAutoSkip = appModel.analysisKeys.customAutoSkipID?.uuidString ?? "off"
+        return "\(episodeID)|\(transcriptStamp)|\(analysisStamp)|\(runningStamp)|\(downloadStamp)|\(customAutoSkip)"
     }
 
     /// A re-keyed task must never render the previous episode's state before its own load lands.
@@ -145,7 +146,8 @@ final class EpisodeAdAnalysisSectionModel {
         if state.hasCurrentCompletedAnalysis, let analysisDocument {
             zoneTiers = EpisodeAdAnalysisZoneMapper.zoneTiers(
                 for: analysisDocument,
-                duration: transcriptDocument.audioDuration
+                duration: transcriptDocument.audioDuration,
+                customAutoSkipID: appModel.analysisKeys.customAutoSkipID
             )
         } else {
             zoneTiers = .empty

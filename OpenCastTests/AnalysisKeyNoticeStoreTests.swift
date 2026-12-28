@@ -104,7 +104,7 @@ struct AnalysisKeyNoticeStoreTests {
     @Test("On or after the date the sheet states a count only when the status is known")
     func sheetFromTheDate() {
         let trial = AnalysisPolicyBundle.baked.trial
-        let tail = "the two features use an API key from Google or OpenAI that you add in Settings › AI Services, and that provider bills you for what you use."
+        let tail = "the two features use an API key for Google, OpenAI or a custom endpoint that you add in Settings › AI Services, and that provider bills you for what you use."
 
         let known = AnalysisKeyNoticeStore(trialStatus: .unitsLeft(3)).sheetCopy(trial: trial, now: trial.startsAt)
         #expect(known.title == "Ad detection and Chapters & Summary use your own key")
@@ -115,7 +115,7 @@ struct AnalysisKeyNoticeStoreTests {
             == ["This install has 1 free analysis left. After that, \(tail)"])
         for used: AnalysisTrialStatus in [.unitsLeft(0), .exhausted] {
             #expect(AnalysisKeyNoticeStore(trialStatus: used).sheetCopy(trial: trial, now: trial.startsAt).paragraphs
-                == ["This install has used its free analyses. The two features now use an API key from Google or OpenAI that you add in Settings › AI Services, and that provider bills you for what you use."])
+                == ["This install has used its free analyses. The two features now use an API key for Google, OpenAI or a custom endpoint that you add in Settings › AI Services, and that provider bills you for what you use."])
         }
 
         for status: AnalysisTrialStatus? in [nil, .notStarted] {

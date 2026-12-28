@@ -6,7 +6,8 @@ nonisolated extension AnalysisPolicySnapshot {
     }
 
     func modelEntry(for feature: AnalysisFeature, provider: AnalysisProvider) -> AnalysisModelEntry? {
-        switch feature {
+        if provider == .custom { return customModel(for: feature) }
+        return switch feature {
         case .adDetection:
             adDetection(provider: provider)?.model
         case .chaptersSummary:

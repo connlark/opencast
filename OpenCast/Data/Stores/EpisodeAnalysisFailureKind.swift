@@ -17,6 +17,9 @@ nonisolated enum EpisodeAnalysisFailureKind: String, CaseIterable {
     /// Free tier, and the run exceeds the trial's run bound; waiting does not help.
     case providerFreeTierRunBound
     case providerUnavailable
+    case localNetworkDenied
+    case noMatchingProvider
+    case customEndpointNeedsTest
     /// One case per `AnalysisKeyRequiredReason`, so the reason survives a relaunch.
     case keyRequiredNoKey
     case keyRequiredTrialExhausted
@@ -33,6 +36,7 @@ nonisolated enum EpisodeAnalysisFailureKind: String, CaseIterable {
         case .trialRunBound: .keyRequiredTrialRunBound
         case .proxyUnavailable: .keyRequiredProxyUnavailable
         case .keychainUnreadable: .keyRequiredKeychainUnreadable
+        case .customEndpointNeedsTest: .customEndpointNeedsTest
         }
     }
 
@@ -45,6 +49,7 @@ nonisolated enum EpisodeAnalysisFailureKind: String, CaseIterable {
         case .capExceeded, .serviceUnavailable, .timedOut, .interrupted, .validationExhausted,
              .providerRejectedKey, .providerLimited, .providerDailyLimit, .providerFreeTier,
              .providerFreeTierRetry, .providerFreeTierRunBound, .providerUnavailable,
+             .localNetworkDenied, .noMatchingProvider, .customEndpointNeedsTest,
              .keyRequiredNoKey, .keyRequiredTrialExhausted, .keyRequiredTrialPaused,
              .keyRequiredTrialRunBound, .keyRequiredProxyUnavailable, .keyRequiredKeychainUnreadable:
             true
@@ -59,9 +64,11 @@ nonisolated enum EpisodeAnalysisFailureKind: String, CaseIterable {
         case .keyRequiredTrialRunBound: .trialRunBound
         case .keyRequiredProxyUnavailable: .proxyUnavailable
         case .keyRequiredKeychainUnreadable: .keychainUnreadable
+        case .customEndpointNeedsTest: .customEndpointNeedsTest
         case .generic, .capExceeded, .insufficientSeconds, .serviceUnavailable, .timedOut, .interrupted,
              .validationExhausted, .providerRejectedKey, .providerLimited, .providerDailyLimit,
-             .providerFreeTier, .providerFreeTierRetry, .providerFreeTierRunBound, .providerUnavailable:
+             .providerFreeTier, .providerFreeTierRetry, .providerFreeTierRunBound, .providerUnavailable,
+             .localNetworkDenied, .noMatchingProvider:
             nil
         }
     }

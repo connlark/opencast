@@ -522,7 +522,7 @@ class FakeHTTP:
         self.requests.append(
             {
                 "url": request.full_url,
-                "headers": sorted(k.lower() for k in request.headers),
+                "headers": sorted(k.lower() for k, _ in request.header_items()),
                 "body": json.loads(request.data) if request.data else None,
             }
         )

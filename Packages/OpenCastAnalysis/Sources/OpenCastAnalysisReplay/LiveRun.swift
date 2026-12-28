@@ -4,6 +4,7 @@ import OpenCastAnalysisProviders
 
 struct LiveRun {
     let arguments: Arguments
+    let snapshot = AnalysisPolicySnapshot(bundle: .baked, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
 
     var provider: AnalysisProvider {
         get throws(AnalysisReplay.InputError) {
@@ -18,7 +19,13 @@ struct LiveRun {
     func entry(feature: AnalysisFeature) throws(AnalysisReplay.InputError) -> AnalysisModelEntry {
         let provider = try provider
         let modelID = try arguments.required("model")
-        let snapshot = AnalysisPolicySnapshot(bundle: .baked, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
+        if provider == .custom {
+            guard var entry = snapshot.customModel(for: feature) else {
+                throw AnalysisReplay.InputError(description: "custom endpoints are unavailable for this feature")
+            }
+            if let thinking = arguments.options["thinking"] { entry.thinking = thinking }
+            return entry
+        }
         var entry = snapshot.modelEntries(for: feature, provider: provider).first { $0.modelID == modelID }
             ?? (feature == .adDetection ? AnalysisModelEntry.serviceAdDetection : AnalysisModelEntry.serviceChaptersSummary)
         entry.provider = provider
@@ -49,31 +56,53 @@ struct LiveRun {
     func context(entry: AnalysisModelEntry, feature: String) throws -> Context {
         let out = URL(filePath: try arguments.required("out"), directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        let key = try key()
+        let rawKey = try key()
         let provider = try provider
-        guard let endpoint = AnalysisPolicyBundle.baked.providers[provider] else {
-            throw AnalysisReplay.InputError(description: "no endpoint for \(provider.rawValue)")
+        let custom: CustomAnalysisEndpoint?
+        var billedModel = entry
+        if provider == .custom {
+            let model = try arguments.required("model")
+            guard rawKey.verifier.verifyAppText(model) == .clean else {
+                throw AnalysisReplay.InputError(description: "invalid model identifier")
+            }
+            custom = try CustomAnalysisEndpoint(
+                baseURL: arguments.required("base-url"), key: rawKey, modelID: model, thinking: entry.thinking,
+                denyDataCollection: arguments.flags.contains("deny-data-collection")
+            )
+            billedModel.modelID = model
+            if feature == "key_test" { billedModel.maxOutputTokens = 1024 }
+        } else {
+            custom = nil
         }
+        let key = custom?.credential ?? rawKey
         let hook = arguments.options["spend-hook"].map { SpendHook(executable: URL(filePath: $0)) }
         let client = try RecordingHTTPClient(
             inner: URLSessionAnalysisHTTPClient(),
             directory: out,
             provider: provider,
-            model: entry,
+            model: billedModel,
             key: key,
             hook: hook,
             maxGenerateSends: Int(arguments.options["max-sends"] ?? "") ?? 16,
             context: [
-                "provider": provider.rawValue, "feature": feature,
+                "provider": custom?.isOpenRouter == true ? "openrouter" : provider.rawValue, "feature": feature,
                 "fixture": arguments.options["fixture"].map { URL(filePath: $0).lastPathComponent } ?? "",
                 "out": out.lastPathComponent,
             ]
         )
         let sends = AnalysisProviderSendLog()
         let logger = RedactingLogger(subsystem: nil, sink: FileLogSink(out.appending(path: "transport.log")))
-        let transport: any AnalysisKeyedTransport = provider == .google
-            ? try GeminiAnalysisTransport(endpoint: endpoint, key: key, client: client, observer: sends, logger: logger)
-            : try OpenAIAnalysisTransport(endpoint: endpoint, key: key, client: client, observer: sends, logger: logger)
+        let transport: any AnalysisKeyedTransport
+        if let custom {
+            transport = CustomAnalysisTransport(endpoint: custom, client: client, observer: sends, logger: logger)
+        } else {
+            guard let endpoint = snapshot.bundle.providers[provider] else {
+                throw AnalysisReplay.InputError(description: "no endpoint for \(provider.rawValue)")
+            }
+            transport = provider == .google
+                ? try GeminiAnalysisTransport(endpoint: endpoint, key: key, client: client, observer: sends, logger: logger)
+                : try OpenAIAnalysisTransport(endpoint: endpoint, key: key, client: client, observer: sends, logger: logger)
+        }
         return Context(out: out, key: key, client: client, transport: transport, sends: sends)
     }
 
@@ -90,6 +119,9 @@ struct LiveRun {
 
     func live() async throws -> JSONValue {
         let featureName = try arguments.required("feature")
+        guard featureName == "ads" || featureName == "chapters" else {
+            throw AnalysisReplay.InputError(description: "expected ads or chapters")
+        }
         let fixturePath = try arguments.required("fixture")
         let fixture = try readJSON(fixturePath)
         let feature: AnalysisFeature = featureName == "ads" ? .adDetection : .chaptersSummary
@@ -103,7 +135,7 @@ struct LiveRun {
         switch feature {
         case .adDetection:
             let request = try AdAnalysisRequest(json: fixture)
-            let policy = AdDetectionAnalysisPolicy.service.with(model: entry)
+            let policy = context.key.customEndpoint?.adDetection(in: snapshot) ?? AdDetectionAnalysisPolicy.service.with(model: entry)
             let window = AdWindowing.windows(of: request, policy: policy.settings).first ?? request
             let payload = AdCanonicalPayload.payload(window, policy: policy.settings, maxOutputTokens: entry.maxOutputTokens, thinking: entry.thinking)
             let count = await context.transport.countTokens(feature: feature, model: entry, payload: payload, thinking: entry.thinking)
@@ -111,7 +143,7 @@ struct LiveRun {
             outcome = await runner.detectAds(request, policy: policy)
         case .chaptersSummary:
             let request = try TranscriptAnalysisRequest(json: fixture)
-            let policy = ChaptersSummaryAnalysisPolicy.service.with(model: entry)
+            let policy = context.key.customEndpoint?.chaptersSummary(in: snapshot) ?? ChaptersSummaryAnalysisPolicy.service.with(model: entry)
             guard case .success(let prepared) = ChaptersPreparation.prepare(request, policy: policy.settings) else {
                 throw AnalysisReplay.InputError(description: "transcript too long")
             }
@@ -171,11 +203,7 @@ struct LiveRun {
             JSONMember("exchange_s", .double(RecordingHTTPClient.milliseconds(send.exchangeSeconds))),
         ]
         if let usage = send.usage {
-            members.append(JSONMember("usage", .object([
-                "input": .number(.unsigned(usage.input)), "cached": .number(.unsigned(usage.cached)),
-                "write": .number(.unsigned(usage.write)), "output": .number(.unsigned(usage.output)),
-                "reasoning": .number(.unsigned(usage.reasoning)),
-            ])))
+            members.append(JSONMember("usage", RecordingHTTPClient.usageValue(usage)))
         }
         return .object(members)
     }

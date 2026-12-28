@@ -90,6 +90,12 @@ def sends(record, responses, seen, strict, segments, answers):
             errors.append(f"{stage} request differs from fixture")
         if adapter.provider == "gemini":
             thinking = request.get("generationConfig", {}).get("thinkingConfig", {}).get("thinkingLevel")
+        elif adapter.provider == "openrouter":
+            wire_path = path.with_name("wire-request.json")
+            wire = json.loads(wire_path.read_bytes()) if wire_path.exists() else {}
+            thinking = wire.get("reasoning_effort")
+            if not request or wire != adapter.build(request, thinking, request["generationConfig"]["maxOutputTokens"]):
+                errors.append(f"{stage} wrong OpenRouter wire request")
         else:
             thinking = (reply.get("reasoning") or {}).get("effort")
         if not thinking or thinking != summary.get("thinking"):

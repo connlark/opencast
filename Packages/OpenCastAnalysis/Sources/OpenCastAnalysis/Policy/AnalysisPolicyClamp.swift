@@ -141,7 +141,7 @@ public enum AnalysisPolicyClamp {
         var providers: Set<AnalysisProvider> = []
         for (index, entry) in defaults.enumerated() {
             let entryPath = "\(boundsPath)[\(index)]"
-            guard providers.insert(entry.provider).inserted else {
+            guard entry.provider != .custom, providers.insert(entry.provider).inserted else {
                 throw .outOfBounds(field: "\(entryPath).provider")
             }
             try validate(entry, entryPath: entryPath, boundsPath: boundsPath)
@@ -211,7 +211,8 @@ public enum AnalysisPolicyClamp {
         }
         for (provider, endpoint) in bundle.providers {
             let path = "providers.\(provider.rawValue)"
-            guard httpsHost(endpoint.baseURL) == provider.pinnedHost else {
+            guard let host = provider.pinnedHost else { throw .outOfBounds(field: path) }
+            guard httpsHost(endpoint.baseURL) == host else {
                 throw .outOfBounds(field: "\(path).base_url")
             }
             let expectedAuth: AnalysisProviderEndpoint.Auth = provider == .google ? .googleAPIKey : .bearer

@@ -377,24 +377,15 @@ final class ScriptedAdAnalysisRunEnvironment: EpisodeAdAnalysisRunEnvironment {
         return AnalysisResumingTransport(inner: inner, store: runs, runID: runID, onReused: onReused)
     }
 
-    func recordUsage(
-        provider: AnalysisProvider,
-        inputTokens: Int,
-        outputTokens: Int,
-        runID: String,
-        modelContext: ModelContext
-    ) -> Bool {
-        usage.append(Usage(provider: provider, inputTokens: inputTokens, outputTokens: outputTokens, runID: runID))
-        usageRunStates.append(runs.record(id: runID)?.state)
-        return usageStore?.record(
-            provider: provider,
-            feature: .adDetection,
-            inputTokens: inputTokens,
-            outputTokens: outputTokens,
-            at: .now,
-            runID: runID,
-            modelContext: modelContext
-        ) ?? true
+    func recordUsage(_ run: AnalysisRunRecord, modelContext: ModelContext) -> Bool {
+        usage.append(Usage(
+            provider: run.provider,
+            inputTokens: Int(clamping: run.inputTokens),
+            outputTokens: Int(clamping: run.outputTokens),
+            runID: run.id
+        ))
+        usageRunStates.append(run.state)
+        return usageStore?.record(run, modelContext: modelContext) ?? true
     }
 
     func keyRemoval(runID: String) -> AnalysisKeyRequiredReason? {

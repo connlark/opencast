@@ -35,6 +35,7 @@ final class EpisodeRemoteTranscriptionCoordinator {
         downloads: DownloadStore,
         transcriptions: EpisodeTranscriptionStore,
         store: RemoteTranscriptionJobStore = RemoteTranscriptionJobStore(),
+        podcastLanguageCode: @escaping (String) -> String? = { _ in nil },
         uploadSessionFactory: UploadSessionFactory? = nil,
         transportRetryDelays: [Duration] = RemoteTranscriptionJobRunner.defaultTransportRetryDelays,
         localRetryDelays: [Duration] = RemoteTranscriptionJobRunner.defaultLocalRetryDelays
@@ -46,6 +47,7 @@ final class EpisodeRemoteTranscriptionCoordinator {
             downloads: downloads,
             transcriptions: transcriptions,
             store: store,
+            podcastLanguageCode: podcastLanguageCode,
             uploadSessionFactory: uploadSessionFactory,
             transportRetryDelays: transportRetryDelays,
             localRetryDelays: localRetryDelays

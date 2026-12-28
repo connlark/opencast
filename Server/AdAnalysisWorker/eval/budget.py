@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 MAX_AUTHORIZED_CAP = 50
+MUSE_EMBER = "meta/muse-ember-1.1"
 
 PRICES = {
     # input, cached input, cache write, output; per million tokens
@@ -35,6 +36,7 @@ PRICES = {
     "gemini-2.5-flash-lite": (0.10, 0.01, 0.10, 0.40),
     "gpt-6-luna": (0.10, 0.01, 0.125, 0.50),
     "claude-haiku-5-5": (0.10, 0.01, 0.125, 0.50),
+    MUSE_EMBER: (0.07, 0.07, 0.07, 0.35),
     # Same models through AI Gateway unified billing, at list price.
     "cf/openai/gpt-6-luna": (0.10, 0.01, 0.125, 0.50),
     "cf/anthropic/claude-haiku-5.5": (0.10, 0.01, 0.125, 0.50),
@@ -126,6 +128,15 @@ def cost_usd(model, usage, *, snapshot=None, on_date=None):
     ) / 1_000_000
 
 
+def settlement_usd(model, usage, snapshot, entry):
+    if model == MUSE_EMBER:
+        cost = usage.get("cost_usd")
+        if type(cost) not in (int, float) or not 0 <= cost < math.inf:
+            raise ValueError("Invalid OpenRouter charge")
+        return cost
+    return cost_usd(model, usage, snapshot=snapshot, on_date=entry_date(entry))
+
+
 def reserve_usd(model, input_tokens, max_output, *, day, snapshot=None):
     price = rates(model, input_tokens, on_date=day, snapshot=snapshot, for_inference=snapshot is None)
     return (input_tokens * max(price[:3]) + max_output * price[3]) / 1_000_000
@@ -133,7 +144,7 @@ def reserve_usd(model, input_tokens, max_output, *, day, snapshot=None):
 
 def price_snapshot():
     return {
-        "as_of": "2026-12-19",
+        "as_of": "2026-12-25",
         "changes": PRICE_CHANGES,
         "prices": {k: list(v) for k, v in PRICES.items()},
         "tiers": {k: [t, list(row)] for k, (t, row) in LONG_CONTEXT_TIERS.items()},
@@ -361,7 +372,7 @@ class Ledger:
                 raise ValueError("Invalid state")
             if state == "settled":
                 validate_usage(usage)
-                amount = cost_usd(entry["model"], usage, snapshot=doc, on_date=entry_date(entry))
+                amount = settlement_usd(entry["model"], usage, doc, entry)
                 entry.update(actual_usd=amount, usage=usage)
                 if amount > entry["reserved_usd"] + 1e-9:
                     # Record the billed amount and stop future calls, never hide it.
@@ -437,7 +448,7 @@ def verify(ledger_path, roots):
         if ident in settled:
             try:
                 validate_usage(entry["usage"])
-                cost = cost_usd(entry["model"], entry["usage"], snapshot=doc, on_date=entry_date(entry))
+                cost = settlement_usd(entry["model"], entry["usage"], doc, entry)
                 if not amount_matches(entry["actual_usd"], cost):
                     ledger_issues.append(f"{ident}: incorrect settlement")
                 if cost > entry["reserved_usd"] + VERIFY_TOLERANCE_USD or entry.get("reservation_exceeded"):
@@ -490,7 +501,7 @@ def verify(ledger_path, roots):
                     validate_usage(usage)
                     if not isinstance(model, str):
                         raise ValueError("invalid model")
-                    cost = cost_usd(model, usage, snapshot=doc, on_date=entry_date(entry))
+                    cost = settlement_usd(model, usage, doc, entry)
                     if "prices" in call:
                         actual_row = rates(model, usage["input"], for_inference=False, snapshot=call["prices"])
                         saved_row = rates(model, usage["input"], for_inference=False, snapshot=doc,
@@ -499,7 +510,7 @@ def verify(ledger_path, roots):
                             raise ValueError("receipt prices differ from reservation")
                     own += cost
                     archived.setdefault(ident, (model, usage, cost))
-                    if model != entry["model"] or any(
+                    if model != entry["model"] or not amount_matches(cost, entry["actual_usd"]) or any(
                         usage.get(k, 0) != entry["usage"].get(k, 0) for k in USAGE_FIELDS
                     ):
                         raise ValueError("model or usage differs from settlement")

@@ -30,6 +30,7 @@ nonisolated final class InMemoryAnalysisProviderKeyStorage: AnalysisProviderKeyS
 
     /// `place` writes these without taking `operations`, as another device or process would.
     private let items: Mutex<[AnalysisProvider: Forms]>
+    private let customApproval = Mutex<CustomEndpointApproval?>(nil)
     private let operations = Mutex(())
     private let fault: Fault?
 
@@ -56,6 +57,7 @@ nonisolated final class InMemoryAnalysisProviderKeyStorage: AnalysisProviderKeyS
         try serialized { () throws(AnalysisProviderKeyStoreError) in
             let before = try resolved(provider)?.form
             try key.withData { (data: Data) throws(AnalysisProviderKeyStoreError) in
+                if provider == .custom { _ = try decodeKey(data, provider: provider, synced: syncs) }
                 try write(data, provider: provider, synchronizable: syncs)
             }
             if syncs {
@@ -73,10 +75,22 @@ nonisolated final class InMemoryAnalysisProviderKeyStorage: AnalysisProviderKeyS
         guard let item else {
             return nil
         }
-        guard let text = String(data: item.data, encoding: .utf8), let key = AnalysisProviderKey(text) else {
-            throw .unreadable
+        return try decodeKey(item.data, provider: provider, synced: item.form == .synced)
+    }
+
+    func storedCustomEndpoint() throws(AnalysisProviderKeyStoreError) -> StoredCustomEndpoint {
+        try serialized { () throws(AnalysisProviderKeyStoreError) in
+            let item = try resolved(.custom)
+            return try resolveCustomEndpoint(
+                data: item?.data, synced: item?.form == .synced, approval: customApproval.withLock { $0 }
+            ) {
+                customApproval.withLock { $0 = nil }
+            }
         }
-        return key
+    }
+
+    func setCustomApproval(_ approval: CustomEndpointApproval?) {
+        operations.withLock { _ in customApproval.withLock { $0 = approval } }
     }
 
     func remove(provider: AnalysisProvider, includingSyncedCopy: Bool) throws(AnalysisProviderKeyStoreError) {
@@ -96,6 +110,7 @@ nonisolated final class InMemoryAnalysisProviderKeyStorage: AnalysisProviderKeyS
             guard (current.form == .synced) != syncs else {
                 return
             }
+            if provider == .custom { _ = try decodeKey(current.data, provider: provider, synced: true) }
             try write(current.data, provider: provider, synchronizable: syncs)
             try delete(provider: provider, synchronizable: !syncs)
         }

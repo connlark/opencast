@@ -40,7 +40,7 @@ Usage:
       --label ep15-c1 --url https://example.com/episode.mp3 \
       [--out /private/tmp/remote-transcription-benchmark-runs] \
       [--note "concurrency=1 cold"] [--stability-check] \
-      [--require-probing-eta]
+      [--require-probing-eta] [--language es]
   python3 scripts/remote-transcription-benchmark/run_benchmark.py \
       --job exact-upload --label seed-upload --url https://example.com/episode.mp3
 """
@@ -452,6 +452,7 @@ def run(args: argparse.Namespace) -> dict:
             "enclosure_url": args.url,
             "declared_duration_seconds": duration_seconds,
             "media_profile": MEDIA_PROFILE,
+            **({"language_code": args.language} if args.language else {}),
         },
     )
     job_id = created["job"]["job_id"]
@@ -569,6 +570,7 @@ def run(args: argparse.Namespace) -> dict:
     if result_payload:
         result = result_payload["result"]
         result_summary = {
+            "language_code": result.get("language_code"),
             "duration_seconds": result["duration_seconds"],
             "segments": len(result["segments"]),
             "normalized_transcript_sha256": result["provenance"]["normalized_transcript_sha256"],
@@ -639,6 +641,7 @@ def run(args: argparse.Namespace) -> dict:
         "label": args.label,
         "note": args.note,
         "enclosure_url": args.url,
+        "requested_language_code": args.language,
         "source_identity": {
             "sha256": sha256,
             "byte_count": byte_count,
@@ -782,6 +785,7 @@ def run_exact_upload(args: argparse.Namespace) -> dict:
         "label": args.label,
         "note": args.note,
         "enclosure_url": args.url,
+        "requested_language_code": args.language,
         "declared_enclosure_url": declared_url,
         "source_identity": identity,
         "client_request_id": request_id,
@@ -805,6 +809,7 @@ def run_exact_upload(args: argparse.Namespace) -> dict:
         "enclosure_url": declared_url,
         "declared_duration_seconds": identity["duration_seconds"],
         "media_profile": MEDIA_PROFILE,
+        **({"language_code": args.language} if args.language else {}),
     }
     # A lost answer may still have made the job; the same request id attaches to it.
     for attempt in range(1, CREATE_ATTEMPTS + 1):
@@ -932,6 +937,7 @@ def main() -> None:
     )
     parser.add_argument("--label", required=True, help="short run label, e.g. ep45-c4-warm")
     parser.add_argument("--url", required=True, help="public MP3 enclosure URL")
+    parser.add_argument("--language", help="optional Workers AI primary language code, e.g. es or yue")
     parser.add_argument("--note", default="", help="free-form context recorded in the row")
     parser.add_argument(
         "--save-result",
@@ -959,6 +965,8 @@ def main() -> None:
         "PUTs its first part to a URL the Worker presigned, then cancels",
     )
     args = parser.parse_args()
+    if args.language is not None and not re.fullmatch(r"[a-z]{2,3}", args.language):
+        parser.error("--language must be two or three lowercase ASCII letters")
     if args.job == "exact-upload" and (
         args.save_result or args.stability_check or args.require_probing_eta
     ):

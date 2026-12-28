@@ -13,14 +13,7 @@ final class ChaptersSummaryRunProducer: ChaptersSummaryProducing {
             _ observer: any AnalysisProviderSendObserver
         ) throws(AnalysisTransportFactoryError) -> any AnalysisProviderTransport
         var session: AnalysisExecutionSession
-        /// Takes the run's totals so far, not a delta; false when the save failed.
-        var recordUsage: (
-            _ provider: AnalysisProvider,
-            _ inputTokens: Int,
-            _ outputTokens: Int,
-            _ runID: String,
-            _ modelContext: ModelContext
-        ) -> Bool
+        var recordUsage: (AnalysisRunRecord, ModelContext) -> Bool
         var presentKeyRequired: (AnalysisKeyRequiredReason) -> Void
         var refreshTrialStatus: () -> Void
         var keyRemoval: (_ runID: String) -> AnalysisKeyRequiredReason? = { _ in nil }
@@ -254,19 +247,8 @@ final class ChaptersSummaryRunProducer: ChaptersSummaryProducing {
     /// growth. Trial runs are opencast's bill, not the listener's.
     private func recordUsage(runID: String, modelContext: ModelContext) {
         let runs = dependencies.runs
-        guard let record = runs.record(id: runID),
-              record.route == .direct,
-              record.inputTokens > 0 || record.outputTokens > 0
-        else {
-            return
-        }
-        let saved = dependencies.recordUsage(
-            record.provider,
-            Int(clamping: record.inputTokens),
-            Int(clamping: record.outputTokens),
-            runID,
-            modelContext
-        )
+        guard let record = runs.record(id: runID), record.hasBillableUsage else { return }
+        let saved = dependencies.recordUsage(record, modelContext)
         if saved {
             runs.markUsageRecorded(runID: runID)
         } else if record.usageRecorded == true {

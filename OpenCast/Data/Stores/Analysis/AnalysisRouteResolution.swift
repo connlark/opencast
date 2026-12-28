@@ -1,3 +1,4 @@
+import Foundation
 import OpenCastAnalysis
 import OpenCastAnalysisProviders
 
@@ -12,6 +13,7 @@ nonisolated struct AnalysisRouteResolution: Sendable {
     let resumingRunID: String?
     /// Set only for `trial`.
     let trialExchange: (any AnalysisTrialProxyExchange)?
+    var customEndpointID: UUID?
     /// Ad detection on a Google key inside the handover window: a free-tier
     /// answer ends the direct attempt and the trial service can take over.
     var freeTierHandover = false

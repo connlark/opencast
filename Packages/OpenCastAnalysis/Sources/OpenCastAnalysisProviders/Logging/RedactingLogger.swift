@@ -36,7 +36,11 @@ public struct RedactingLogger: Sendable {
     }
 
     public func redacting(_ secret: String) -> RedactingLogger {
-        RedactingLogger(logger: logger, sink: sink, secrets: secrets + [secret])
+        redacting([secret])
+    }
+
+    func redacting(_ values: [String]) -> RedactingLogger {
+        RedactingLogger(logger: logger, sink: sink, secrets: secrets + values)
     }
 
     private init(logger: Logger?, sink: (any AnalysisLogSink)?, secrets: [String]) {

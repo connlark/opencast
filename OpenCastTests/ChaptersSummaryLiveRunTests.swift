@@ -65,8 +65,8 @@ struct ChaptersSummaryLiveRunTests {
                 try factory.makeTransport(for: resolution, runID: runID, observer: observer)
             },
             session: session,
-            recordUsage: { _, input, output, _, _ in
-                usage = (input, output)
+            recordUsage: { run, _ in
+                usage = (Int(clamping: run.inputTokens), Int(clamping: run.outputTokens))
                 return true
             },
             presentKeyRequired: { _ in },
@@ -99,11 +99,12 @@ struct ChaptersSummaryLiveRunTests {
 
 private enum LiveRun {
     static func keyPath(for provider: AnalysisProvider) -> String? {
-        let variable = switch provider {
+        let variable: String? = switch provider {
         case .google: "OPENCAST_ANALYSIS_LIVE_GOOGLE_KEY_FILE"
         case .openai: "OPENCAST_ANALYSIS_LIVE_OPENAI_KEY_FILE"
+        case .custom: nil
         }
-        guard let path = ProcessInfo.processInfo.environment[variable],
+        guard let variable, let path = ProcessInfo.processInfo.environment[variable],
               FileManager.default.isReadableFile(atPath: path)
         else {
             return nil

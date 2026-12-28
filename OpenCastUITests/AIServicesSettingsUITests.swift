@@ -76,6 +76,29 @@ final class AIServicesSettingsUITests: XCTestCase {
         confirm.tap()
         assertDoesNotExist(app.navigationBars["Google Gemini"], named: "key sheet after Remove", timeout: 5)
         assertProviderRow("google", reads: "No key", in: app)
+
+        openKeySheet("custom", title: "Custom Endpoint", in: app)
+        app.buttons["Use OpenRouter"].tap()
+        let model = app.textFields["AI Services Model"]
+        model.tap()
+        model.typeText("example/podcast")
+        typeKey(Self.openAIFixtureKey, in: app)
+        XCTAssertFalse(save.isEnabled)
+        app.swipeUp()
+        scrollUntilHittable(test, in: app)
+        XCTAssertTrue(waitForStableFrame(of: test))
+        test.tap()
+        assertTestResult("Server and model responded", in: app)
+        let automaticSkips = app.switches["Custom Endpoint Automatic Skips"]
+        scrollUntilHittable(automaticSkips, in: app)
+        assertToggle(automaticSkips, isOn: false)
+        assertNoFragment(of: Self.openAIFixtureKey, in: app)
+        attachSmokeScreenshot(named: "ai_services_custom_test")
+        tapToggle(automaticSkips, to: true)
+        save.tap()
+        assertDoesNotExist(app.navigationBars["Custom Endpoint"], named: "custom sheet after Save", timeout: 5)
+        assertPickerValue(picker("ad_detection", in: app), beginsWith: "Custom · Untested")
+        attachSmokeScreenshot(named: "ai_services_custom_saved")
     }
 
     @MainActor
@@ -743,12 +766,12 @@ final class AIServicesSettingsUITests: XCTestCase {
 
     @MainActor
     private func assertToggle(_ toggle: XCUIElement, isOn: Bool, file: StaticString = #filePath, line: UInt = #line) {
-        assertExists(toggle, named: "sync toggle", file: file, line: line)
+        assertExists(toggle, named: "toggle", file: file, line: line)
         let expected = isOn ? ["1", "On", "true"] : ["0", "Off", "false"]
         let value = toggle.value as? String
         XCTAssertTrue(
             value.map { expected.contains($0) } ?? false,
-            "The sync toggle should be \(isOn ? "on" : "off"), read \(value ?? "nil")",
+            "The toggle should be \(isOn ? "on" : "off"), read \(value ?? "nil")",
             file: file,
             line: line
         )
@@ -758,7 +781,7 @@ final class AIServicesSettingsUITests: XCTestCase {
     /// lands on the label.
     @MainActor
     private func tapToggle(_ toggle: XCUIElement, to isOn: Bool, file: StaticString = #filePath, line: UInt = #line) {
-        assertHittable(toggle, named: "sync toggle", file: file, line: line)
+        assertHittable(toggle, named: "toggle", file: file, line: line)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         let expected = isOn ? ["1", "On", "true"] : ["0", "Off", "false"]
         let changed = NSPredicate { object, _ in

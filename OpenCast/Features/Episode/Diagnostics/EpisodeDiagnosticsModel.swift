@@ -59,6 +59,7 @@ final class EpisodeDiagnosticsModel {
         episodeTitle = episode?.title
         podcastTitle = episode?.podcastTitle
         let playbackSnapshot = dependencies.playbackSnapshot(appModel)
+        let customAutoSkipID = appModel.analysisKeys.customAutoSkipID
 
         setSection(.report, .loaded(Self.reportSection(generatedAt: generatedAt)))
         setSection(.episode, .loaded(episodeSection(appModel: appModel, episode: episode)))
@@ -206,7 +207,7 @@ final class EpisodeDiagnosticsModel {
                     }
                     guard !Task.isCancelled else { return }
                     effectiveAd = resolved
-                    setSection(.adSpans, .loaded(adSpansSection(outcome: resolved)))
+                    setSection(.adSpans, .loaded(adSpansSection(outcome: resolved, customAutoSkipID: customAutoSkipID)))
                     setSection(
                         .adAnalysis,
                         .loaded(adAnalysisSection(
@@ -223,6 +224,7 @@ final class EpisodeDiagnosticsModel {
                         .zoneMatrix,
                         .loaded(zoneMatrixSection(
                             outcome: effectiveAd ?? ad,
+                            customAutoSkipID: customAutoSkipID,
                             rssDuration: episode?.duration,
                             transcriptDuration: transcriptDuration(record: transcriptRecord, document: transcript.document),
                             localMediaDuration: enrichment?.localDuration,

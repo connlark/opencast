@@ -35,6 +35,7 @@ final class RemoteTranscriptionJobRunner {
     private let downloads: DownloadStore
     private let transcriptions: EpisodeTranscriptionStore
     private let store: RemoteTranscriptionJobStore
+    private let podcastLanguageCode: (String) -> String?
     private let makeUploadSession: UploadSessionFactory
     private let transportRetryDelays: [Duration]
     private let localRetryDelays: [Duration]
@@ -89,6 +90,7 @@ final class RemoteTranscriptionJobRunner {
         downloads: DownloadStore,
         transcriptions: EpisodeTranscriptionStore,
         store: RemoteTranscriptionJobStore,
+        podcastLanguageCode: @escaping (String) -> String? = { _ in nil },
         uploadSessionFactory: UploadSessionFactory? = nil,
         transportRetryDelays: [Duration] = RemoteTranscriptionJobRunner.defaultTransportRetryDelays,
         localRetryDelays: [Duration] = RemoteTranscriptionJobRunner.defaultLocalRetryDelays
@@ -97,6 +99,7 @@ final class RemoteTranscriptionJobRunner {
         self.downloads = downloads
         self.transcriptions = transcriptions
         self.store = store
+        self.podcastLanguageCode = podcastLanguageCode
         self.transportRetryDelays = transportRetryDelays
         self.localRetryDelays = localRetryDelays
         makeUploadSession = uploadSessionFactory ?? { jobID, sourceFileURL in
@@ -369,8 +372,6 @@ final class RemoteTranscriptionJobRunner {
 
     // MARK: Legs
 
-    /// Ad detection runs on the device after delivery, so no create sets `ad_analysis_requested`,
-    /// whatever the purpose.
     private func createRequest(
         episode: EpisodeListItemSnapshot,
         enclosureURL: String,
@@ -381,7 +382,7 @@ final class RemoteTranscriptionJobRunner {
             episodeID: episode.episodeID,
             enclosureURL: enclosureURL,
             declaredDurationSeconds: episode.duration,
-            languageCode: "en",
+            languageCode: RemoteTranscriptionLanguage.hint(for: podcastLanguageCode(episode.podcastID)),
             sourceIdentity: downloads.completedSourceIdentity(for: episode.episodeID),
             mediaProfile: OpenCastMediaRequestProfile.version
         )

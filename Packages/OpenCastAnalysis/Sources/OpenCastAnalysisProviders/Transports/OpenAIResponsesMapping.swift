@@ -167,10 +167,12 @@ public enum OpenAIResponsesMapping {
         }
     }
 
-    static func billedUsage(_ usage: JSONValue?) -> AnalysisBilledUsage? {
+    static func billedUsage(_ usage: JSONValue?, chat: Bool = false) -> AnalysisBilledUsage? {
+        let inputField = chat ? "prompt_tokens" : "input_tokens"
+        let outputField = chat ? "completion_tokens" : "output_tokens"
         guard let usage, case .object = usage,
-              let input = ProviderJSON.count(usage["input_tokens"]),
-              let output = ProviderJSON.count(usage["output_tokens"])
+              let input = ProviderJSON.count(usage[inputField]),
+              let output = ProviderJSON.count(usage[outputField])
         else {
             return nil
         }
@@ -184,9 +186,9 @@ public enum OpenAIResponsesMapping {
             }
             return count
         }
-        let cached = detail("input_tokens_details", "cached_tokens")
-        let write = detail("input_tokens_details", "cache_write_tokens")
-        let reasoning = detail("output_tokens_details", "reasoning_tokens")
+        let cached = detail("\(inputField)_details", "cached_tokens")
+        let write = detail("\(inputField)_details", "cache_write_tokens")
+        let reasoning = detail("\(outputField)_details", "reasoning_tokens")
         guard !invalid else { return nil }
         return AnalysisBilledUsage(input: input, cached: cached, write: write, output: output, reasoning: reasoning)
     }
@@ -200,7 +202,7 @@ public enum OpenAIResponsesMapping {
         )
     }
 
-    private static func text(of message: JSONValue) -> String? {
+    static func text(of message: JSONValue) -> String? {
         message["parts"]?.arrayValue?.first?["text"]?.stringValue
     }
 }

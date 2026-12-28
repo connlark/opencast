@@ -89,9 +89,8 @@ nonisolated final class AnalysisRunRecordStore: Sendable {
         state.withLock { cache in
             loaded(&cache).values
                 .filter { record in
-                    record.feature == feature && record.route == .direct && record.usageRecorded != true
+                    record.feature == feature && record.hasBillableUsage && record.usageRecorded != true
                         && record.state != .dispatched && record.state != .expired
-                        && (record.inputTokens > 0 || record.outputTokens > 0)
                 }
                 .sorted { $0.startedAt < $1.startedAt }
         }
@@ -308,6 +307,9 @@ nonisolated struct AnalysisRunRecordSendObserver: AnalysisProviderSendObserver {
                     ? .max : record.inputTokens + usage.input
                 record.outputTokens = record.outputTokens.addingReportingOverflow(usage.output).overflow
                     ? .max : record.outputTokens + usage.output
+                if let cost = usage.costUSD, cost >= 0, cost.isFinite {
+                    record.costUSD = min((record.costUSD ?? 0) + cost, .greatestFiniteMagnitude)
+                }
             }
             if send.pacedSeconds.isFinite { record.pacedSeconds += max(send.pacedSeconds, 0) }
             if send.exchangeSeconds.isFinite { record.exchangeSeconds += max(send.exchangeSeconds, 0) }

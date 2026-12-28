@@ -26,6 +26,17 @@ nonisolated struct FixedAnalysisKeyTester: AnalysisKeyTesting {
     }
 
     func test(_ key: AnalysisProviderKey, provider: AnalysisProvider, snapshot: AnalysisPolicySnapshot) async -> AnalysisKeyTestResult {
+        await nextResult()
+    }
+
+    func testCustom(_ endpoint: CustomAnalysisEndpoint) async -> Result<CustomAnalysisCapabilities, AnalysisProviderFailure> {
+        switch await nextResult() {
+        case .accepted: .success(endpoint.capabilities)
+        case .failed(let failure): .failure(failure)
+        }
+    }
+
+    private func nextResult() async -> AnalysisKeyTestResult {
         let call = calls.next()
         if let gate {
             await gate.wait(call: call)

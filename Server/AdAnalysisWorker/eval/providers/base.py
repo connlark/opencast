@@ -209,6 +209,9 @@ class Adapter:
         """Extra input tokens reserved beyond count/estimate (schema prompts)."""
         return 0
 
+    def reserved_input(self, wire, tokens):
+        return tokens + self.schema_allowance(wire)
+
     def reserved_output(self, wire, max_output):
         """Output tokens to reserve: the cap actually sent in `wire`."""
         return max_output

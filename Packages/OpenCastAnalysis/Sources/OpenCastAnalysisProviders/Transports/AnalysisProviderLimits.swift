@@ -1,10 +1,11 @@
 import OpenCastAnalysis
 
 extension AnalysisBilledUsage {
-    public static func billed(provider: AnalysisProvider, body: String) -> AnalysisBilledUsage? {
+    public static func billed(provider: AnalysisProvider, body: String, openRouter: Bool = false) -> AnalysisBilledUsage? {
         switch provider {
         case .google: GeminiAnalysisTransport.interpret(body).usage
         case .openai: OpenAIResponsesMapping.answer(fromBody: body).usage
+        case .custom: OpenAIChatCompletionsMapping.billedUsage(ProviderJSON.parse(body)?["usage"], openRouter: openRouter)
         }
     }
 }

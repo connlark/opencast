@@ -684,7 +684,6 @@ struct EpisodeDetailView: View {
         loadedTextContentIdentity = identity
     }
 
-    /// Fail-open: a failed run shows the ready state again, never an error.
     private func chaptersSummaryControlsPresentation(
         for episode: EpisodeListItemSnapshot,
         key: String,
@@ -703,6 +702,9 @@ struct EpisodeDetailView: View {
             where TranscriptAnalysisFeatureFlags.chargesTranscriptionMinutes
             && record.failureKind == .insufficientSeconds:
             return .needsMinutes(chargeDescription: transcriptAnalysisNeedsMinutesDescription())
+        case .failed(let record, isStale: false) where (record.failureKind == .customEndpointNeedsTest && appModel.analysisKeys.customEndpointNeedsTest)
+            || record.failureKind == .localNetworkDenied || record.failureKind == .noMatchingProvider:
+            return .ready(costDescription: EpisodePipelineState.analysisFailedMessage(for: record.failureKind))
         case .ready, .completed, .failed:
             return .ready(costDescription: transcriptAnalysisCostDescription())
         case .unavailable:

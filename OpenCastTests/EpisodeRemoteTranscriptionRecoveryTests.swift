@@ -382,6 +382,8 @@ struct EpisodeRemoteTranscriptionRecoveryTests {
         #expect(outcome.jobID == seed.jobID)
         #expect(outcome.document.remoteJobProvenanceToken == seed.jobID)
         #expect(outcome.document.normalizedTranscriptSHA256 == imported.normalizedTranscriptSHA256)
+        #expect(outcome.document.languageCode == "yue")
+        #expect(environment.transcriptions.record(for: environment.episode.episodeID)?.languageCode == "yue")
         #expect(outcome.adAnalysis == nil)
         #expect(api.callSequence == [.bootstrap, .create, .source, .poll])
         #expect(api.resultCalls.isEmpty)
@@ -703,7 +705,7 @@ struct EpisodeRemoteTranscriptionRecoveryTests {
         return OpenCastRemoteTranscriptionResult(
             schemaVersion: 1,
             sourceIdentity: identity,
-            languageCode: "en",
+            languageCode: "yue",
             durationSeconds: durationSeconds,
             text: "Hello remote transcript.",
             segments: [

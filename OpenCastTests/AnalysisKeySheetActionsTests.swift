@@ -68,7 +68,56 @@ struct AnalysisKeySheetActionsTests {
         AnalysisKeyTierStore.Answer(result: result, keyDigest: key.digest, answeredAt: yesterday)
     }
 
-    // MARK: A Test's answer around Save
+    @Test("Saving another sheet cannot restore automatic skips after the listener turned them off")
+    func staleSkipConsent() throws {
+        let endpoint = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: Self.typed, modelID: "model")
+        let keys = AnalysisProviderKeyStore(storage: InMemoryAnalysisProviderKeyStorage())
+        try keys.save(endpoint, syncs: false)
+        try keys.setCustomAutoSkip(true, for: endpoint)
+        let editor = CustomEndpointEditor()
+        editor.load(from: keys)
+        try keys.setCustomAutoSkip(false, for: endpoint)
+
+        #expect(!editor.save(to: keys, syncs: true))
+        #expect(keys.customAutoSkipID == nil)
+    }
+
+    @Test("Turning off automatic skips takes effect even if enabling sync fails")
+    func skipOptOutSurvivesFailedSync() throws {
+        let stack = try Stack()
+        let endpoint = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: Self.typed, modelID: "model")
+        try stack.keys.save(endpoint, syncs: false)
+        let editor = CustomEndpointEditor()
+        editor.load(from: stack.keys)
+        editor.autoSkip = true
+        try #require(editor.save(to: stack.keys, syncs: false))
+        try #require(stack.keys.customAutoSkipID != nil)
+
+        editor.load(from: stack.keys)
+        editor.autoSkip = false
+        stack.faults.arm(.add, synchronizable: true)
+        #expect(!editor.save(to: stack.keys, syncs: true))
+        #expect(stack.keys.customAutoSkipID == nil)
+    }
+
+    @Test("Changing an endpoint path requires a new key and every header value")
+    func changingDestinationDropsCredentials() throws {
+        let saved = try CustomAnalysisEndpoint(
+            baseURL: "https://example.com/one",
+            key: Self.typed,
+            modelID: "vendor/model",
+            headers: [AnalysisHTTPHeader("x-access", "fixture-header")]
+        )
+        var draft = CustomEndpointDraft(saved: saved)
+        draft.baseURL = "https://example.com/two"
+        #expect(throws: CustomAnalysisEndpointError.invalidKey) {
+            try draft.endpoint(reusing: saved)
+        }
+        draft.key.text = AnalysisKeyFixtures.replacementText
+        #expect(throws: CustomAnalysisEndpointError.invalidHeaders) {
+            try draft.endpoint(reusing: saved)
+        }
+    }
 
     @Test("A typed key's answer is written after Save of that key, with the day Google gave it")
     func answerWrittenAfterSaveOfThatKey() throws {

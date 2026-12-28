@@ -19,6 +19,7 @@ public struct OpenAIAnalysisTransport: AnalysisKeyedTransport {
         preDispatch: AnalysisPreDispatchCheck? = nil
     ) throws(AnalysisProviderConfigurationError) {
         urls = try AnalysisProviderURLs(provider: .openai, endpoint: endpoint)
+        guard key.customEndpoint == nil else { throw .wrongAuthentication }
         self.key = key
         exchange = AnalysisProviderExchange(
             provider: .openai,
@@ -105,7 +106,7 @@ public struct OpenAIAnalysisTransport: AnalysisKeyedTransport {
 }
 
 extension OpenAIAnalysisTransport: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    public var description: String { "OpenAIAnalysisTransport(host: \(provider.pinnedHost))" }
+    public var description: String { "OpenAIAnalysisTransport(host: \(provider.pinnedHost ?? ""))" }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: ["provider": provider.rawValue]) }
 }

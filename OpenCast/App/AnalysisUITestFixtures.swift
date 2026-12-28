@@ -12,6 +12,7 @@ enum AnalysisUITestFixtures {
         switch provider {
         case .google: ["AIza", "FixtureKeyForUITestsOnly", "00000000000"].joined()
         case .openai: ["sk-", "fixture-", "uitests-only-0123456789"].joined()
+        case .custom: "custom-ui-fixture"
         }
     }
 

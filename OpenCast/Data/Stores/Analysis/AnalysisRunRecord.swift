@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import OpenCastAnalysis
+import OpenCastAnalysisProviders
 
 /// Holds ids, closed values and numbers only: no key, no transcript or provider text, no URL.
 /// Written before the first dispatch; a killed run resumes under the same id, so the trial counts
@@ -51,6 +52,8 @@ nonisolated struct AnalysisRunRecord: Codable, Sendable, Hashable, Identifiable 
     /// A run resumes only on a request that digests to this: a SHA-256 of the request without the
     /// members allowed to change while it is open.
     let inputDigest: String?
+    private let customCredentialDigest: Data?
+    let customEndpointID: UUID?
     let route: Route
     let provider: AnalysisProvider
     let modelID: String
@@ -64,6 +67,7 @@ nonisolated struct AnalysisRunRecord: Codable, Sendable, Hashable, Identifiable 
     var windows: [String: Window]
     var inputTokens: UInt64
     var outputTokens: UInt64
+    var costUSD: Double?
     var pacedSeconds: Double
     var exchangeSeconds: Double
     /// `completed`, or the run's failure code (`AnalysisFailureCode`).
@@ -86,6 +90,8 @@ nonisolated struct AnalysisRunRecord: Codable, Sendable, Hashable, Identifiable 
         case podcastDigest = "podcast_digest"
         case transcriptFingerprint = "transcript_fingerprint"
         case inputDigest = "input_digest"
+        case customCredentialDigest = "custom_credential_digest"
+        case customEndpointID = "custom_endpoint_id"
         case route
         case provider
         case modelID = "model_id"
@@ -98,6 +104,7 @@ nonisolated struct AnalysisRunRecord: Codable, Sendable, Hashable, Identifiable 
         case windows
         case inputTokens = "input_tokens"
         case outputTokens = "output_tokens"
+        case costUSD = "cost_usd"
         case pacedSeconds = "paced_seconds"
         case exchangeSeconds = "exchange_seconds"
         case outcomeCode = "outcome_code"
@@ -130,6 +137,10 @@ nonisolated extension AnalysisRunRecord {
         podcastDigest = Self.digest(podcastID)
         self.transcriptFingerprint = transcriptFingerprint
         self.inputDigest = inputDigest
+        customEndpointID = resolution.customEndpointID
+        customCredentialDigest = resolution.provider == .custom
+            ? resolution.key.map { Self.customDigest(runID: id, credentialDigest: $0.digest) }
+            : nil
         route = if case .direct = resolution.route { .direct } else { .trial }
         provider = resolution.provider ?? policy.model.provider
         modelID = policy.model.modelID
@@ -150,6 +161,18 @@ nonisolated extension AnalysisRunRecord {
 }
 
 nonisolated extension AnalysisRunRecord {
+    var hasBillableUsage: Bool {
+        route == .direct && (inputTokens > 0 || outputTokens > 0 || costUSD != nil)
+    }
+
+    func matchesCustomCredential(_ digest: Data) -> Bool {
+        customCredentialDigest == Self.customDigest(runID: id, credentialDigest: digest)
+    }
+
+    private static func customDigest(runID: String, credentialDigest: Data) -> Data {
+        Data(SHA256.hash(data: Data(runID.utf8) + credentialDigest))
+    }
+
     static func digest(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }

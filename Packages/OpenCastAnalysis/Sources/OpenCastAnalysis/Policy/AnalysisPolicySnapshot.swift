@@ -57,6 +57,19 @@ public struct AnalysisPolicySnapshot: Sendable, Equatable {
         }
     }
 
+    public func customModel(for feature: AnalysisFeature) -> AnalysisModelEntry? {
+        guard feature != .playlistBuilder,
+              var entry = modelEntries(for: feature, provider: .openai).first
+        else { return nil }
+        entry.provider = .custom
+        entry.modelID = "custom"
+        entry.label = "Custom Endpoint"
+        entry.thinking = "medium"
+        entry.perCallTimeoutSeconds = 300
+        entry.runBudgetSeconds = AdTrialRunConstants.runBudgetSeconds
+        return entry
+    }
+
     /// The provider's default entry first, then its additional entries.
     public func modelEntries(for feature: AnalysisFeature, provider: AnalysisProvider) -> [AnalysisModelEntry] {
         let entries = switch feature {

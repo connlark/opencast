@@ -58,22 +58,8 @@ final class EpisodeAdAnalysisLiveRunEnvironment: EpisodeAdAnalysisRunEnvironment
         try transports.makeTransport(for: resolution, runID: runID, observer: observer, onReused: onReused)
     }
 
-    func recordUsage(
-        provider: AnalysisProvider,
-        inputTokens: Int,
-        outputTokens: Int,
-        runID: String,
-        modelContext: ModelContext
-    ) -> Bool {
-        usage.record(
-            provider: provider,
-            feature: .adDetection,
-            inputTokens: inputTokens,
-            outputTokens: outputTokens,
-            at: .now,
-            runID: runID,
-            modelContext: modelContext
-        )
+    func recordUsage(_ run: AnalysisRunRecord, modelContext: ModelContext) -> Bool {
+        usage.record(run, modelContext: modelContext)
     }
 
     func keyRemoval(runID: String) -> AnalysisKeyRequiredReason? {

@@ -1,7 +1,7 @@
 import OpenCastAnalysis
 
 /// Run records store the raw value. Carries no provider text.
-public enum AnalysisProviderFailure: String, Sendable, Hashable, CaseIterable, Codable {
+public enum AnalysisProviderFailure: String, Error, Sendable, Hashable, CaseIterable, Codable {
     case invalidKey = "invalid_key"
     case billingOrQuota = "billing_or_quota"
     /// Gemini's free tier counts per project and resets at midnight Pacific. Final for the run,
@@ -10,6 +10,8 @@ public enum AnalysisProviderFailure: String, Sendable, Hashable, CaseIterable, C
     /// Paced silently; shown only when the run cannot finish inside its budget.
     case rateLimited = "rate_limited"
     case modelUnavailable = "model_unavailable"
+    case noMatchingProvider = "no_matching_provider"
+    case localNetworkDenied = "local_network_denied"
     case overloaded
     case timeout
     case malformedAnswer = "malformed_answer"
@@ -41,6 +43,7 @@ public struct AnalysisProviderErrorClassification: Error, Sendable, Hashable {
         switch failure {
         case .timeout: self.init(transport: .timeout, listener: .timeout)
         case .network: self.init(transport: .network, listener: .unreachable)
+        case .localNetworkDenied: self.init(transport: .rejected(status: 0), listener: .localNetworkDenied)
         case .oversizedBody: self.init(transport: .oversizedBody, listener: .malformedAnswer)
         }
     }

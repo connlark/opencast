@@ -30,6 +30,10 @@ nonisolated struct AnalysisProviderKeyTester: AnalysisKeyTesting {
         return await transport.testKey(model: model)
     }
 
+    func testCustom(_ endpoint: CustomAnalysisEndpoint) async -> Result<CustomAnalysisCapabilities, AnalysisProviderFailure> {
+        await CustomAnalysisTransport(endpoint: endpoint, client: client, logger: logger).probe()
+    }
+
     func checkTier(_ key: AnalysisProviderKey, snapshot: AnalysisPolicySnapshot) async -> AnalysisTierCheckResult {
         guard let endpoint = snapshot.bundle.providers[.google],
               let transport = try? GeminiAnalysisTransport(endpoint: endpoint, key: key, client: client, pacer: nil, logger: logger)
@@ -49,6 +53,8 @@ nonisolated struct AnalysisProviderKeyTester: AnalysisKeyTesting {
             return try GeminiAnalysisTransport(endpoint: endpoint, key: key, client: client, pacer: nil, logger: logger)
         case .openai:
             return try OpenAIAnalysisTransport(endpoint: endpoint, key: key, client: client, pacer: nil, logger: logger)
+        case .custom:
+            throw .unpinnedEndpoint
         }
     }
 }

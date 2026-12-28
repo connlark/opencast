@@ -41,11 +41,12 @@ struct AnalysisProviderKeyLiveTests {
 
 private enum LiveKeyFile {
     static func path(for provider: AnalysisProvider) -> String? {
-        let variable = switch provider {
+        let variable: String? = switch provider {
         case .google: "OPENCAST_ANALYSIS_LIVE_GOOGLE_KEY_FILE"
         case .openai: "OPENCAST_ANALYSIS_LIVE_OPENAI_KEY_FILE"
+        case .custom: nil
         }
-        guard let path = ProcessInfo.processInfo.environment[variable],
+        guard let variable, let path = ProcessInfo.processInfo.environment[variable],
               FileManager.default.isReadableFile(atPath: path)
         else {
             return nil

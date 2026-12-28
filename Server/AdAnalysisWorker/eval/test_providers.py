@@ -384,6 +384,46 @@ class StubbedCallTests(unittest.TestCase):
             self.assertEqual(details["transport_error"], "served_model_mismatch")
             self.assertTrue(budget.verify(ledger.path, [out])[1])
 
+    def test_openrouter_sends_a_strict_repair_and_settles_the_reported_charge(self):
+        model = "meta/muse-ember-1.1"
+        reply = dict(chat_doc(), model=model)
+        reply["usage"]["cost"] = 0.0000665
+        with tempfile.TemporaryDirectory() as tmp:
+            output, details, requests, ledger, out = self.call(model, [reply], "synthetic", "medium", tmp)
+            self.assertEqual(output, {"spans": []})
+            request, = requests
+            self.assertEqual(request["url"], "https://openrouter.ai/api/v1/chat/completions")
+            self.assertEqual(request["headers"], ["authorization", "content-type"])
+            wire = request["body"]
+            self.assertEqual(wire["model"], model)
+            self.assertEqual(wire["messages"][-2:], [
+                {"role": "assistant", "content": '{"spans":[]}'}, {"role": "user", "content": "fix it"},
+            ])
+            self.assertTrue(wire["response_format"]["json_schema"]["strict"])
+            self.assertEqual(wire["reasoning_effort"], "medium")
+            self.assertEqual(wire["max_tokens"], 2048)
+            self.assertTrue(wire["provider"]["require_parameters"])
+            self.assertEqual(wire["provider"]["max_price"], {"prompt": 0.07, "completion": 0.35, "request": 0})
+            self.assert_archive(out, wire)
+            self.assertTrue(details["served_model_match"])
+            self.assertEqual(details["usage"]["output"], 50)
+            self.assertEqual(details["usage"]["reasoning"], 20)
+            self.assertEqual(ledger.snapshot()["totals"]["confirmed_usd"], 0.0000665)
+            self.assertTrue(budget.verify(ledger.path, [out])[1])
+
+    def test_openrouter_unpriced_200_keeps_the_full_hold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = ledger_in(tmp, 0.1)
+            with FakeHTTP([chat_doc()]) as fake:
+                with self.assertRaisesRegex(RuntimeError, "Missing usage"):
+                    run.call("meta/muse-ember-1.1", canonical(), "synthetic", ledger, Path(tmp),
+                             {}, 16384, thinking="medium")
+                with self.assertRaises(budget.BudgetExceeded):
+                    run.call("meta/muse-ember-1.1", canonical(), "synthetic", ledger, Path(tmp),
+                             {}, 16384, thinking="medium")
+                self.assertEqual(len(fake.requests), 1)
+            self.assertEqual(ledger.snapshot()["totals"]["reserved_usd"], 0.07913472)
+
     def test_anthropic_direct(self):
         with tempfile.TemporaryDirectory() as tmp:
             output, details, requests, ledger, out = self.call(

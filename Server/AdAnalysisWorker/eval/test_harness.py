@@ -14,9 +14,7 @@ import budget
 from budget import MAX_AUTHORIZED_CAP, PRICES, Ledger, cost_usd, rates, verify
 
 EVAL = Path(__file__).resolve().parent
-# sha256 of json.dumps(budget.price_snapshot(), sort_keys=True, separators=(",", ":")).
-# A price edit must change this literal in the same commit (and reopen no ledger).
-PRICE_SNAPSHOT_SHA256 = "55f5fe6332fd97c49ff4ccdc1db9ae52150e6b3a9b21c2f42eee1a0fd7364dd5"
+PRICE_SNAPSHOT_SHA256 = "199fa679d29924451a86f7a81d0fce8df91b673781e5aebae54613e56a5093b0"
 DECISION_MODELS = {
     "@cf/cloudflare/clef",
     "@cf/cloudflare/clef-flash",

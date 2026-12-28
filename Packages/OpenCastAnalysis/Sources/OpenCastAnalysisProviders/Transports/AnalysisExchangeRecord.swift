@@ -59,17 +59,30 @@ public enum AnalysisExchangeRecord {
         if (200..<300).contains(response.status) {
             switch kind {
             case .generate:
-                members += provider == .google ? geminiAnswer(text, verifier: verifier) : openAIAnswer(text, verifier: verifier)
+                switch provider {
+                case .google: members += geminiAnswer(text, verifier: verifier)
+                case .openai: members += openAIAnswer(text, verifier: verifier)
+                case .custom:
+                    let reply = OpenAIChatCompletionsMapping.answer(fromBody: text, openRouter: key.customEndpoint?.isOpenRouter == true) {
+                        verifier.verifyAppText($0) == .clean
+                    }
+                    if case .answer(let answer) = reply.reply {
+                        members += answerFields(answer, billed: reply.usage, verifier: verifier)
+                    }
+                }
             case .count:
                 let root = ProviderJSON.parse(text)
-                if let tokens = ProviderJSON.count(provider == .google ? root?["totalTokens"] : root?["input_tokens"]) {
+                if provider != .custom, let tokens = ProviderJSON.count(provider == .google ? root?["totalTokens"] : root?["input_tokens"]) {
                     members.append(JSONMember("total_tokens", .number(.unsigned(tokens))))
                 }
             case .keyTest:
                 break
             }
         } else {
-            members += errorFields(text, status: response.status, retryAfter: response.retryAfter, provider: provider)
+            members += errorFields(
+                text, status: response.status, retryAfter: response.retryAfter,
+                provider: provider, openRouter: key.customEndpoint?.isOpenRouter == true
+            )
         }
         return .object(members)
     }
@@ -105,6 +118,10 @@ public enum AnalysisExchangeRecord {
 
     static func openAIAnswer(_ text: String, verifier: SecretVerifier) -> [JSONMember] {
         let (answer, billed) = OpenAIResponsesMapping.answer(fromBody: text)
+        return answerFields(answer, billed: billed, verifier: verifier)
+    }
+
+    private static func answerFields(_ answer: AnalysisProviderAnswer, billed: AnalysisBilledUsage?, verifier: SecretVerifier) -> [JSONMember] {
         var members = [
             JSONMember("texts", .array(answer.texts.map { verified($0, verifier: verifier) })),
             JSONMember("finish_reason", .string(AnalysisFinishReason.normalized(answer.finishReason)?.rawValue
@@ -118,14 +135,17 @@ public enum AnalysisExchangeRecord {
                 JSONMember("output_tokens", .number(.unsigned(billed.output))),
                 JSONMember("reasoning_tokens", .number(.unsigned(billed.reasoning))),
             ])))
+            if let cost = billed.costUSD { members.append(JSONMember("cost_usd", .double(cost))) }
         }
         return members
     }
 
-    static func errorFields(_ text: String, status: Int, retryAfter: String?, provider: AnalysisProvider) -> [JSONMember] {
-        let classification = provider == .google
-            ? GeminiProviderErrors.classify(status: status, retryAfter: retryAfter, body: text)
-            : OpenAIProviderErrors.classify(status: status, retryAfter: retryAfter, body: text)
+    static func errorFields(_ text: String, status: Int, retryAfter: String?, provider: AnalysisProvider, openRouter: Bool = false) -> [JSONMember] {
+        let classification = switch provider {
+        case .google: GeminiProviderErrors.classify(status: status, retryAfter: retryAfter, body: text)
+        case .openai: OpenAIProviderErrors.classify(status: status, retryAfter: retryAfter, body: text)
+        case .custom: OpenAIChatCompletionsMapping.classify(status: status, retryAfter: retryAfter, body: text, openRouter: openRouter)
+        }
         var members = [
             JSONMember("transport", .string(transportName(classification.transport))),
             JSONMember("listener", .string(classification.listener.rawValue)),
@@ -151,7 +171,7 @@ public enum AnalysisExchangeRecord {
             if let delay = ProviderJSON.refusesBody(text) ? nil : GeminiProviderErrors.QuotaDetails(text)?.retryDelaySeconds {
                 members.append(JSONMember("retry_delay_s", .integer(delay)))
             }
-        case .openai:
+        case .openai, .custom:
             if let type = known(error?["type"], in: openAITypes) { members.append(JSONMember("error_type", type)) }
             if let code = known(error?["code"], in: openAICodes) { members.append(JSONMember("error_code", code)) }
             if let param = known(error?["param"], in: openAIParams) { members.append(JSONMember("error_param", param)) }
@@ -195,6 +215,7 @@ public enum AnalysisExchangeRecord {
         switch failure {
         case .timeout: "timeout"
         case .network: "network"
+        case .localNetworkDenied: "local_network_denied"
         case .oversizedBody: "oversized_body"
         }
     }

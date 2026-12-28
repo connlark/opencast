@@ -794,10 +794,14 @@ final class EpisodeAdAnalysisStore {
             let response = try Self.response(from: outcome, listenerFailure: run?.listenerFailure, policy: attempt.policy)
 
             let coarseDocument = makeDocument(
-                transcript: document,
+                episodeID: document.episodeID,
+                podcastID: document.podcastID,
+                transcriptUpdatedAt: document.updatedAt,
                 response: response,
                 fingerprint: preparation.fingerprint,
-                transcriptSegmentCount: preparation.segments.count
+                transcriptSegmentCount: preparation.segments.count,
+                usesCustomEndpoint: resolution.provider == .custom,
+                customEndpointID: resolution.customEndpointID
             )
             let analysisDocument = await EpisodeAdBoundaryRefiner.refined(coarseDocument, transcript: document)
             try Task.checkCancellation()
@@ -1056,7 +1060,7 @@ final class EpisodeAdAnalysisStore {
             return .providerFreeTierRetry
         case .keyRequired:
             return .generic
-        case .requestRejected, .timeout, .malformedAnswer:
+        case .requestRejected, .timeout, .malformedAnswer, .localNetworkDenied, .noMatchingProvider:
             return nil
         }
     }
@@ -1235,19 +1239,8 @@ final class EpisodeAdAnalysisStore {
     /// Call before the record's terminal state is written. A failed save stays marked unsaved
     /// and is counted at the next launch.
     private func recordUsage(ofRunID runID: String, environment: any EpisodeAdAnalysisRunEnvironment, modelContext: ModelContext) {
-        guard let record = environment.runs.record(id: runID),
-              record.route == .direct,
-              record.inputTokens > 0 || record.outputTokens > 0
-        else {
-            return
-        }
-        let saved = environment.recordUsage(
-            provider: record.provider,
-            inputTokens: Int(clamping: record.inputTokens),
-            outputTokens: Int(clamping: record.outputTokens),
-            runID: runID,
-            modelContext: modelContext
-        )
+        guard let record = environment.runs.record(id: runID), record.hasBillableUsage else { return }
+        let saved = environment.recordUsage(record, modelContext: modelContext)
         if saved {
             environment.runs.markUsageRecorded(runID: runID)
         } else if record.usageRecorded == true {
@@ -1643,28 +1636,14 @@ final class EpisodeAdAnalysisStore {
     }
 
     private func makeDocument(
-        transcript document: EpisodeTranscriptDocument,
-        response: EpisodeAdAnalysisAPIResponse,
-        fingerprint: String,
-        transcriptSegmentCount: Int
-    ) -> EpisodeAdAnalysisDocument {
-        makeDocument(
-            episodeID: document.episodeID,
-            podcastID: document.podcastID,
-            transcriptUpdatedAt: document.updatedAt,
-            response: response,
-            fingerprint: fingerprint,
-            transcriptSegmentCount: transcriptSegmentCount
-        )
-    }
-
-    private func makeDocument(
         episodeID: String,
         podcastID: String,
         transcriptUpdatedAt: Date,
         response: EpisodeAdAnalysisAPIResponse,
         fingerprint: String,
-        transcriptSegmentCount: Int
+        transcriptSegmentCount: Int,
+        usesCustomEndpoint: Bool = false,
+        customEndpointID: UUID? = nil
     ) -> EpisodeAdAnalysisDocument {
         EpisodeAdAnalysisDocument(
             schemaVersion: EpisodeAdAnalysisContract.schemaVersion,
@@ -1702,7 +1681,9 @@ final class EpisodeAdAnalysisStore {
             },
             createdAt: .now,
             updatedAt: .now,
-            policyRevision: response.policyRevision
+            policyRevision: response.policyRevision,
+            usesCustomEndpoint: usesCustomEndpoint,
+            customEndpointID: customEndpointID
         )
     }
 
@@ -1897,6 +1878,10 @@ final class EpisodeAdAnalysisStore {
             .providerDailyLimit
         case .modelUnavailable, .unreachable:
             .providerUnavailable
+        case .localNetworkDenied:
+            .localNetworkDenied
+        case .noMatchingProvider:
+            .noMatchingProvider
         case .timeout:
             .timedOut
         case .malformedAnswer:

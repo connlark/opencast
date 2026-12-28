@@ -194,6 +194,7 @@ struct OpenCastLaunchConfiguration {
                 switch provider {
                 case .google: shouldSeedGoogleAnalysisKey
                 case .openai: shouldSeedOpenAIAnalysisKey
+                case .custom: false
                 }
             }
             : []

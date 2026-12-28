@@ -6,7 +6,7 @@ Inputs are a local manifest of request paths and pre-annotated segment ranges.
 Outputs may contain copyrighted transcripts: use a private, ignored directory.
 
 Providers: every `budget.PRICES` key through one `providers.Adapter` (Gemini,
-OpenAI Responses, Anthropic Messages, Cloudflare Workers AI and AI Gateway,
+OpenAI Responses, OpenRouter, Anthropic Messages, Cloudflare Workers AI and AI Gateway,
 and the decision models in `providers.systemone`), all metered by one shared
 ledger (`--ledger`), and `pcc`, Apple's Private Cloud Compute model, reached
 through a signed, entitled helper executable (`--pcc-helper`) that speaks the
@@ -307,7 +307,9 @@ DEFINITE_HTTP_ERRORS = (400, 401, 403, 404, 413, 422, 429)
 
 
 def served_model(adapter, response):
-    if adapter.route != "direct" or adapter.provider not in ("gemini", "openai"):
+    if adapter.provider != "openrouter" and (
+        adapter.route != "direct" or adapter.provider not in ("gemini", "openai")
+    ):
         return {}
     field = "modelVersion" if adapter.provider == "gemini" else "model"
     value = response.get(field) if isinstance(response, dict) else None
@@ -334,10 +336,9 @@ def call(model, payload, key, ledger, out, context, max_output, thinking=None):
         canonical["generationConfig"]["maxOutputTokens"] = max_output
         wire = adapter.build(payload, thinking, max_output)
     request_doc, wire_doc = adapter.archived_request(canonical, wire)
-    allowance = adapter.schema_allowance(wire)
     output_bound = adapter.reserved_output(wire, max_output) or 1
     byte_bound = len(json.dumps(wire, ensure_ascii=False).encode())
-    ledger.preflight(model, byte_bound + allowance, output_bound, context)
+    ledger.preflight(model, adapter.reserved_input(wire, byte_bound), output_bound, context)
     try:
         tokens = adapter.count(wire, creds)
     except urllib.error.HTTPError as error:
@@ -370,7 +371,7 @@ def call(model, payload, key, ledger, out, context, max_output, thinking=None):
         write(out / "wire-request.json", wire_doc)
     if adapter.rate_limiter:
         adapter.rate_limiter.wait()
-    ident = ledger.reserve(model, tokens + allowance, output_bound, context)
+    ident = ledger.reserve(model, adapter.reserved_input(wire, tokens), output_bound, context)
     start = time.monotonic()
     try:
         response = adapter.call(wire, creds)

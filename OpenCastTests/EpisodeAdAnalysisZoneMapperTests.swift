@@ -1,4 +1,5 @@
 import Foundation
+import OpenCastAnalysisProviders
 import OpenCastCore
 import OpenCastPlayback
 import OpenCastTranscription
@@ -41,6 +42,89 @@ struct EpisodeAdAnalysisZoneMapperTests {
             PlaybackSkipZone(id: 1, startTime: 10, endTime: 12),
             PlaybackSkipZone(id: 2, startTime: 13.2, endTime: 16)
         ])
+    }
+
+    @Test("A custom marker without an endpoint identity stays display-only after opt-in")
+    func customAdRemainsDisplayOnly() throws {
+        var document = makeDocument(spans: [
+            span(id: 1, kind: .hostReadAd, start: 10, end: 20, confidence: 1)
+        ])
+        document.usesCustomEndpoint = true
+        let saved = try JSONEncoder().encode(document)
+        let loaded = try JSONDecoder().decode(EpisodeAdAnalysisDocument.self, from: saved)
+
+        let tiers = EpisodeAdAnalysisZoneMapper.zoneTiers(for: loaded, duration: 60)
+        #expect(tiers.autoSkip.isEmpty)
+        #expect(tiers.displayOnly == [PlaybackSkipZone(id: 1, startTime: 10, endTime: 20)])
+        #expect(EpisodeAdAnalysisZoneMapper.zoneTiers(for: loaded, duration: 60, customAutoSkipID: UUID()) == tiers)
+    }
+
+    @Test("Playback and episode detail follow the opt-in for the endpoint that detected the ads")
+    func customAutoSkipFollowsEndpoint() async throws {
+        let fixture = try await makeAppModelFixture()
+        let playback = fixture.playback
+        defer { playback.unload() }
+        let appModel = fixture.appModel
+        let keys = appModel.analysisKeys
+        let endpoint = try CustomAnalysisEndpoint(
+            baseURL: "https://example.com/v1", key: AnalysisRouteResolverTests.openAIKey, modelID: "vendor/model"
+        )
+        try keys.save(endpoint, syncs: false)
+        var analysis = try seedCompletedAnalysis(
+            transcript: makeTranscriptDocument(),
+            spans: [
+                span(id: 1, kind: .hostReadAd, start: 4, end: 9, confidence: 0.8),
+                span(id: 2, kind: .insertedAd, start: 12, end: 18, confidence: 0.79)
+            ],
+            in: fixture
+        ).analysis
+        appModel.loadLocalTranscriptionState(modelContext: fixture.context)
+        analysis.model = "custom"
+        analysis.usesCustomEndpoint = true
+        analysis.customEndpointID = keys.customEndpointID
+        try appModel.adAnalyses.importCompletedAnalysis(analysis, modelContext: fixture.context)
+        try playback.load(makeEpisode(duration: 30, audioURL: fixture.audioURL))
+        appModel.refreshPlaybackSkipZonesForCurrentEpisode()
+        await appModel.waitForSkipZoneRefresh()
+        let certain = PlaybackSkipZone(id: 1, startTime: 4, endTime: 9)
+        let uncertain = PlaybackSkipZone(id: 2, startTime: 12, endTime: 18)
+        #expect(playback.skipZones.isEmpty)
+        #expect(appModel.displayOnlySkipZones == [certain, uncertain])
+
+        let episode = analysedEpisodeSnapshot()
+        try #require(await appModel.adFreePass.currentCompletedAnalysisVerdict(
+            for: episode.episodeID,
+            transcriptions: appModel.transcriptions,
+            adAnalyses: appModel.adAnalyses
+        ))
+        #expect(appModel.currentAdFreePassPresentation == .completed(zoneCount: 2))
+        let section = EpisodeAdAnalysisSectionModel()
+        let initialKey = section.loadKey(appModel: appModel, episodeID: episode.episodeID)
+        try keys.setCustomAutoSkip(true, for: endpoint)
+        await appModel.waitForSkipZoneRefresh()
+        #expect(playback.skipZones == [certain])
+        #expect(appModel.displayOnlySkipZones == [uncertain])
+        let enabledKey = section.loadKey(appModel: appModel, episodeID: episode.episodeID)
+        #expect(enabledKey != initialKey)
+        await section.load(appModel: appModel, episode: episode, key: enabledKey)
+        #expect(section.zoneTiers(forKey: enabledKey, episodeID: episode.episodeID).autoSkip == [certain])
+
+        try keys.setCustomAutoSkip(false, for: endpoint)
+        #expect(playback.skipZones.isEmpty)
+        await appModel.waitForSkipZoneRefresh()
+        #expect(appModel.displayOnlySkipZones == [certain, uncertain])
+        try keys.setCustomAutoSkip(true, for: endpoint)
+        await appModel.waitForSkipZoneRefresh()
+        try #require(playback.skipZones == [certain])
+        let replacement = try CustomAnalysisEndpoint(
+            baseURL: "https://example.com/v1", key: AnalysisRouteResolverTests.openAIKey, modelID: "vendor/other"
+        )
+        try keys.save(replacement, syncs: false)
+        #expect(playback.skipZones.isEmpty)
+        try keys.setCustomAutoSkip(true, for: replacement)
+        await appModel.waitForSkipZoneRefresh()
+        #expect(playback.skipZones.isEmpty)
+        #expect(appModel.displayOnlySkipZones == [certain, uncertain])
     }
 
     @Test
@@ -514,6 +598,8 @@ struct EpisodeAdAnalysisZoneMapperTests {
             downloads: downloads,
             transcriptions: transcriptions,
             adAnalyses: adAnalyses,
+            analysisKeys: AnalysisProviderKeyStore(storage: InMemoryAnalysisProviderKeyStorage()),
+            analysisRuns: AnalysisRunRecordStore(directory: temporaryDirectory.appending(path: "runs")),
             playback: playback,
             allowsAutomaticFeedRefresh: false
         )

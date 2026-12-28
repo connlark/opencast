@@ -20,6 +20,13 @@ extension AnalysisHTTPHeader: CustomStringConvertible, CustomDebugStringConverti
 }
 
 public struct AnalysisHTTPRequest: Sendable, Equatable {
+    enum Connectivity {
+        case standard
+        case custom
+        case probe
+    }
+
+    var connectivity = Connectivity.standard
     public var method: String
     public var url: URL
     public var headers: [AnalysisHTTPHeader]
@@ -40,7 +47,7 @@ public struct AnalysisHTTPRequest: Sendable, Equatable {
 
 extension AnalysisHTTPRequest: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String {
-        "\(method) \(url.absoluteString) headers=[\(headers.map(\.name).joined(separator: ","))] bytes=\(body?.count ?? 0)"
+        "\(method) headers=\(headers.count) bytes=\(body?.count ?? 0)"
     }
 
     public var debugDescription: String { description }
@@ -48,8 +55,7 @@ extension AnalysisHTTPRequest: CustomStringConvertible, CustomDebugStringConvert
     public var customMirror: Mirror {
         Mirror(self, children: [
             "method": method,
-            "url": url,
-            "headerNames": headers.map(\.name),
+            "headerCount": headers.count,
             "bodyBytes": body?.count ?? 0,
         ])
     }
@@ -96,6 +102,7 @@ extension AnalysisHTTPResponse: CustomStringConvertible, CustomDebugStringConver
 public enum AnalysisHTTPFailure: Error, Sendable, Hashable {
     case timeout
     case network
+    case localNetworkDenied
     case oversizedBody
 }
 

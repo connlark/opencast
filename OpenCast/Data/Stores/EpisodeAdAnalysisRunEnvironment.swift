@@ -20,15 +20,7 @@ protocol EpisodeAdAnalysisRunEnvironment: AnyObject {
         onReused: @escaping @Sendable (AnalysisProviderRequest) -> Void
     ) throws(AnalysisTransportFactoryError) -> any AnalysisProviderTransport
 
-    /// The counts are the run's totals so far; only their growth since the last count under
-    /// `runID` adds.
-    func recordUsage(
-        provider: AnalysisProvider,
-        inputTokens: Int,
-        outputTokens: Int,
-        runID: String,
-        modelContext: ModelContext
-    ) -> Bool
+    func recordUsage(_ run: AnalysisRunRecord, modelContext: ModelContext) -> Bool
 
     func keyRemoval(runID: String) -> AnalysisKeyRequiredReason?
 

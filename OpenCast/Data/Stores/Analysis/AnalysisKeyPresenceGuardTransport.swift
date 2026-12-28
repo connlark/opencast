@@ -35,7 +35,12 @@ nonisolated struct AnalysisKeyPresenceGuardTransport: AnalysisProviderTransport 
             ))
             throw Self.refusal.transport
         }
-        return try await inner.send(request)
+        let reply = try await inner.send(request)
+        if provider == .custom, let removal = Self.removal(provider: provider, keyDigest: keyDigest, keys: keys) {
+            onRemoval(removal)
+            throw Self.refusal.transport
+        }
+        return reply
     }
 
     /// The caller records the refused send itself.
@@ -59,13 +64,17 @@ nonisolated struct AnalysisKeyPresenceGuardTransport: AnalysisProviderTransport 
         keyDigest: Data,
         keys: any AnalysisProviderKeyStoring
     ) -> AnalysisKeyRequiredReason? {
-        let key: AnalysisProviderKey?
         do {
-            key = try keys.key(for: provider)
+            if provider == .custom {
+                let stored = try keys.storedCustomEndpoint()
+                guard stored.key != nil else { return .noKey }
+                guard let approval = stored.approval else { return .customEndpointNeedsTest }
+                return approval.digest == keyDigest ? nil : .noKey
+            }
+            return try keys.key(for: provider)?.digest == keyDigest ? nil : .noKey
         } catch {
             return .keychainUnreadable
         }
-        return key?.digest == keyDigest ? nil : .noKey
     }
 }
 

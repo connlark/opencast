@@ -85,6 +85,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>opencast connects to the AI server you choose on your local network for ad detection and Chapters &amp; Summary.</string>
 	<key>NSSiriUsageDescription</key>
 	<string>Siri lets you play your podcasts by voice — hands-free in the car.</string>
 	<key>SKIncludeConsumableInAppPurchaseHistory</key>

@@ -150,7 +150,7 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
             // Billed counts come from the raw response, before redaction, so a suppressed
             // recording never stops the ledger settling.
             let usage = kind == .generate && (200..<300).contains(response.status)
-                ? AnalysisBilledUsage.billed(provider: provider, body: raw)
+                ? AnalysisBilledUsage.billed(provider: provider, body: raw, openRouter: key.customEndpoint?.isOpenRouter == true)
                 : nil
             let record = recordsConversation && kind == .generate
                 ? ConversationExchangeRecord.response(response, provider: provider, key: key)
@@ -164,8 +164,8 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
             if let hook, let reservation {
                 let definite = [400, 401, 403, 404, 413, 422, 429].contains(response.status)
                 let arguments: [String] = if kind == .generate, (200..<300).contains(response.status), let usage {
-                    ["settle", "--reservation", reservation, "--provider", provider.rawValue,
-                     "--usage", Self.usageJSON(usage),
+                    ["settle", "--reservation", reservation, "--provider", context["provider"] ?? provider.rawValue,
+                     "--usage", JSONWriter.string(Self.usageValue(usage)),
                      "--summary-dir", directory.deletingLastPathComponent().path(percentEncoded: false),
                      "--model", model.modelID, "--context", contextText]
                 } else if kind == .generate, (200..<300).contains(response.status) {
@@ -236,14 +236,16 @@ final class RecordingHTTPClient: AnalysisHTTPClient {
         return recording
     }
 
-    static func usageJSON(_ usage: AnalysisBilledUsage) -> String {
-        JSONWriter.string(.object([
-            JSONMember("input", .integer(Int(clamping: usage.input))),
-            JSONMember("cached", .integer(Int(clamping: usage.cached))),
-            JSONMember("write", .integer(Int(clamping: usage.write))),
-            JSONMember("output", .integer(Int(clamping: usage.output))),
-            JSONMember("reasoning", .integer(Int(clamping: usage.reasoning))),
-        ]))
+    static func usageValue(_ usage: AnalysisBilledUsage) -> JSONValue {
+        var fields = [
+            JSONMember("input", .number(.unsigned(usage.input))),
+            JSONMember("cached", .number(.unsigned(usage.cached))),
+            JSONMember("write", .number(.unsigned(usage.write))),
+            JSONMember("output", .number(.unsigned(usage.output))),
+            JSONMember("reasoning", .number(.unsigned(usage.reasoning))),
+        ]
+        if let cost = usage.costUSD { fields.append(JSONMember("cost_usd", .double(cost))) }
+        return .object(fields)
     }
 
     /// Full precision carries digit runs that can match four digits of the key and fail the file's

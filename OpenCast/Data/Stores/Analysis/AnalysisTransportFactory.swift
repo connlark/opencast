@@ -45,7 +45,7 @@ final class AnalysisTransportFactory {
         stillAllowed: @escaping @Sendable () async -> Bool
     ) throws(AnalysisProviderConfigurationError) -> any ConversationTransport {
         let snapshot = policy.snapshot
-        guard let endpoint = snapshot.bundle.providers[route.provider] else { throw .unpinnedEndpoint }
+        guard route.provider != .custom, let endpoint = snapshot.bundle.providers[route.provider] else { throw .unpinnedEndpoint }
         let keyCheck = AnalysisKeyPresenceGuardTransport.dispatchCheck(
             provider: route.provider,
             keyDigest: route.key.digest,
@@ -115,7 +115,6 @@ final class AnalysisTransportFactory {
         case .direct(let provider):
             let snapshot = policy.snapshot
             guard let key = resolution.key else { throw .keyRequired(.noKey) }
-            guard let endpoint = snapshot.bundle.providers[provider] else { throw .configuration(.unpinnedEndpoint) }
             let pacer = sharedPacer(provider: provider, key: key, snapshot: snapshot)
             let removals = removals
             let onRemoval: @Sendable (AnalysisKeyRequiredReason) -> Void = { reason in removals.record(reason, runID: runID) }
@@ -129,14 +128,22 @@ final class AnalysisTransportFactory {
             do throws(AnalysisProviderConfigurationError) {
                 switch provider {
                 case .google:
+                    guard let endpoint = snapshot.bundle.providers[provider] else { throw .unpinnedEndpoint }
                     providerTransport = try GeminiAnalysisTransport(
                         endpoint: endpoint, key: key, client: client, pacer: pacer, observer: observer, logger: logger,
                         preDispatch: dispatchCheck, freeTierIsFinal: resolution.freeTierHandover
                     )
                 case .openai:
+                    guard let endpoint = snapshot.bundle.providers[provider] else { throw .unpinnedEndpoint }
                     providerTransport = try OpenAIAnalysisTransport(
                         endpoint: endpoint, key: key, client: client, pacer: pacer, observer: observer, logger: logger,
                         preDispatch: dispatchCheck
+                    )
+                case .custom:
+                    guard let endpoint = key.customEndpoint else { throw .unpinnedEndpoint }
+                    providerTransport = CustomAnalysisTransport(
+                        endpoint: endpoint, runID: runID, client: client, pacer: pacer, observer: observer,
+                        logger: logger, preDispatch: dispatchCheck
                     )
                 }
             } catch {
@@ -155,7 +162,10 @@ final class AnalysisTransportFactory {
 
     /// A key's pacer keeps the in-flight limit it was created with, so every path passes this one.
     private func sharedPacer(provider: AnalysisProvider, key: AnalysisProviderKey, snapshot: AnalysisPolicySnapshot) -> AnalysisKeyPacer {
-        policy.pacing.pacer(provider: provider, key: key, maxInFlight: snapshot.bundle.features.adDetection.window.maxInFlight)
+        policy.pacing.pacer(
+            provider: provider, key: key,
+            maxInFlight: provider == .custom ? 1 : snapshot.bundle.features.adDetection.window.maxInFlight
+        )
     }
 }
 

@@ -221,6 +221,11 @@ struct AnalysisPolicyClampTests {
         #expect(rejection { $0.modelCards.removeAll() } == nil)
     }
 
+    @Test("A bundle cannot supply a listener’s custom endpoint")
+    func customEndpoint() {
+        #expect(rejection { $0.providers[.custom] = $0.providers[.openai] } == .outOfBounds(field: "providers.custom"))
+    }
+
     @Test("Provider keys can only go to the pinned hosts over https")
     func providerHostsArePinned() {
         let foreign: [(AnalysisProvider, String)] = [

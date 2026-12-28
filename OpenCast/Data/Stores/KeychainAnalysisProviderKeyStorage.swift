@@ -10,6 +10,8 @@ import Synchronization
 nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStoring {
     static let defaultService = "com.connor.opencast.analysis-provider-keys"
 
+    private static let customTestAccount = "custom.tested"
+
     typealias Fault = @Sendable (AnalysisProviderKeyStoreError.Operation, _ synchronizable: Bool) -> OSStatus?
 
     private enum Form {
@@ -33,12 +35,13 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
         try serialized { () throws(AnalysisProviderKeyStoreError) in
             let before = try resolved(provider)?.form
             try key.withData { (data: Data) throws(AnalysisProviderKeyStoreError) in
-                try write(data, provider: provider, synchronizable: syncs)
+                if provider == .custom { _ = try decodeKey(data, provider: provider, synced: syncs) }
+                try write(data, account: provider.rawValue, synchronizable: syncs)
             }
             if syncs {
-                try delete(provider: provider, synchronizable: false)
+                try delete(account: provider.rawValue, synchronizable: false)
             } else if before == .synced {
-                try delete(provider: provider, synchronizable: true)
+                try delete(account: provider.rawValue, synchronizable: true)
             }
         }
     }
@@ -50,10 +53,32 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
         guard let item else {
             return nil
         }
-        guard let text = String(data: item.data, encoding: .utf8), let key = AnalysisProviderKey(text) else {
-            throw .unreadable
+        return try decodeKey(item.data, provider: provider, synced: item.form == .synced)
+    }
+
+    func storedCustomEndpoint() throws(AnalysisProviderKeyStoreError) -> StoredCustomEndpoint {
+        try serialized { () throws(AnalysisProviderKeyStoreError) in
+            let item = try resolved(.custom)
+            let approval = try read(Self.customTestAccount, synchronizable: false).flatMap {
+                try? JSONDecoder().decode(CustomEndpointApproval.self, from: $0)
+            }
+            return try resolveCustomEndpoint(
+                data: item?.data, synced: item?.form == .synced, approval: approval
+            ) { () throws(AnalysisProviderKeyStoreError) in
+                try delete(account: Self.customTestAccount, synchronizable: false)
+            }
         }
-        return key
+    }
+
+    func setCustomApproval(_ approval: CustomEndpointApproval?) throws(AnalysisProviderKeyStoreError) {
+        try serialized { () throws(AnalysisProviderKeyStoreError) in
+            if let approval {
+                guard let data = try? JSONEncoder().encode(approval) else { throw .unreadable }
+                try write(data, account: Self.customTestAccount, synchronizable: false)
+            } else {
+                try delete(account: Self.customTestAccount, synchronizable: false)
+            }
+        }
     }
 
     func remove(provider: AnalysisProvider, includingSyncedCopy: Bool) throws(AnalysisProviderKeyStoreError) {
@@ -61,9 +86,9 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
             // The synced copy first: if that fails, this device still holds
             // the key it showed, never another device's.
             if includingSyncedCopy {
-                try delete(provider: provider, synchronizable: true)
+                try delete(account: provider.rawValue, synchronizable: true)
             }
-            try delete(provider: provider, synchronizable: false)
+            try delete(account: provider.rawValue, synchronizable: false)
         }
     }
 
@@ -75,17 +100,18 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
             guard (current.form == .synced) != syncs else {
                 return
             }
-            try write(current.data, provider: provider, synchronizable: syncs)
-            try delete(provider: provider, synchronizable: !syncs)
+            if provider == .custom { _ = try decodeKey(current.data, provider: provider, synced: true) }
+            try write(current.data, account: provider.rawValue, synchronizable: syncs)
+            try delete(account: provider.rawValue, synchronizable: !syncs)
         }
     }
 
     func removeSyncedCopy(provider: AnalysisProvider) throws(AnalysisProviderKeyStoreError) {
         try serialized { () throws(AnalysisProviderKeyStoreError) in
-            guard try read(provider, synchronizable: false) != nil else {
+            guard try read(provider.rawValue, synchronizable: false) != nil else {
                 throw .notSaved
             }
-            try delete(provider: provider, synchronizable: true)
+            try delete(account: provider.rawValue, synchronizable: true)
         }
     }
 
@@ -102,7 +128,7 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
 
     func syncedCopyExists(for provider: AnalysisProvider) throws(AnalysisProviderKeyStoreError) -> Bool {
         try serialized { () throws(AnalysisProviderKeyStoreError) in
-            try read(provider, synchronizable: true) != nil
+            try read(provider.rawValue, synchronizable: true) != nil
         }
     }
 
@@ -111,17 +137,17 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
     /// An unreadable local item throws rather than falling back to a synced key this device did
     /// not choose.
     private func resolved(_ provider: AnalysisProvider) throws(AnalysisProviderKeyStoreError) -> (form: Form, data: Data)? {
-        if let local = try read(provider, synchronizable: false) {
+        if let local = try read(provider.rawValue, synchronizable: false) {
             return (.local, local)
         }
-        if let synced = try read(provider, synchronizable: true) {
+        if let synced = try read(provider.rawValue, synchronizable: true) {
             return (.synced, synced)
         }
         return nil
     }
 
-    private func read(_ provider: AnalysisProvider, synchronizable: Bool) throws(AnalysisProviderKeyStoreError) -> Data? {
-        var query = baseQuery(provider, synchronizable: synchronizable)
+    private func read(_ account: String, synchronizable: Bool) throws(AnalysisProviderKeyStoreError) -> Data? {
+        var query = baseQuery(account, synchronizable: synchronizable)
         query[kSecMatchLimit] = kSecMatchLimitOne
         query[kSecReturnData] = true
         var result: CFTypeRef?
@@ -144,8 +170,8 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
 
     /// The second add covers an item deleted between the add and the update. Any failure throws,
     /// so the caller never deletes the other form without this one in place.
-    private func write(_ data: Data, provider: AnalysisProvider, synchronizable: Bool) throws(AnalysisProviderKeyStoreError) {
-        let itemQuery = baseQuery(provider, synchronizable: synchronizable)
+    private func write(_ data: Data, account: String, synchronizable: Bool) throws(AnalysisProviderKeyStoreError) {
+        let itemQuery = baseQuery(account, synchronizable: synchronizable)
         let accessibility = Self.accessibility(synchronizable: synchronizable)
         var addition = itemQuery
         addition[kSecValueData] = data
@@ -177,8 +203,8 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
         }
     }
 
-    private func delete(provider: AnalysisProvider, synchronizable: Bool) throws(AnalysisProviderKeyStoreError) {
-        let query = baseQuery(provider, synchronizable: synchronizable)
+    private func delete(account: String, synchronizable: Bool) throws(AnalysisProviderKeyStoreError) {
+        let query = baseQuery(account, synchronizable: synchronizable)
         let status = perform(.delete, synchronizable: synchronizable) {
             SecItemDelete(query as CFDictionary)
         }
@@ -191,11 +217,11 @@ nonisolated struct KeychainAnalysisProviderKeyStorage: AnalysisProviderKeyStorin
         synchronizable ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     }
 
-    private func baseQuery(_ provider: AnalysisProvider, synchronizable: Bool) -> [CFString: Any] {
+    private func baseQuery(_ account: String, synchronizable: Bool) -> [CFString: Any] {
         [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,
-            kSecAttrAccount: provider.rawValue,
+            kSecAttrAccount: account,
             kSecAttrSynchronizable: synchronizable,
         ]
     }

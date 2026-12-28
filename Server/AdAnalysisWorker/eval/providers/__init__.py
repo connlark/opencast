@@ -14,6 +14,7 @@ from .base import Adapter, Answer, ContextExceeded, RateLimiter, http, safe_erro
 from .cf_gateway_chat import CFGatewayChatAdapter, CFGatewayMessagesAdapter
 from .gemini import GeminiAdapter
 from .openai_responses import OpenAIResponsesAdapter
+from .openrouter import OpenRouterAdapter
 from .workers_ai import WorkersAIAdapter
 
 _ADAPTERS = [
@@ -45,6 +46,7 @@ _ADAPTERS = [
     OpenAIResponsesAdapter("gpt-5.6-luna"),
     # Step 0: gpt-6-luna rejects "minimal" (400); it accepts none..max.
     OpenAIResponsesAdapter("gpt-6-luna", context_limit=922_000),
+    OpenRouterAdapter(),
     AnthropicMessagesAdapter("claude-haiku-5-5", context_limit=1_000_000),
     # 2026-10-23: Opus 5.5 returns 400 for `thinking: disabled`
     # at every effort, so `none` is not offered; adaptive + effort only.

@@ -399,12 +399,145 @@ struct AnalysisProviderKeyStoreTests {
 
     // MARK: - Observable store
 
+    @Test("A custom endpoint and its local approval survive relaunch and are removed together")
+    func customEndpointRoundTrip() throws {
+        let service = AnalysisKeychainTestService()
+        defer { service.deleteAll() }
+        let store = AnalysisProviderKeyStore(storage: service.storage())
+        let endpoint = try CustomAnalysisEndpoint(
+            baseURL: "https://example.com:8080/api/v1",
+            key: AnalysisKeyFixtures.key(Self.k),
+            modelID: "vendor/model:free",
+            thinking: "high",
+            headers: [AnalysisHTTPHeader("x-session", "fixture-{run_id}")],
+            capabilities: .init(schema: false, reasoningEffort: true, maxCompletionTokens: true)
+        )
+        try store.save(endpoint, syncs: false)
+        let endpointID = try #require(store.customEndpointID)
+        #expect(store.customAutoSkipID == nil)
+        try store.setCustomAutoSkip(true, for: endpoint)
+
+        let reloaded = AnalysisProviderKeyStore(storage: service.storage())
+        let read = try #require(try reloaded.customEndpoint())
+        #expect(reloaded.customAutoSkipID == endpointID)
+        #expect(service.items(account: "custom").map(\.accessible) == [local])
+        #expect(service.items(account: "custom.tested").map(\.accessible) == [local])
+        try reloaded.requireCustomTest(for: read.credential)
+        #expect(read.baseURL.absoluteString == "https://example.com:8080/api/v1")
+        #expect(read.key.digest == endpoint.key.digest)
+        #expect(read.modelID == "vendor/model:free")
+        #expect(read.thinking == "high")
+        #expect(read.headers == [AnalysisHTTPHeader("x-session", "fixture-{run_id}")])
+        #expect(!read.capabilities.schema)
+        #expect(read.capabilities.maxCompletionTokens)
+
+        try reloaded.setCustomAutoSkip(false, for: read)
+        #expect(reloaded.customAutoSkipID == nil)
+        #expect(reloaded.customEndpointID == endpointID)
+        try reloaded.setCustomAutoSkip(true, for: read)
+        #expect(reloaded.customAutoSkipID == endpointID)
+        try reloaded.remove(provider: .custom, includingSyncedCopy: false)
+        #expect(reloaded.customAutoSkipID == nil)
+        #expect(service.items(account: "custom").isEmpty)
+        #expect(service.items(account: "custom.tested").isEmpty)
+        try reloaded.save(endpoint, syncs: false)
+        let newID = try #require(reloaded.customEndpointID)
+        #expect(newID != endpointID)
+        #expect(reloaded.customAutoSkipID == nil)
+    }
+
+    @Test("Stale consent cannot enable automatic skips after a change to tested capabilities")
+    func customAutoSkipRequiresExactEndpoint() throws {
+        let endpoint = try CustomAnalysisEndpoint(
+            baseURL: "https://example.com/v1", key: AnalysisKeyFixtures.key(Self.k), modelID: "model"
+        )
+        let keys = AnalysisProviderKeyStore(storage: InMemoryAnalysisProviderKeyStorage())
+        try keys.save(endpoint, syncs: false)
+        try keys.setCustomAutoSkip(true, for: endpoint)
+        let id = try #require(keys.customAutoSkipID)
+        try keys.save(endpoint, syncs: true)
+        #expect(keys.customAutoSkipID == id)
+
+        try keys.save(endpoint.with(capabilities: .init(schema: false)), syncs: true)
+        let changedID = try #require(keys.customEndpointID)
+        #expect(changedID != id)
+        #expect(keys.customAutoSkipID == nil)
+        #expect(throws: AnalysisProviderKeyStoreError.customEndpointNeedsTest) {
+            try keys.setCustomAutoSkip(true, for: endpoint)
+        }
+    }
+
+    @Test("A synced replacement or removal revokes consent even if the original returns", arguments: [true, false])
+    func customAutoSkipRevokedBySync(removing: Bool) async throws {
+        let endpoint = try CustomAnalysisEndpoint(
+            baseURL: "https://example.com/v1", key: AnalysisKeyFixtures.key(Self.k), modelID: "model"
+        )
+        let storage = InMemoryAnalysisProviderKeyStorage()
+        let keys = AnalysisProviderKeyStore(storage: storage)
+        try keys.save(endpoint, syncs: true)
+        try keys.setCustomAutoSkip(true, for: endpoint)
+
+        let changed = endpoint.with(capabilities: .init(reasoningEffort: false))
+        let data = removing ? nil : AnalysisKeyFixtures.bytes(of: changed.credential)
+        storage.place(data, provider: .custom, synchronizable: true)
+        await keys.refreshPresences()
+        #expect(keys.customAutoSkipID == nil)
+        #expect(keys.customEndpointID == nil)
+        #expect(throws: AnalysisProviderKeyStoreError.customEndpointNeedsTest) {
+            try keys.setCustomAutoSkip(true, for: changed)
+        }
+
+        storage.place(AnalysisKeyFixtures.bytes(of: endpoint.credential), provider: .custom, synchronizable: true)
+        let relaunched = AnalysisProviderKeyStore(storage: storage)
+        await relaunched.refreshPresences()
+        #expect(relaunched.customAutoSkipID == nil)
+        #expect(relaunched.customEndpointNeedsTest)
+    }
+
+    @Test("A failed Keychain update cannot enable automatic skips")
+    func customAutoSkipWriteFailure() throws {
+        let service = AnalysisKeychainTestService()
+        defer { service.deleteAll() }
+        let faults = AnalysisKeychainFaultScript()
+        let keys = AnalysisProviderKeyStore(storage: service.storage(fault: faults.fault))
+        let endpoint = try CustomAnalysisEndpoint(
+            baseURL: "https://example.com/v1", key: AnalysisKeyFixtures.key(Self.k), modelID: "model"
+        )
+        try keys.save(endpoint, syncs: false)
+        faults.fail(.update, with: errSecNotAvailable)
+        #expect(throws: AnalysisProviderKeyStoreError.keychain(operation: .update, status: errSecNotAvailable)) {
+            try keys.setCustomAutoSkip(true, for: endpoint)
+        }
+        #expect(keys.customAutoSkipID == nil)
+    }
+
+    @Test("An HTTP endpoint can neither move to synced storage nor be read from it")
+    func homeEndpointIsLocal() throws {
+        let endpoint = try CustomAnalysisEndpoint(
+            baseURL: "http://192.168.1.10:8080/v1", key: AnalysisKeyFixtures.key(Self.k), modelID: "model"
+        )
+        let storage = InMemoryAnalysisProviderKeyStorage()
+        let keys = AnalysisProviderKeyStore(storage: storage)
+        try keys.save(endpoint, syncs: false)
+        #expect(throws: AnalysisProviderKeyStoreError.localEndpointCannotSync) {
+            try keys.setSyncs(true, provider: .custom)
+        }
+        #expect(throws: AnalysisProviderKeyStoreError.localEndpointCannotSync) {
+            try keys.save(endpoint, syncs: true)
+        }
+        #expect(storage.stored(.custom).synced == nil)
+        let received = InMemoryAnalysisProviderKeyStorage(seeded: [.custom: (endpoint.credential, syncs: true)])
+        #expect(throws: AnalysisProviderKeyStoreError.localEndpointCannotSync) {
+            try AnalysisProviderKeyStore(storage: received).customEndpoint()
+        }
+    }
+
     @Test("The store reads nothing until refreshed, then publishes every provider")
     func storeRefreshPublishesPresences() async throws {
         let storage = InMemoryAnalysisProviderKeyStorage(seeded: [.openai: (AnalysisKeyFixtures.key(google), syncs: false)])
         let store = AnalysisProviderKeyStore(storage: storage)
 
-        #expect(store.presences == [.google: AnalysisKeyPresence.none, .openai: AnalysisKeyPresence.none])
+        #expect(store.presences == [.google: AnalysisKeyPresence.none, .openai: AnalysisKeyPresence.none, .custom: AnalysisKeyPresence.none])
         #expect(store.syncedCopyStatus(.google) == .unknown)
         #expect(!store.hasSavedKey)
 

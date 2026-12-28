@@ -56,6 +56,38 @@ struct RemoteTranscriptionContinuationTests {
         case generate
     }
 
+    @Test("Remote jobs send only supported non-English feed language hints", arguments: [
+        (RemoteTranscriptionJobPurpose.transcription, nil as String?, nil as String?),
+        (.transcription, "es-MX", "es"),
+        (.adDetection, "NB_NO", "no"),
+        (.transcription, "fra", "fr"),
+        (.transcription, "es--MX", nil),
+        (.transcription, "zu", nil),
+        (.transcription, "EN-us", nil),
+    ])
+    func remoteLanguageHint(purpose: RemoteTranscriptionJobPurpose, feed: String?, expected: String?) async throws {
+        let device = try await makeDevice(episodeIDs: ["ep-language"])
+        let episode = device.episode("ep-language")
+        let rig = makeAppModel(device)
+        rig.appModel.library.podcastCacheByFeedURL[episode.podcastID] = PodcastCacheSnapshot(
+            feedURL: episode.podcastID, title: episode.podcastTitle, author: nil, summary: nil,
+            websiteURL: nil, artworkURL: nil, updatedAt: .now, languageCode: feed
+        )
+
+        switch purpose {
+        case .transcription:
+            rig.appModel.remoteTranscription.start(episode: episode, modelContext: device.context)
+        case .adDetection:
+            rig.appModel.startAdFreePass(for: episode, modelContext: device.context, mode: .cloud)
+        }
+        _ = await waitUntil { !device.api.createRequests.isEmpty }
+        rig.appModel.adFreePass.reset()
+        await rig.parkRemote()
+
+        let request = try #require(device.api.createRequests.first)
+        #expect(request.languageCode == expected)
+    }
+
     // MARK: Arm only from a user action
 
     @Test("A user start arms after the reservation and the run exist, and every phase reaches the callback with its episode")

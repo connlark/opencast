@@ -11,6 +11,7 @@ nonisolated enum AIServicesCopy {
         switch provider {
         case .google: "Google Gemini"
         case .openai: "OpenAI"
+        case .custom: "Custom Endpoint"
         }
     }
 
@@ -18,6 +19,7 @@ nonisolated enum AIServicesCopy {
         switch provider {
         case .google: "Google"
         case .openai: "OpenAI"
+        case .custom: "Custom Endpoint"
         }
     }
 
@@ -44,22 +46,22 @@ nonisolated enum AIServicesCopy {
     }
 
     static func noticeSecondParagraph(units: Int) -> String {
-        "After that, every install keeps \(units.formatted()) free analyses. Beyond those, the two features use an API key from Google or OpenAI that you add in Settings › AI Services, and that provider bills you for what you use."
+        "After that, every install keeps \(units.formatted()) free analyses. Beyond those, the two features use an API key for Google, OpenAI or a custom endpoint that you add in Settings › AI Services, and that provider bills you for what you use."
     }
 
     static func noticeBodyCountKnown(_ units: Int) -> String {
         switch units {
         case 0:
-            "This install has used its free analyses. The two features now use an API key from Google or OpenAI that you add in Settings › AI Services, and that provider bills you for what you use."
+            "This install has used its free analyses. The two features now use an API key for Google, OpenAI or a custom endpoint that you add in Settings › AI Services, and that provider bills you for what you use."
         case 1:
-            "This install has 1 free analysis left. After that, the two features use an API key from Google or OpenAI that you add in Settings › AI Services, and that provider bills you for what you use."
+            "This install has 1 free analysis left. After that, the two features use an API key for Google, OpenAI or a custom endpoint that you add in Settings › AI Services, and that provider bills you for what you use."
         default:
-            "This install has \(units.formatted()) free analyses left. After those, the two features use an API key from Google or OpenAI that you add in Settings › AI Services, and that provider bills you for what you use."
+            "This install has \(units.formatted()) free analyses left. After those, the two features use an API key for Google, OpenAI or a custom endpoint that you add in Settings › AI Services, and that provider bills you for what you use."
         }
     }
 
     static func noticeBodyCountUnknown(units: Int) -> String {
-        "Every install keeps \(units.formatted()) free analyses. After those, the two features use an API key from Google or OpenAI that you add in Settings › AI Services, and that provider bills you for what you use."
+        "Every install keeps \(units.formatted()) free analyses. After those, the two features use an API key for Google, OpenAI or a custom endpoint that you add in Settings › AI Services, and that provider bills you for what you use."
     }
 
     static func noticeRowBeforeTrial(date: String, units: Int) -> String {
@@ -90,13 +92,13 @@ nonisolated enum AIServicesCopy {
     static let providerHeader = "Model"
     static let usageHeader = "Usage"
     static let providersFooter = "Ad detection and Chapters & Summary run on your device and call the provider you choose with your own key. Recap and Ask use Apple's Private Cloud Compute and need no key."
-    static let providersFooterWithPlaylistBuilder = "Ad detection, Chapters & Summary and Build a Playlist run on your device and call the provider you choose with your own key. Build a Playlist always needs your own key. Recap and Ask use Apple's Private Cloud Compute and need no key."
+    static let providersFooterWithPlaylistBuilder = "Ad detection, Chapters & Summary and Build a Playlist run on your device and call the provider you choose with your own key. Build a Playlist needs your own Google or OpenAI key. Recap and Ask use Apple's Private Cloud Compute and need no key."
 
     static func providersFooterInHandoverWindow(_ footer: String, date: String) -> String {
         "\(footer) Until \(date), when Google says a Google key is on its free tier, opencast runs ad detection on its trial service instead when that service is available."
     }
 
-    static let geminiPrivacyFootnote = "Use a key from a Google project with billing set up, or an OpenAI account with credit. A key on Google's free tier is too limited for these features, and Google may use what a free-tier key sends to improve its products."
+    static let geminiPrivacyFootnote = "Use a key for your custom endpoint, a Google project with billing set up or an OpenAI account with credit. A key on Google's free tier is too limited for these features, and Google may use what a free-tier key sends to improve its products."
     static let noKey = "No key"
     static let keySaved = "Key saved"
     static let statusUnavailable = "Key status unavailable"
@@ -195,15 +197,31 @@ nonisolated enum AIServicesCopy {
         }
     }
 
+    static let localNetworkDenied = "Allow Local Network access for opencast in Settings › Privacy & Security › Local Network."
+    static let noMatchingProvider = "No provider for this model meets your routing requirements. Check the model and privacy setting."
+    static let customEndpointNeedsTest = "Test and save the custom endpoint on this device in Settings › AI Services."
+    static let customDisclosure = "Test sends a short request that may cost money. Ad detection and Chapters & Summary send transcript text and episode and show titles to your server. Its operator decides what it keeps."
+    static let httpDisclosure = "Your key, headers and transcript travel unencrypted on this network. On another network the same address may reach a different server. HTTP settings stay on this device."
+
     static let testResultFreeTier = "Key works, but it is on Google's free tier, which is too limited for these features. Set up billing for its project in Google AI Studio."
 
     static func testResult(_ result: AnalysisKeyTestResult, provider: AnalysisProvider) -> String {
         let name = shortName(provider)
         switch result {
         case .accepted:
-            return "Key works"
+            return provider == .custom ? "Server and model responded" : "Key works"
         case .failed(let failure):
             switch failure {
+            case .localNetworkDenied:
+                return localNetworkDenied
+            case .noMatchingProvider:
+                return noMatchingProvider
+            case .modelUnavailable where provider == .custom:
+                return "Model unavailable. Check the base URL and model name."
+            case .malformedAnswer where provider == .custom:
+                return "The server did not return a usable answer. Check the model and thinking level."
+            case .requestRejected where provider == .custom:
+                return "The server rejected the request. Check the model, headers and access."
             case .invalidKey:
                 return "Key not accepted"
             case .billingOrQuota:
@@ -234,11 +252,11 @@ nonisolated enum AIServicesCopy {
     static func keyRequiredBody(_ status: AnalysisTrialStatus, trialDate: String, lifetimeUnits: Int) -> String {
         switch status {
         case .exhausted:
-            "Your \(lifetimeUnits.formatted()) free analyses are used. Add a Gemini or OpenAI key in Settings to run ad detection and Chapters & Summary on your own account."
+            "Your \(lifetimeUnits.formatted()) free analyses are used. Add a Google, OpenAI or custom endpoint key in Settings to run ad detection and Chapters & Summary on your own account."
         case .unitsLeft(1):
-            "You have 1 free analysis left. Add a Gemini or OpenAI key in Settings to run ad detection and Chapters & Summary on your own account."
+            "You have 1 free analysis left. Add a Google, OpenAI or custom endpoint key in Settings to run ad detection and Chapters & Summary on your own account."
         case .unitsLeft(let units):
-            "You have \(units.formatted()) free analyses left. Add a Gemini or OpenAI key in Settings to run ad detection and Chapters & Summary on your own account."
+            "You have \(units.formatted()) free analyses left. Add a Google, OpenAI or custom endpoint key in Settings to run ad detection and Chapters & Summary on your own account."
         case .notStarted:
             "Until \(trialDate), ad detection and Chapters & Summary work without a key. After that, every install keeps \(lifetimeUnits.formatted()) free analyses, then asks for a key."
         }

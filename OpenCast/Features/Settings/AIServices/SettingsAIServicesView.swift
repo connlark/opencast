@@ -31,7 +31,7 @@ struct SettingsAIServicesView: View {
         guard appModel.isPlaylistBuilderEligible else {
             return
         }
-        for provider in AnalysisProvider.allCases {
+        for provider in AnalysisProvider.allCases where provider != .custom {
             _ = appModel.playlistBuilderConsent.isGranted(provider, modelContext: modelContext)
         }
     }

@@ -1,6 +1,8 @@
 /// Carries the Keychain operation and status only, never key material or provider text.
 nonisolated enum AnalysisProviderKeyStoreError: Error, Equatable, Sendable {
     case notSaved
+    case localEndpointCannotSync
+    case customEndpointNeedsTest
     /// The stored bytes are not a key.
     case unreadable
     case keychain(operation: Operation, status: Int32)

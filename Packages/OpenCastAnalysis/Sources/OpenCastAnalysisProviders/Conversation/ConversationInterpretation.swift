@@ -43,11 +43,11 @@ extension ConversationFailure {
         case .billingOrQuota: .billingOrQuota
         case .dailyLimit: .dailyLimit
         case .rateLimited: .rateLimited
-        case .modelUnavailable: .modelUnavailable
+        case .modelUnavailable, .noMatchingProvider: .modelUnavailable
         case .overloaded: .overloaded
         case .timeout: .timeout
         case .malformedAnswer: .malformedAnswer
-        case .unreachable: .unreachable
+        case .unreachable, .localNetworkDenied: .unreachable
         case .keyRequired: .keyRequired
         case .requestRejected, .trialExhausted, .trialRunBound, .trialPaused, .trialUnavailable: .requestRejected
         }

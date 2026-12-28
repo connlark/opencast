@@ -4,26 +4,34 @@ import OpenCastPlayback
 
 @Observable
 final class PlaybackSkipZoneCoordinator {
-    /// Below the auto-skip confidence floor; never handed to `PlaybackAdSkipPolicy`.
     private(set) var displayOnlySkipZones: [PlaybackSkipZone] = []
 
     @ObservationIgnored private let playback: AVFoundationPlaybackController
     @ObservationIgnored private let downloads: DownloadStore
     @ObservationIgnored private let transcriptions: EpisodeTranscriptionStore
     @ObservationIgnored private let adAnalyses: EpisodeAdAnalysisStore
+    @ObservationIgnored private let analysisKeys: AnalysisProviderKeyStore
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var installedEpisodeID: String?
+    @ObservationIgnored private var installedCustomEndpointID: UUID?
+    private var installedCustomAnalysis = false
+
+    var currentZoneCount: Int {
+        playback.skipZones.count + (installedCustomAnalysis ? displayOnlySkipZones.count : 0)
+    }
 
     init(
         playback: AVFoundationPlaybackController,
         downloads: DownloadStore,
         transcriptions: EpisodeTranscriptionStore,
-        adAnalyses: EpisodeAdAnalysisStore
+        adAnalyses: EpisodeAdAnalysisStore,
+        analysisKeys: AnalysisProviderKeyStore
     ) {
         self.playback = playback
         self.downloads = downloads
         self.transcriptions = transcriptions
         self.adAnalyses = adAnalyses
+        self.analysisKeys = analysisKeys
     }
 
     /// Zones attach a beat after playback starts: the documents load and fingerprint off the main
@@ -57,16 +65,25 @@ final class PlaybackSkipZoneCoordinator {
                 return
             }
 
-            let loaded = await loadCurrentZoneTiers(episodeID: episodeID)
+            let loaded = await loadCurrentAnalysis(episodeID: episodeID)
             guard !Task.isCancelled, playback.currentEpisode?.id.rawValue == episodeID else {
                 return
             }
-            // Validate after every suspension: a stream, replacement download,
-            // or deleted file must never inherit another audio assembly's times.
-            let tiers = isPlaybackAligned(episodeID: episodeID, sourceSHA256: loaded.sourceSHA256)
-                ? loaded.tiers : .empty
-            install(tiers, forEpisodeID: episodeID)
+            guard let loaded, isPlaybackAligned(episodeID: episodeID, sourceSHA256: loaded.sourceSHA256) else {
+                install(.empty, forEpisodeID: episodeID)
+                return
+            }
+            install(zoneTiers(for: loaded), forEpisodeID: episodeID, document: loaded.document)
         }
+    }
+
+    func customAutoSkipChanged() {
+        guard let installedCustomEndpointID, installedEpisodeID == playback.currentEpisode?.id.rawValue else { return }
+        if installedCustomEndpointID != analysisKeys.customAutoSkipID {
+            guard !playback.skipZones.isEmpty else { return }
+            playback.setSkipZones([])
+        }
+        refreshForCurrentEpisode()
     }
 
     func refreshIfCurrentEpisode(episodeID: String) {
@@ -88,8 +105,9 @@ final class PlaybackSkipZoneCoordinator {
             await refreshTask?.value
         }
 
-        let loaded = await loadCurrentZoneTiers(episodeID: episode.episodeID)
-        return loaded.tiers.autoSkip.count
+        guard let loaded = await loadCurrentAnalysis(episodeID: episode.episodeID) else { return 0 }
+        let tiers = zoneTiers(for: loaded)
+        return tiers.autoSkip.count + (loaded.document.isCustomAnalysis ? tiers.displayOnly.count : 0)
     }
 
     func undoLastAutoSkip() {
@@ -103,24 +121,25 @@ final class PlaybackSkipZoneCoordinator {
         playback.seek(to: target, intent: NowPlayingAutoSkipUndo.seekIntent)
     }
 
-    private func loadCurrentZoneTiers(
-        episodeID: String
-    ) async -> (tiers: EpisodeAdAnalysisZoneTiers, sourceSHA256: String) {
-        guard adAnalyses.record(for: episodeID)?.state == .completed else {
-            return (.empty, "")
-        }
-        guard let transcriptDocument = try? await transcriptions.loadDocument(for: episodeID),
+    private typealias LoadedAnalysis = (document: EpisodeAdAnalysisDocument, duration: TimeInterval, sourceSHA256: String)
+
+    private func loadCurrentAnalysis(episodeID: String) async -> LoadedAnalysis? {
+        guard adAnalyses.record(for: episodeID)?.state == .completed,
+              let transcriptDocument = try? await transcriptions.loadDocument(for: episodeID),
               let analysisDocument = try? await adAnalyses.loadDocument(for: episodeID, transcript: transcriptDocument),
               await adAnalyses.isCurrentAnalysisDocumentOffCaller(analysisDocument, for: transcriptDocument)
         else {
-            return (.empty, "")
+            return nil
         }
 
-        return (
-            // Not the RSS duration, which can exclude dynamic ads: the zones describe the
-            // transcribed file.
-            EpisodeAdAnalysisZoneMapper.zoneTiers(for: analysisDocument, duration: transcriptDocument.audioDuration),
-            transcriptDocument.sourceFileSHA256
+        return (analysisDocument, transcriptDocument.audioDuration, transcriptDocument.sourceFileSHA256)
+    }
+
+    private func zoneTiers(for loaded: LoadedAnalysis) -> EpisodeAdAnalysisZoneTiers {
+        EpisodeAdAnalysisZoneMapper.zoneTiers(
+            for: loaded.document,
+            duration: loaded.duration,
+            customAutoSkipID: analysisKeys.customAutoSkipID
         )
     }
 
@@ -133,7 +152,7 @@ final class PlaybackSkipZoneCoordinator {
         ) == .verified
     }
 
-    private func install(_ tiers: EpisodeAdAnalysisZoneTiers, forEpisodeID episodeID: String?) {
+    private func install(_ tiers: EpisodeAdAnalysisZoneTiers, forEpisodeID episodeID: String?, document: EpisodeAdAnalysisDocument? = nil) {
         let installingEpisodeID = episodeID
         playback.setSkipZones(tiers.autoSkip)
         guard playback.currentEpisode?.id.rawValue == installingEpisodeID else {
@@ -142,5 +161,7 @@ final class PlaybackSkipZoneCoordinator {
 
         displayOnlySkipZones = tiers.displayOnly
         installedEpisodeID = installingEpisodeID
+        installedCustomEndpointID = document?.customEndpointID
+        installedCustomAnalysis = document?.isCustomAnalysis == true
     }
 }

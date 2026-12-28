@@ -119,6 +119,91 @@ struct AnalysisRouteResolverTests {
 
     // MARK: New runs
 
+    @Test("A custom endpoint runs when chosen or alone and never serves Build a Playlist")
+    func customRouteOrder() async throws {
+        let endpoint = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: Self.openAIKey, modelID: "vendor/model")
+        let keys: [AnalysisProvider: AnalysisProviderKey] = [.google: Self.googleKey, .openai: Self.openAIKey]
+        let selected = Stack(keys: keys, effective: .custom)
+        let fallback = Stack(keys: keys, effective: nil)
+        try selected.keys.save(endpoint, syncs: false)
+        try fallback.keys.save(endpoint, syncs: false)
+
+        #expect(await selected.resolve(.adDetection).route == .direct(provider: .custom))
+        #expect(await fallback.resolve(.adDetection).route == .direct(provider: .google))
+        try fallback.keys.remove(provider: .google, includingSyncedCopy: false)
+        #expect(await fallback.resolve(.adDetection).route == .direct(provider: .openai))
+        try fallback.keys.remove(provider: .openai, includingSyncedCopy: false)
+        #expect(await fallback.resolve(.chaptersSummary).route == .direct(provider: .custom))
+        guard case .keyRequired(.noKey) = fallback.resolver.resolvePlaylistBuilder() else {
+            Issue.record("The playlist builder accepted a custom endpoint")
+            return
+        }
+        #expect(fallback.statusFetches.count == 0)
+    }
+
+    @Test("An endpoint arriving through sync waits for a local Test instead of using another account")
+    func syncedEndpointRequiresLocalTest() async throws {
+        let stack = Stack(keys: [.google: Self.googleKey], effective: .custom)
+        let endpoint = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: Self.openAIKey, modelID: "vendor/model")
+        try stack.storage.save(endpoint.credential, provider: .custom, syncs: true)
+        await stack.keys.refreshPresences()
+
+        #expect(stack.keys.customEndpointNeedsTest)
+        #expect(await stack.resolve(.adDetection).route == .keyRequired(.customEndpointNeedsTest))
+        try stack.keys.remove(provider: .google, includingSyncedCopy: false)
+        #expect(await stack.resolve(.chaptersSummary).route == .keyRequired(.customEndpointNeedsTest))
+        #expect(stack.statusFetches.count == 0)
+
+        try stack.keys.save(endpoint, syncs: true)
+        #expect(await stack.resolve(.adDetection).route == .direct(provider: .custom))
+        try stack.keys.remove(provider: .custom, includingSyncedCopy: true)
+        try stack.storage.save(endpoint.credential, provider: .custom, syncs: true)
+        #expect(await stack.resolve(.adDetection).route == .keyRequired(.customEndpointNeedsTest))
+    }
+
+    @Test("Changing only a custom header invalidates both an open run and its pending dispatch")
+    func customCredentialChange() async throws {
+        let stack = Stack(effective: .custom)
+        let endpoint = try CustomAnalysisEndpoint(
+            baseURL: "https://example.com/v1", key: Self.openAIKey, modelID: "vendor/model",
+            headers: [AnalysisHTTPHeader("x-session", "{run_id}")]
+        )
+        try stack.keys.save(endpoint, syncs: true)
+        let endpointID = try #require(stack.keys.customEndpointID)
+        let resolution = await stack.resolve(.adDetection)
+        let policy = try #require(resolution.policy)
+        let run = AnalysisRunRecord(
+            feature: .adDetection, episodeID: "episode", podcastID: "show", transcriptFingerprint: "fixture",
+            resolution: resolution, policy: policy
+        )
+        try stack.runs.begin(run)
+        let client = CapturingAnalysisHTTPClient()
+        let factory = AnalysisTransportFactory(policy: .fixed(stack.snapshot), runs: stack.runs, keys: stack.storage, client: client)
+        let transport = try factory.makeTransport(for: resolution, runID: run.id, observer: stack.runs.observer(runID: run.id))
+        #expect(await stack.resolve(.adDetection, resuming: run.id).resumingRunID == run.id)
+        #expect(run.modelID == "custom")
+
+        let changed = try CustomAnalysisEndpoint(baseURL: "https://example.com/v1", key: Self.openAIKey, modelID: "vendor/model")
+        try stack.storage.save(changed.credential, provider: .custom, syncs: true)
+        _ = await AnalysisRunner(transport: transport).detectAds(AnalysisRunTestFixtures.request(), policy: try #require(policy.adDetection))
+        #expect(client.sent.isEmpty)
+        #expect(factory.keyRemoval(runID: run.id) == .customEndpointNeedsTest)
+
+        try stack.keys.save(changed, syncs: true)
+        #expect(await stack.resolve(.adDetection, resuming: run.id).resumingRunID == nil)
+
+        try stack.keys.save(endpoint, syncs: true)
+        #expect(stack.keys.customEndpointID != endpointID)
+        #expect(await stack.resolve(.adDetection, resuming: run.id).customEndpointID == endpointID)
+    }
+
+    @Test("An unreadable custom credential does not spend the trial")
+    func malformedCustomCredential() async {
+        let stack = Stack(keys: [.custom: Self.openAIKey], effective: .custom)
+        #expect(await stack.resolve(.chaptersSummary).route == .keyRequired(.keychainUnreadable))
+        #expect(stack.statusFetches.count == 0)
+    }
+
     @Test("A saved key routes direct with the bundle's entry, its in-flight limit and the key", arguments: [AnalysisFeature.adDetection, .chaptersSummary], [AnalysisProvider.google, .openai])
     func savedKeyRoutesDirect(feature: AnalysisFeature, provider: AnalysisProvider) async {
         let key = provider == .google ? Self.googleKey : Self.openAIKey

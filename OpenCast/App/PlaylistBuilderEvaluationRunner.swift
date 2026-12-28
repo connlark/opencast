@@ -324,6 +324,7 @@ enum PlaylistBuilderEvaluationRunner {
         switch failure {
         case .timeout: "timeout"
         case .network: "network"
+        case .localNetworkDenied: "local_network_denied"
         case .oversizedBody: "oversized_body"
         }
     }

@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-27T10:18:12Z",
+  "updatedAt": "2026-12-28T09:34:42Z",
   "topics": [
     {
       "id": "why-we-charge",
       "title": "Why some features cost money",
       "symbol": "dollarsign.circle",
       "summary": "Open source, no ads, and cloud work priced at cost.",
-      "updatedAt": "2026-11-08T02:50:31Z",
+      "updatedAt": "2026-12-28T09:34:42Z",
       "related": [
         "credits",
         "ai-keys"
@@ -23,7 +23,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Cloud transcription runs on Cloudflare Workers AI and uses **transcription credits**. From version 2026.11.1 it is the only feature that does: ad detection and Chapters & Summary run on your device and call Google Gemini or OpenAI with an API key you add in Settings › AI Services, so your provider bills your own account. Ad detection that opencast runs on its trial service is not billed to you. Until January 1, 2027 they also work without a key; after that, every install keeps five free analyses, then asks for one. In versions before 2026.11.1, ad detection and Chapters & Summary use Google's Gemini models through opencast's own services, and Chapters & Summary uses credits."
+          "text": "Cloud transcription runs on Cloudflare Workers AI and uses **transcription credits**. From version 2026.11.1 it is the only feature that does: ad detection and Chapters & Summary run on your device and call Google Gemini, OpenAI or (from 2026.12.3) your custom server with an API key you add in Settings › AI Services, so your provider bills your own account. Ad detection that opencast runs on its trial service is not billed to you. Until January 1, 2027 they also work without a key; after that, every install keeps five free analyses, then asks for one. In versions before 2026.11.1, ad detection and Chapters & Summary use Google's Gemini models through opencast's own services, and Chapters & Summary uses credits."
         },
         {
           "type": "bullets",
@@ -164,7 +164,7 @@
       "title": "Ad detection",
       "symbol": "forward.end",
       "summary": "Find promo and ad breaks on your device or in the cloud.",
-      "updatedAt": "2026-12-27T10:18:12Z",
+      "updatedAt": "2026-12-28T09:34:42Z",
       "related": [
         "credits",
         "transcription-engines",
@@ -189,7 +189,7 @@
         },
         {
           "type": "paragraph",
-          "text": "From version 2026.11.1, in both modes your device sends the transcript text to Google Gemini or OpenAI with the API key you add in Settings › AI Services, and opencast's servers are not in that path. From version 2026.11.2, until January 1, 2027, ad detection with a Google key on the free tier runs through the trial service when that service is available. Without a key it goes through opencast's trial service, which adds opencast's Google key and stores none of the text: until January 1, 2027 with no limit per install, then for five free analyses per install. In versions before 2026.11.1, the transcript text is sent to opencast's ad-analysis service, which uses Google's Gemini models to find the breaks. The audio itself never leaves your device unless you chose the cloud option."
+          "text": "From version 2026.11.1, in both modes your device sends the transcript text to Google Gemini, OpenAI or (from 2026.12.3) your custom server with the API key you add in Settings › AI Services, and opencast's servers are not in that path. From version 2026.11.2, until January 1, 2027, ad detection with a Google key on the free tier runs through the trial service when that service is available. Without a key it goes through opencast's trial service, which adds opencast's Google key and stores none of the text: until January 1, 2027 with no limit per install, then for five free analyses per install. In versions before 2026.11.1, the transcript text is sent to opencast's ad-analysis service, which uses Google's Gemini models to find the breaks. The audio itself never leaves your device unless you chose the cloud option."
         },
         {
           "type": "paragraph",
@@ -205,8 +205,8 @@
       "id": "ai-keys",
       "title": "Using your own API key",
       "symbol": "key",
-      "summary": "Ad detection and Chapters & Summary on your own Google or OpenAI account.",
-      "updatedAt": "2026-12-19T06:49:12Z",
+      "summary": "Ad detection and Chapters & Summary with Google, OpenAI or a server you choose.",
+      "updatedAt": "2026-12-28T09:34:42Z",
       "minAppBuild": 301,
       "related": [
         "ad-detection",
@@ -216,7 +216,7 @@
       "blocks": [
         {
           "type": "paragraph",
-          "text": "Ad detection and Chapters & Summary run on your device and call the AI provider whose key you add in **Settings › AI Services**: Google Gemini or OpenAI. Your device sends the transcript text straight to that provider, sometimes with the episode and show titles, never the audio, and opencast never sees your key. From version 2026.11.2 the one exception is ad detection that runs on the trial service for a free-tier key (see \"Keys on Google's free tier\"). Recap and Ask use Apple's Private Cloud Compute and need no key. With a key saved, Settings › AI Services may also list **Build a Playlist**. Where it does, that feature runs on your key too, and only on your key. It sends the provider details of your shows and episodes, not a transcript, and asks you first; see \"Build a Playlist with your own key\"."
+          "text": "Ad detection and Chapters & Summary run on your device and call the AI provider whose key you add in **Settings › AI Services**. You can use Google Gemini, OpenAI or, from 2026.12.3, a custom endpoint. Your device sends the transcript text straight to that provider, sometimes with the episode and show titles, never the audio, and opencast never sees your key. From version 2026.11.2 the one exception is ad detection that runs on the trial service for a free-tier key (see \"Keys on Google's free tier\"). Recap and Ask use Apple's Private Cloud Compute and need no key. With a key saved, Settings › AI Services may also list **Build a Playlist**. That feature requires your own Google or OpenAI key. It sends the provider details of your shows and episodes, not a transcript, and asks you first; see \"Build a Playlist with your own key\"."
         },
         {
           "type": "heading",
@@ -240,6 +240,26 @@
           "type": "link",
           "title": "Get an OpenAI key",
           "url": "https://platform.openai.com/settings/organization/api-keys"
+        },
+        {
+          "type": "heading",
+          "text": "Custom Endpoint"
+        },
+        {
+          "type": "paragraph",
+          "text": "In **Settings › AI Services › Custom Endpoint**, use the OpenRouter button or enter the base URL for an OpenAI-compatible chat completions server. Include the API prefix, such as /v1. Enter the exact model name and API key. Start with Medium thinking. Add headers only if your server requires them. A header value can contain {run_id} to send one ID throughout an analysis."
+        },
+        {
+          "type": "paragraph",
+          "text": "Tap **Test**, then **Save**. Test sends a short request that may cost money. It checks whether the server and model respond. **Untested** means opencast has not verified the quality of this model. By default you see ad markers on the timeline. The model can mistake parts of the show for ads. To allow automatic skips for this model, turn on **Automatically Skip Ads** after Test and tap **Save**. This also affects saved results for this setup on this device. Changing the endpoint or model turns it off. Choose the custom model for either feature under **Model**. If it is your only eligible key, opencast uses it automatically, including for scans you already turned on."
+        },
+        {
+          "type": "paragraph",
+          "text": "Use HTTPS when possible. For a server at home, allow **Local Network** in Settings › Privacy & Security. HTTP works only at a private address or a .local name. Your key, headers and transcript travel unencrypted on this network. The same address on another network may belong to someone else. HTTP settings stay on this device. For HTTPS you can turn on iCloud Keychain sync. Test and save the endpoint on each device before using it."
+        },
+        {
+          "type": "paragraph",
+          "text": "OpenRouter checks the key before the paid test. **Deny provider data collection** limits routing and can leave a model with no suitable provider. Usage shows the US dollar amounts OpenRouter reports for analyses. Check your provider’s bill for the total. Custom endpoints cannot transcribe audio or build playlists."
         },
         {
           "type": "heading",
@@ -272,8 +292,9 @@
         {
           "type": "bullets",
           "items": [
-            "With **Sync with iCloud Keychain** on, the default, the key is saved in your iCloud Keychain and works on your other devices that use iCloud Keychain.",
-            "With it off, the key stays on this device only. Turning sync off for a synced key keeps it here and removes the synced copy from your other devices.",
+            "With **Sync with iCloud Keychain** on (the default for Google and OpenAI), the key is saved in your iCloud Keychain and works on your other devices that use iCloud Keychain.",
+            "If iOS also asks **Save Password?**, choose **Not Now** to avoid saving a separate copy in Passwords.",
+            "With sync off, opencast keeps the key on this device only. Turning sync off for a synced key keeps it here and removes the synced copy from your other devices.",
             "A key kept on this device only is the one used here, even when a synced key also exists. If you remove it, a synced key from another device can still be used here.",
             "When a synced copy is also on your other devices beside this device's own key, the key screen offers **Remove synced copy**, which removes it from your other devices and keeps the key here."
           ]
@@ -302,6 +323,7 @@
           "type": "bullets",
           "items": [
             "**Google Gemini**: on Google's free tier, Google may use what you send and its answers to improve its products, and human reviewers may read them. With a paid Gemini key, Google doesn't use your prompts or responses to improve its products, and logs them for a limited period only to detect abuse and meet legal requirements. Ad detection that runs on the trial service is covered by the Free analyses bullet. The free-tier check sends Google a fixed sentence and none of your content.",
+            "**Custom Endpoint** receives your API key and any headers. Ad detection and Chapters & Summary send transcript text and episode and show titles to your server. Its operator decides what it keeps.",
             "**OpenAI**: OpenAI doesn't use API data to train its models unless you opt in, and keeps abuse-monitoring logs for up to 30 days.",
             "**Free analyses**: the trial service holds the text in memory only for the request and stores no results. To count free analyses it keeps this install's App Attest key and, under one-way hashes, how many free analyses the install has used and each run's feature, times, token counts and cost, plus daily and monthly totals that carry no identifier; Google does not use trial requests to improve its products.",
             "**Build a Playlist**, where Settings › AI Services lists it: your provider receives details of your shows and episodes and which ones you have played, never transcripts, and only after you allow that provider. A Google key on the free tier is not used for it."
@@ -319,7 +341,7 @@
       "title": "Transcription engines",
       "symbol": "text.bubble",
       "summary": "Whisper works everywhere; Apple transcription on supported devices.",
-      "updatedAt": "2026-12-03T07:10:30Z",
+      "updatedAt": "2026-12-28T08:57:40Z",
       "related": [
         "ad-detection",
         "credits"
@@ -352,6 +374,10 @@
         {
           "type": "paragraph",
           "text": "Transcribe Remotely and cloud ad detection have opencast's transcription service run Whisper on Cloudflare Workers AI. It fetches the audio from the podcast's host, and your device uploads its own copy only when the two differ. They use transcription credits and are the only way audio leaves your device."
+        },
+        {
+          "type": "paragraph",
+          "text": "Starting with opencast 2026.12.3, cloud transcription detects the language from the audio when a show lists English or has no supported language tag. For other shows, the service uses the language the publisher lists. An incorrect tag, an opening ad in another language or a conversation that switches languages can cause mistakes. Some passages may appear in another language or writing system."
         }
       ]
     },

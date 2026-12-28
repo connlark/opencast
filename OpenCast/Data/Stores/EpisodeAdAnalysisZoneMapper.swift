@@ -7,10 +7,16 @@ enum EpisodeAdAnalysisZoneMapper {
 
     static func zoneTiers(
         for document: EpisodeAdAnalysisDocument,
-        duration: TimeInterval?
+        duration: TimeInterval?,
+        customAutoSkipID: UUID? = nil
     ) -> EpisodeAdAnalysisZoneTiers {
-        // Split before merging: a display-only span must never extend an auto-skip zone, or
-        // low-confidence audio would be skipped.
+        guard document.allowsAutoSkip(customAutoSkipID: customAutoSkipID) else {
+            return EpisodeAdAnalysisZoneTiers(
+                autoSkip: [],
+                displayOnly: mergedZones(for: document.spans, duration: duration, mergeGap: effectiveMergeGap(document))
+            )
+        }
+        // Merging the tiers together would extend skips into uncertain audio.
         let autoSkipSpans = document.spans.filter { $0.confidence >= autoSkipConfidenceFloor }
         let displayOnlySpans = document.spans.filter { $0.confidence < autoSkipConfidenceFloor }
         let automatic = mergedZones(for: autoSkipSpans, duration: duration, mergeGap: effectiveMergeGap(document))

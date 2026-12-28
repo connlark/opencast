@@ -7,6 +7,7 @@ import OpenCastAnalysis
 /// a chance match with a key fragment costs that string and not the file.
 public enum ConversationExchangeRecord {
     public static func request(_ request: AnalysisHTTPRequest, provider: AnalysisProvider, key: AnalysisProviderKey) -> JSONValue {
+        guard provider != .custom else { return AnalysisExchangeRecord.placeholder("unsupported_provider") }
         var members = [JSONMember("kind", .string(AnalysisExchangeRecord.kind(of: request).rawValue))]
         guard let body = request.body else { return .object(members) }
         members.append(JSONMember("body_bytes", .integer(body.count)))
@@ -22,6 +23,7 @@ public enum ConversationExchangeRecord {
     }
 
     public static func response(_ response: AnalysisHTTPResponse, provider: AnalysisProvider, key: AnalysisProviderKey) -> JSONValue {
+        guard provider != .custom else { return AnalysisExchangeRecord.placeholder("unsupported_provider") }
         var members = [JSONMember("status", .integer(response.status))]
         if let contentType = response.contentType { members.append(JSONMember("content_type", .string(contentType))) }
         if let seconds = response.retryAfterSeconds { members.append(JSONMember("retry_after_s", .integer(seconds))) }
@@ -166,6 +168,8 @@ public enum ConversationExchangeRecord {
     /// One Gemini part of a model turn, or one OpenAI output item.
     static func item(_ provider: AnalysisProvider, _ json: JSONValue) -> JSONValue {
         switch provider {
+        case .custom:
+            return opaque(json)
         case .google:
             var fields: [JSONMember]
             if let call = json["functionCall"] {

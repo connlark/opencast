@@ -73,8 +73,7 @@ public struct SecretVerifier: Sendable {
 
     // MARK: App sinks
 
-    /// For closed vocabularies and numbers only. No 4-scalar windows: a fixed word equal to a key
-    /// fragment would suppress its line type for good.
+    // Four-scalar windows would reject ordinary words in answers and fixed labels.
     public func verifyAppText(_ text: String) -> Verdict {
         guard !registrationFailed else { return .exhausted }
         if RedactingLogger.containsKeyShape(text) { return .secretFragment }

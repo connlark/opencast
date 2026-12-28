@@ -8,13 +8,15 @@ public struct AnalysisBilledUsage: Sendable, Hashable, Codable {
     public var write: UInt64
     public var output: UInt64
     public var reasoning: UInt64
+    public var costUSD: Double?
 
-    public init(input: UInt64, cached: UInt64, write: UInt64, output: UInt64, reasoning: UInt64) {
+    public init(input: UInt64, cached: UInt64, write: UInt64, output: UInt64, reasoning: UInt64, costUSD: Double? = nil) {
         self.input = input
         self.cached = cached
         self.write = write
         self.output = output
         self.reasoning = reasoning
+        self.costUSD = costUSD
     }
 }
 

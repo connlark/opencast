@@ -82,6 +82,14 @@ nonisolated final class CountingKeyStorage: AnalysisProviderKeyStoring {
     func syncedCopyExists(for provider: AnalysisProvider) throws(AnalysisProviderKeyStoreError) -> Bool {
         try inner.syncedCopyExists(for: provider)
     }
+
+    func storedCustomEndpoint() throws(AnalysisProviderKeyStoreError) -> StoredCustomEndpoint {
+        try inner.storedCustomEndpoint()
+    }
+
+    func setCustomApproval(_ approval: CustomEndpointApproval?) {
+        inner.setCustomApproval(approval)
+    }
 }
 
 nonisolated final class ScriptedProviderHTTPClient: AnalysisHTTPClient {

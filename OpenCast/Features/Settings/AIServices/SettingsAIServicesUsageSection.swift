@@ -16,6 +16,12 @@ struct SettingsAIServicesUsageSection: View {
         }
     }
 
+    private func cost(_ dollars: Double?) -> String {
+        guard let dollars else { return "" }
+        let amount = dollars.formatted(.currency(code: "USD").precision(.fractionLength(2...6)))
+        return " · \(amount)"
+    }
+
     private func usageRow(for provider: AnalysisProvider) -> some View {
         let usage = appModel.analysisUsage.usage(for: provider)
 
@@ -28,13 +34,13 @@ struct SettingsAIServicesUsageSection: View {
                             inputTokens: lastRun.inputTokens,
                             outputTokens: lastRun.outputTokens,
                             date: lastRun.at
-                        )
+                        ) + cost(lastRun.costUSD)
                     )
                     Text(
                         AIServicesCopy.usageMonth(
                             inputTokens: usage.monthInputTokens,
                             outputTokens: usage.monthOutputTokens
-                        )
+                        ) + cost(usage.monthCostUSD)
                     )
                 } else {
                     Text(AIServicesCopy.usageEmpty)

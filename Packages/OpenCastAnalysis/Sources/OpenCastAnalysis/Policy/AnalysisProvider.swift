@@ -1,12 +1,13 @@
 public enum AnalysisProvider: String, Sendable, Hashable, CaseIterable, Codable {
     case google
     case openai
+    case custom
 
-    /// The only host this build sends the provider's key to.
-    public var pinnedHost: String {
+    public var pinnedHost: String? {
         switch self {
         case .google: "generativelanguage.googleapis.com"
         case .openai: "api.openai.com"
+        case .custom: nil
         }
     }
 
@@ -18,7 +19,7 @@ public enum AnalysisProvider: String, Sendable, Hashable, CaseIterable, Codable 
     public var thinkingLevels: Set<String> {
         switch self {
         case .google: ["low", "medium", "high"]
-        case .openai: ["none", "low", "medium", "high"]
+        case .openai, .custom: ["none", "low", "medium", "high"]
         }
     }
 }

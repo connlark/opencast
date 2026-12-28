@@ -34,7 +34,7 @@ export const metadata: Metadata = createPageMetadata({
 });
 
 const effectiveDate = "June 21, 2026";
-const lastUpdated = "November 29, 2026";
+const lastUpdated = "December 28, 2026";
 
 // The in-app notice shown once before the first Recap or Ask request. The
 // sentences below are the app's own words and the section repeats them
@@ -365,12 +365,24 @@ export default function PrivacyPage() {
                 <p>
                   Detect Ads and Chapters &amp; Summary run on your device and
                   send transcript text, never audio, directly to the AI
-                  provider whose key you added (Google or OpenAI).
+                  provider whose key you added. This can be Google, OpenAI or,
+                  from version 2026.12.3, a server you choose.
                   opencast&apos;s servers are not in that path and never see
                   your key. The provider processes the text under its own API
                   terms. From version 2026.11.2 and until January 1, 2027, ad
                   detection with a Google key on the free tier goes through
                   opencast&apos;s trial service, as a run without a key does.
+                </p>
+                <p>
+                  With Custom Endpoint, your device sends your key and any
+                  headers you enter to that server. Test sends a short sample
+                  request. Ad detection and Chapters &amp; Summary send transcript
+                  text and episode and show titles to your server. Its operator
+                  decides what it keeps. The address, headers and model settings
+                  stay with the key in Keychain. You can sync an HTTPS endpoint
+                  through iCloud Keychain. A local HTTP endpoint stays on this
+                  device. HTTP sends your key, headers and transcript unencrypted
+                  over the network.
                 </p>
                 <p>
                   Without a key, these requests go through opencast&apos;s
@@ -446,7 +458,7 @@ export default function PrivacyPage() {
                 <DataPathFacts
                   leaves="Transcript text, sometimes with the episode and show titles."
                   receiver="The provider whose key you added, straight from your device. Without a key, opencast's trial service, which forwards it to Google. From version 2026.11.2 and until January 1, 2027, ad detection with a Google key on the free tier goes through opencast's trial service, as a run without a key does."
-                  kept="By your provider under its API terms. The trial service keeps no text and no results. Its hashed counts of this install's analyses and the runs that used a free analysis stay for as long as it runs; other run summaries are gone within about 90 days, and a hashed cleanup note stays until the cleanup has run. Daily and monthly totals with no identifiers stay for as long as it runs."
+                  kept="Your provider or server operator sets its retention policy. The trial service keeps no text and no results. Its hashed counts of this install's analyses and the runs that used a free analysis stay for as long as it runs; other run summaries are gone within about 90 days, and a hashed cleanup note stays until the cleanup has run. Daily and monthly totals with no identifiers stay for as long as it runs."
                 />
               </PolicyArticleSection>
 

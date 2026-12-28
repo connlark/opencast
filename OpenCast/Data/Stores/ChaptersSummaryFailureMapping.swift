@@ -64,6 +64,10 @@ enum ChaptersSummaryFailureMapping {
             .providerDailyLimit
         case .modelUnavailable, .unreachable:
             .providerUnavailable
+        case .localNetworkDenied:
+            .localNetworkDenied
+        case .noMatchingProvider:
+            .noMatchingProvider
         case .timeout:
             .timedOut
         case .malformedAnswer:

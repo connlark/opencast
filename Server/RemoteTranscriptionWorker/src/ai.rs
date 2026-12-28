@@ -4,30 +4,39 @@
 //! sanitized message matching and fails closed on unknown errors.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+fn supported_language(code: Option<&str>) -> Option<&'static str> {
+    const CODES: &str = "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo
+        fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk
+        ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta
+        te tg th tk tl tr tt uk ur uz vi yi yo yue zh";
+    let code = code?;
+    CODES
+        .split_ascii_whitespace()
+        .find(|candidate| *candidate == code)
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WhisperRequest {
     pub audio: String,
     pub task: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub language: Option<String>,
+    pub language: Option<&'static str>,
     pub vad_filter: bool,
     pub condition_on_previous_text: bool,
 }
 
 impl WhisperRequest {
-    pub fn transcribe(audio_base64: String, language: Option<String>) -> Self {
+    pub fn transcribe(audio_base64: String, language: Option<&str>) -> Self {
         Self::with_vad(audio_base64, language, false)
     }
 
-    /// Gap-repair retries run with `vad_filter` on: on the incident windows
-    /// VAD recovered four of six mis-aligned windows against two of six
-    /// without it, and never lost an anchored one (`gap_repair.rs`).
-    pub fn with_vad(audio_base64: String, language: Option<String>, vad_filter: bool) -> Self {
+    pub fn with_vad(audio_base64: String, language: Option<&str>, vad_filter: bool) -> Self {
         Self {
             audio: audio_base64,
             task: "transcribe",
-            language,
+            language: supported_language(language),
             vad_filter,
             condition_on_previous_text: false,
         }
@@ -40,7 +49,7 @@ pub fn request_settings_sha256(model: &str, language: Option<&str>) -> String {
     use sha2::{Digest, Sha256};
     let settings = format!(
         "model={model}|task=transcribe|language={}|vad_filter=false|condition_on_previous_text=false",
-        language.unwrap_or("auto")
+        supported_language(language).unwrap_or("auto")
     );
     hex::encode(Sha256::digest(settings.as_bytes()))
 }
@@ -88,7 +97,41 @@ pub struct WhisperResponse {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Default)]
+pub struct TranscriptLanguage {
+    seconds: BTreeMap<&'static str, f64>,
+}
+
+impl TranscriptLanguage {
+    pub fn observe(&mut self, response: &WhisperResponse, seconds: f64) {
+        if let Some(code) = response.detected_language() {
+            if seconds > 0.0 {
+                *self.seconds.entry(code).or_default() += seconds;
+            }
+        }
+    }
+
+    pub fn resolve(&self, requested: Option<&str>) -> &'static str {
+        supported_language(requested)
+            .or_else(|| {
+                self.seconds
+                    .iter()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .map(|(&code, _)| code)
+            })
+            .unwrap_or("und")
+    }
+}
+
 impl WhisperResponse {
+    fn detected_language(&self) -> Option<&'static str> {
+        supported_language(self.transcription_info.as_ref()?.language.as_deref())
+    }
+
+    pub fn repair_language(&self, requested: Option<&str>) -> Option<&'static str> {
+        supported_language(requested).or_else(|| self.detected_language())
+    }
+
     pub fn to_chunk_transcription(
         &self,
         requested_start_seconds: f64,
@@ -746,11 +789,37 @@ mod tests {
     }
 
     #[test]
-    fn request_settings_hash_is_stable() {
-        let a = request_settings_sha256("@cf/openai/whisper-large-v3-turbo", Some("en"));
-        let b = request_settings_sha256("@cf/openai/whisper-large-v3-turbo", Some("en"));
-        let c = request_settings_sha256("@cf/openai/whisper-large-v3-turbo", None);
-        assert_eq!(a, b);
-        assert_ne!(a, c);
+    fn unsupported_hint_is_omitted_from_inference_and_provenance() {
+        let request = WhisperRequest::transcribe("audio".into(), Some("nb"));
+        assert!(serde_json::to_value(request)
+            .unwrap()
+            .get("language")
+            .is_none());
+        let model = "@cf/openai/whisper-large-v3-turbo";
+        assert_eq!(
+            request_settings_sha256(model, Some("nb")),
+            request_settings_sha256(model, None)
+        );
+        assert_ne!(
+            request_settings_sha256(model, Some("en")),
+            request_settings_sha256(model, None)
+        );
+    }
+
+    #[test]
+    fn repairs_use_the_chunk_language_but_delivery_uses_audio_seconds() {
+        let mut response = fake_whisper_response(0, 300.0);
+        let mut language = TranscriptLanguage::default();
+        language.observe(&response, 10.0);
+        language.observe(&response, 30.0);
+        response.transcription_info.as_mut().unwrap().language = Some("it".into());
+        language.observe(&response, 299.0);
+        assert_eq!(response.repair_language(None), Some("it"));
+        assert_eq!(language.resolve(None), "it");
+        assert_eq!(response.repair_language(Some("en")), Some("en"));
+        assert_eq!(language.resolve(Some("en")), "en");
+        response.transcription_info = None;
+        assert_eq!(response.repair_language(Some("nb")), None);
+        assert_eq!(TranscriptLanguage::default().resolve(None), "und");
     }
 }

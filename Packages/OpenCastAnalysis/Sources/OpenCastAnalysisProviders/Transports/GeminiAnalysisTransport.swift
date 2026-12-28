@@ -27,6 +27,7 @@ public struct GeminiAnalysisTransport: AnalysisKeyedTransport {
         freeTierIsFinal: Bool = false
     ) throws(AnalysisProviderConfigurationError) {
         urls = try AnalysisProviderURLs(provider: .google, endpoint: endpoint)
+        guard key.customEndpoint == nil else { throw .wrongAuthentication }
         self.key = key
         self.freeTierIsFinal = freeTierIsFinal
         exchange = AnalysisProviderExchange(
@@ -183,7 +184,7 @@ public struct GeminiAnalysisTransport: AnalysisKeyedTransport {
 }
 
 extension GeminiAnalysisTransport: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    public var description: String { "GeminiAnalysisTransport(host: \(provider.pinnedHost))" }
+    public var description: String { "GeminiAnalysisTransport(host: \(provider.pinnedHost ?? ""))" }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: ["provider": provider.rawValue]) }
 }

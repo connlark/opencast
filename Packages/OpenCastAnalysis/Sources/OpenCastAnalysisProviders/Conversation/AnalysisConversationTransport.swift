@@ -23,6 +23,7 @@ public struct AnalysisConversationTransport: ConversationTransport {
     ) throws(AnalysisProviderConfigurationError) {
         self.provider = provider
         urls = try AnalysisProviderURLs(provider: provider, endpoint: endpoint)
+        guard key.customEndpoint == nil else { throw .wrongAuthentication }
         self.key = key
         self.observer = observer
         exchange = AnalysisProviderExchange(
@@ -138,7 +139,7 @@ public struct AnalysisConversationTransport: ConversationTransport {
 }
 
 extension AnalysisConversationTransport: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    public var description: String { "AnalysisConversationTransport(host: \(provider.pinnedHost))" }
+    public var description: String { "AnalysisConversationTransport(host: \(provider.pinnedHost ?? ""))" }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: ["provider": provider.rawValue]) }
 }

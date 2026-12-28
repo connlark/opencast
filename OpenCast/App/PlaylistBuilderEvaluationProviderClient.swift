@@ -141,6 +141,8 @@ nonisolated final class PlaylistBuilderEvaluationProviderClient: AnalysisHTTPCli
             return path[models.upperBound...].split(separator: ":", maxSplits: 1).first.map(String.init)
         case .openai:
             return body?["model"]?.stringValue
+        case .custom:
+            return nil
         }
     }
 
@@ -179,6 +181,8 @@ nonisolated final class PlaylistBuilderEvaluationProviderClient: AnalysisHTTPCli
                 }
                 results.append((item["call_id"]?.stringValue.flatMap { names[$0] } ?? "", output))
             }
+        case .custom:
+            return []
         }
         return results
     }

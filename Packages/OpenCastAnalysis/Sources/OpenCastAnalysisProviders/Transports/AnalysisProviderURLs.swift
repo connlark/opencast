@@ -7,7 +7,7 @@ struct AnalysisProviderURLs: Sendable {
     let endpoint: AnalysisProviderEndpoint
 
     init(provider: AnalysisProvider, endpoint: AnalysisProviderEndpoint) throws(AnalysisProviderConfigurationError) {
-        guard Self.pinnedHost(endpoint.baseURL) == provider.pinnedHost,
+        guard let host = provider.pinnedHost, Self.pinnedHost(endpoint.baseURL) == host,
               Self.isSafePath(endpoint.generatePath), Self.isSafePath(endpoint.countTokensPath)
         else {
             throw .unpinnedEndpoint

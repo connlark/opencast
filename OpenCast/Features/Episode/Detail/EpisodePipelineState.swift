@@ -59,6 +59,12 @@ struct EpisodePipelineState: Equatable {
             "Your Google key is on Google's free tier, and opencast's trial service couldn't finish this episode right now. Try again later."
         case .providerFreeTierRunBound:
             "Your Google key is on Google's free tier, and this run needs more than opencast's trial service allows. Set up billing for the key's project in Google AI Studio."
+        case .localNetworkDenied:
+            AIServicesCopy.localNetworkDenied
+        case .noMatchingProvider:
+            AIServicesCopy.noMatchingProvider
+        case .customEndpointNeedsTest:
+            AIServicesCopy.customEndpointNeedsTest
         case .providerUnavailable:
             "Couldn't reach your provider. Try again."
         case .keyRequiredNoKey:

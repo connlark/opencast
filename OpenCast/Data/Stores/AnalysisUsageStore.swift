@@ -76,8 +76,22 @@ final class AnalysisUsageStore {
             usage.month = currentMonth
             usage.monthInputTokens = 0
             usage.monthOutputTokens = 0
+            usage.monthCostUSD = nil
         }
         return usage
+    }
+
+    func record(_ run: AnalysisRunRecord, modelContext: ModelContext) -> Bool {
+        record(
+            provider: run.provider,
+            feature: run.feature,
+            inputTokens: Int(clamping: run.inputTokens),
+            outputTokens: Int(clamping: run.outputTokens),
+            costUSD: run.costUSD,
+            at: now(),
+            runID: run.id,
+            modelContext: modelContext
+        )
     }
 
     /// With a `runID` the counts are the run's totals so far, and only the part not counted before
@@ -89,6 +103,7 @@ final class AnalysisUsageStore {
         feature: AnalysisFeature,
         inputTokens: Int,
         outputTokens: Int,
+        costUSD: Double? = nil,
         at: Date,
         runID: String? = nil,
         modelContext: ModelContext
@@ -98,7 +113,11 @@ final class AnalysisUsageStore {
         let counted = runID.flatMap { runID in stored[provider]?.recentRuns?.first { $0.id == runID } }
         let input = max(totalInput - (counted?.inputTokens ?? 0), 0)
         let output = max(totalOutput - (counted?.outputTokens ?? 0), 0)
-        if counted != nil, input == 0, output == 0 {
+        let totalCost = costUSD.flatMap { cost in
+            cost.isFinite && cost >= 0 ? max(cost, counted?.costUSD ?? 0) : nil
+        } ?? counted?.costUSD
+        let addedCost = totalCost.map { $0 - (counted?.costUSD ?? 0) }
+        if counted != nil, input == 0, output == 0, counted?.costUSD == totalCost {
             return true
         }
         refreshCurrentMonth()
@@ -110,6 +129,7 @@ final class AnalysisUsageStore {
             usage.month = month
             usage.monthInputTokens = 0
             usage.monthOutputTokens = 0
+            usage.monthCostUSD = nil
         }
         if let lastRun = usage.lastRun, lastRun.at > now() {
             usage.lastRun = nil
@@ -117,10 +137,14 @@ final class AnalysisUsageStore {
         if month == usage.month {
             usage.monthInputTokens = Self.saturatingSum(usage.monthInputTokens, input)
             usage.monthOutputTokens = Self.saturatingSum(usage.monthOutputTokens, output)
+            if let addedCost {
+                usage.monthCostUSD = min((usage.monthCostUSD ?? 0) + addedCost, .greatestFiniteMagnitude)
+            }
         } else if month > usage.month {
             usage.month = month
             usage.monthInputTokens = input
             usage.monthOutputTokens = output
+            usage.monthCostUSD = addedCost
         }
         // A run recorded again under its id may restate its own totals at the same instant.
         if usage.lastRun.map({ stamp > $0.at || (counted != nil && stamp.timeIntervalSinceReferenceDate >= $0.at.timeIntervalSinceReferenceDate) }) ?? true {
@@ -128,7 +152,8 @@ final class AnalysisUsageStore {
                 feature: feature.rawValue,
                 inputTokens: totalInput,
                 outputTokens: totalOutput,
-                at: stamp
+                at: stamp,
+                costUSD: totalCost
             )
         }
         if let runID {
@@ -136,7 +161,8 @@ final class AnalysisUsageStore {
             recent.append(AnalysisProviderUsage.CountedRun(
                 id: runID,
                 inputTokens: max(totalInput, counted?.inputTokens ?? 0),
-                outputTokens: max(totalOutput, counted?.outputTokens ?? 0)
+                outputTokens: max(totalOutput, counted?.outputTokens ?? 0),
+                costUSD: totalCost
             ))
             usage.recentRuns = Array(recent.suffix(AnalysisProviderUsage.recentRunLimit))
         }

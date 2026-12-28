@@ -24,9 +24,9 @@ usage: OpenCastAnalysisReplay <command> [options]
            What the receipt tokenizer and trimming make of every Unicode
            scalar, in the shape of the ad bridge's char_classes op.
 
-  live     --feature ads|chapters --fixture REQUEST.json --provider google|openai
+  live     --feature ads|chapters --fixture REQUEST.json --provider google|openai|custom
            --model ID [--thinking LEVEL] --key-file PATH --out DIR
-           [--spend-hook EXECUTABLE] [--max-sends N]
+           [--base-url URL] [--deny-data-collection] [--spend-hook EXECUTABLE] [--max-sends N]
            One real run through AnalysisRunner with the provider transport.
            Writes request.json, input-count.json, exchanges/ (each request
            and response as structured fields only: kind and body out;
@@ -38,9 +38,9 @@ usage: OpenCastAnalysisReplay <command> [options]
            hook is consulted before and after every exchange (reserve, then
            settle, release or ambiguous); a refused reservation is never
            sent. At most N generate requests are sent (default 16).
-  key-test --provider google|openai --model ID --key-file PATH --out DIR
-           [--spend-hook EXECUTABLE]
-           The provider's cheapest authenticated call.
+  key-test --provider google|openai|custom --model ID --key-file PATH --out DIR
+           [--base-url URL] [--deny-data-collection] [--thinking LEVEL] [--spend-hook EXECUTABLE]
+           Custom endpoints require --base-url and send a billed probe.
 
   playlists --library CUT.sqlite --request TEXT [--follow-ups FILE.json]
            --provider google|openai --model ID [--thinking LEVEL] --policy DIR|FILE.json
@@ -105,7 +105,7 @@ struct Arguments {
             let argument = arguments[index]
             guard argument.hasPrefix("--") else { throw AnalysisReplay.InputError(description: "unexpected \(argument)") }
             let name = String(argument.dropFirst(2))
-            if ["window", "answer", "openai"].contains(name) {
+            if ["window", "answer", "openai", "deny-data-collection"].contains(name) {
                 flags.insert(name)
                 index += 1
             } else {

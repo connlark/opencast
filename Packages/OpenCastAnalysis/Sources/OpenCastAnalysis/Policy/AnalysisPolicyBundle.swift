@@ -68,10 +68,11 @@ public struct AnalysisPolicyBundle: Sendable, Equatable, Decodable {
         let providerContainer = try container.nestedContainer(keyedBy: ProviderKey.self, forKey: .providers)
         var providers: [AnalysisProvider: AnalysisProviderEndpoint] = [:]
         for provider in AnalysisProvider.allCases {
-            providers[provider] = try providerContainer.decodeIfPresent(
-                AnalysisProviderEndpoint.self,
-                forKey: ProviderKey(stringValue: provider.rawValue)
-            )
+            let key = ProviderKey(stringValue: provider.rawValue)
+            if provider == .custom, providerContainer.contains(key) {
+                throw DecodingError.dataCorruptedError(forKey: key, in: providerContainer, debugDescription: "Custom endpoints are local")
+            }
+            providers[provider] = try providerContainer.decodeIfPresent(AnalysisProviderEndpoint.self, forKey: key)
         }
         self.providers = providers
         trial = try container.decode(AnalysisTrialPolicy.self, forKey: .trial)
