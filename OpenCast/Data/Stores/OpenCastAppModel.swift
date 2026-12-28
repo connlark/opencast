@@ -140,10 +140,6 @@ final class OpenCastAppModel {
     /// Every core store is loaded, so list views never derive cross-store state from partial
     /// startup data.
     private(set) var coreStoresHydrated = false
-    /// The library's subscriptions are the stored ones: after a failed load they are empty, which
-    /// reads as every show turned off. `library.state` cannot tell, since a failed refresh also
-    /// sets `.failed`.
-    @ObservationIgnored private(set) var hasLoadedLibrary = false
     var lastUnsubscribeErrorMessage: String?
     var importedSubscriptionsNotification: ImportedSubscriptionsNotification?
     var replacesNowPlayingArtworkWithPlaybackDiagnostics = false {
@@ -178,9 +174,10 @@ final class OpenCastAppModel {
     @ObservationIgnored private var playbackDependenciesLoadTask: Task<Void, Never>?
     @ObservationIgnored private var playbackSurfaceHydrationTask: Task<Void, Never>?
     @ObservationIgnored private var remoteTranscriptionDeliveryTask: Task<Void, Never>?
-    /// Flips in the same turn that loads the restorable episode, so the
-    /// queue accessory can key off it without ever preceding a restore.
-    private(set) var hasRestoredPlaybackSurface = false
+    private(set) var hasStartedPlaybackSurface = false
+    var hasRestoredPlaybackSurface: Bool {
+        hasStartedPlaybackSurface && library.hasPublishedLibrary
+    }
     @ObservationIgnored private(set) var playbackSurfaceRestorationCount = 0
     @ObservationIgnored var progressiveMP3Defaults = UserDefaults.standard
     @ObservationIgnored var playbackProgressFlushObserver: (() -> Void)?
@@ -587,6 +584,9 @@ final class OpenCastAppModel {
             appAttestSuspension: appAttestSuspension
         )
         self.unsubscribeSidecarCleanupOverride = unsubscribeSidecarCleanupOverride
+        resolvedLibrary.onFirstPublication = { [weak self] modelContext in
+            self?.restoreLibraryPlaybackIfReady(modelContext: modelContext)
+        }
         self.transcriptions.onEpisodeStateChanged = { [weak self] episodeID in
             self?.skipZones.refreshIfCurrentEpisode(episodeID: episodeID)
             self?.chapters.refreshIfCurrentEpisode(episodeID: episodeID)
@@ -828,7 +828,6 @@ final class OpenCastAppModel {
         }
 
         coreStoresHydrated = false
-        hasLoadedLibrary = false
         let task = Task {
             // Before the library publishes, so a stored layout doesn't
             // flash the default container first, and a stored Inbox filter
@@ -843,7 +842,6 @@ final class OpenCastAppModel {
             notices.load(modelContext: modelContext)
             analysisTrialReachability.start()
             let didLoadLibrary = await library.load(modelContext: modelContext)
-            hasLoadedLibrary = didLoadLibrary
             await downloads.load(modelContext: modelContext)
             downloadSettings.load(modelContext: modelContext)
             downloadCleanup.settlePauseShorteningMarks(modelContext: modelContext)
@@ -914,13 +912,27 @@ final class OpenCastAppModel {
         return true
     }
 
+    func finishFailedLibraryActivity() -> Bool {
+        guard case .failed(let message) = library.state else { return false }
+        if library.initialLoadError != nil {
+            if syncStatus.libraryActivity.showsProgress {
+                syncStatus.finishLibraryActivity()
+            }
+        } else {
+            syncStatus.recordLibraryActivityFailure(message)
+        }
+        return true
+    }
+
     func reloadPersistedDataAndRepairDuplicates(modelContext: ModelContext) async -> Bool {
         syncStatus.beginLibraryActivity(.reloading)
 
         do {
             try await library.reloadPersistedData(modelContext: modelContext)
         } catch {
-            syncStatus.recordLibraryActivityFailure(error.localizedDescription)
+            if !finishFailedLibraryActivity(), syncStatus.libraryActivity == .reloading {
+                syncStatus.finishLibraryActivity()
+            }
             return false
         }
         reloadPlaylistsAfterSyncedChange(modelContext: modelContext)
@@ -997,14 +1009,19 @@ final class OpenCastAppModel {
     }
 
     func restorePlaybackSurfaceIfNeeded(modelContext: ModelContext) {
-        guard !hasRestoredPlaybackSurface else {
+        guard !hasStartedPlaybackSurface else {
             return
         }
 
-        hasRestoredPlaybackSurface = true
+        hasStartedPlaybackSurface = true
         playbackSurfaceRestorationCount += 1
         startPlaybackProgressPersistence(modelContext: modelContext)
         startResumeWidgetPublication()
+        restoreLibraryPlaybackIfReady(modelContext: modelContext)
+    }
+
+    private func restoreLibraryPlaybackIfReady(modelContext: ModelContext) {
+        guard hasRestoredPlaybackSurface else { return }
         restorePreviousPlaybackIfAvailable(modelContext: modelContext)
         restoreAdFreePassQueue(modelContext: modelContext)
     }
@@ -1072,6 +1089,12 @@ final class OpenCastAppModel {
         var playbackFailureMessage: String?
 
         while true {
+            if library.isAwaitingFirstPublication, let head = upNextQueue.items.first,
+               episodeSnapshot(for: head.episodeID) == nil {
+                flushPlaybackProgress(modelContext: modelContext)
+                lastPlaybackError = library.initialLoadFailure
+                return false
+            }
             let item: UpNextQueueItem
             switch upNextQueue.popNext(modelContext: modelContext) {
             case .item(let nextItem):
@@ -2384,7 +2407,7 @@ final class OpenCastAppModel {
         modelContext: ModelContext,
         trigger: RemoteJobReattacher.Trigger
     ) -> Task<Void, Never>? {
-        guard trigger == .launch || hasRestoredPlaybackSurface else {
+        guard trigger == .launch || hasStartedPlaybackSurface else {
             return nil
         }
         return remoteJobReattacher.reattachIfNeeded(modelContext: modelContext)
@@ -2849,7 +2872,7 @@ final class OpenCastAppModel {
     }
 
     func restorePreviousPlaybackIfAvailable(modelContext: ModelContext) {
-        guard playback.currentEpisode == nil else {
+        guard playback.currentEpisode == nil, deferredPlaybackTeardownTask == nil else {
             return
         }
 
@@ -3523,7 +3546,6 @@ final class OpenCastAppModel {
         // or it would save its preferences into the wiped store.
         playbackSettings.resetAfterDataNuke()
         coreStoresHydrated = false
-        hasLoadedLibrary = false
         lastPlaybackError = nil
         lastUpNextError = nil
         lastPlaylistError = nil
@@ -3574,7 +3596,6 @@ final class OpenCastAppModel {
         playbackSettings.load(modelContext: modelContext, playback: playback)
         notificationSettings.resetAfterDataNuke()
         onboardingState.load(modelContext: modelContext)
-        hasLoadedLibrary = true
         coreStoresHydrated = true
         #if DEBUG
         try? FileManager.default.removeItem(at: VoiceBoostDeviceProbe.reportURL)

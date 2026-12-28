@@ -1,9 +1,22 @@
 import Foundation
 import OpenCastCore
+import Synchronization
 @testable import OpenCast
 
-struct LoadFailingCacheStore: LocalLibraryCacheStore {
+final class LoadFailingCacheStore: LocalLibraryCacheStore {
+    private let recovery: LocalLibraryCacheSnapshot?
+    private let hasFailed = Mutex(false)
+
+    init(recoveringWith recovery: LocalLibraryCacheSnapshot? = nil) {
+        self.recovery = recovery
+    }
+
     func loadLibrary(activePodcastIDs: Set<String>) async throws -> LocalLibraryCacheSnapshot {
+        let failedPreviously = hasFailed.withLock { failed in
+            defer { failed = true }
+            return failed
+        }
+        if failedPreviously, let recovery { return recovery }
         throw AppModelLibraryLoadFailure()
     }
 

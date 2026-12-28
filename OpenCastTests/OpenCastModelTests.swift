@@ -1685,6 +1685,53 @@ struct OpenCastModelTests {
         #expect(appModel.playback.currentEpisode == nil)
     }
 
+    @Test("A failed launch keeps the remembered episode and Resume tile until feed hydration restores playback")
+    func failedLaunchPreservesResumeUntilPublication() async throws {
+        let directory = URL.temporaryDirectory.appending(path: "widget-recovery-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tile = ResumeWidgetSnapshot(episodeID: "episode", title: "Episode", showTitle: "Show",
+                                        updatedAt: .now, progressBucket: 0, artwork: nil, playback: nil)
+        try JSONEncoder().encode(tile).write(to: directory.appending(path: ResumeWidgetSnapshot.filename))
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let feedURL = "https://example.com/recovery.xml"
+        context.insert(SubscriptionRecord(feedURL: feedURL, title: "Show"))
+        context.insert(LocalPreferenceRecord(key: PlaybackRestorePreferenceStore.episodeIDKey, value: "episode"))
+        try context.save()
+        let snapshot = makeSnapshot(feedURL: feedURL, podcastTitle: "Show", episodeID: "episode", episodeTitle: "Episode")
+        let episode = try #require(snapshot.episodes.first)
+        let cache = LoadFailingCacheStore(recoveringWith: LocalLibraryCacheSnapshot(
+            podcastsByFeedURL: [:], episodes: [EpisodeListItemSnapshot(episode: episode)], refreshLogs: []
+        ))
+        let service = ControlledFeedService(snapshot: snapshot)
+        let library = LibraryStore(feedService: service, localCache: cache)
+        let model = OpenCastAppModel(
+            library: library,
+            analysisKeys: AnalysisProviderKeyStore(storage: InMemoryAnalysisProviderKeyStorage()),
+            resumeWidgetPublisher: ResumeWidgetPublisher(directory: directory, loadArtwork: { _ in nil }, reload: {})
+        )
+        defer { model.playback.unload() }
+        await model.ensurePlaybackSurfaceLoaded(modelContext: context)
+        try #require(await model.repairSyncDuplicatesReportingActivity(modelContext: context))
+        model.restorePlaybackSurfaceIfNeeded(modelContext: context)
+        await model.publishResumeWidget()
+        #expect(try ResumeWidgetSnapshot.read(from: directory) == tile)
+        #expect(PlaybackRestorePreferenceStore().storedEpisodeID(modelContext: context) == "episode")
+
+        _ = try library.reloadSyncedUserData(modelContext: context)
+        try #require(library.feedURLStringsNeedingLocalCache == [feedURL])
+        let hydration = Task { await library.refreshFeedsNeedingLocalCache(modelContext: context) }
+        await service.waitUntilRequested()
+        await model.publishResumeWidget()
+        #expect(try ResumeWidgetSnapshot.read(from: directory) == tile)
+        await service.succeed()
+        _ = await hydration.value
+
+        #expect(model.playback.currentEpisode?.id.rawValue == "episode")
+        #expect(model.playback.state == .paused)
+    }
+
     @Test("Previous playback restores as paused mini-player content")
     func previousPlaybackRestoresAsPausedMiniPlayerContent() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)

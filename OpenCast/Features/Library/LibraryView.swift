@@ -130,36 +130,31 @@ struct LibraryView: View {
             List {
                 ProgressView()
             }
-        case .failed(let message) where subscriptions.isEmpty:
-            List {
-                ContentUnavailableView(
-                    "Library Unavailable",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(message)
-                )
-            }
         default:
             if subscriptions.isEmpty {
                 List {
-                    // Playlists outlive their shows and have no tab on iPhone, so the rows stay
-                    // while any of them leads somewhere.
                     if hasCollections {
                         collectionsSection(notesCount: notesCount == 0 ? nil : notesCount)
                     }
 
-                    LibraryEmptyStateView(
-                        syncActivity: appModel.syncStatus.libraryActivity,
-                        isSubscribingSample: isSubscribingSample,
-                        sampleSubscriptionErrorMessage: sampleSubscriptionErrorMessage,
-                        onSearchForPodcasts: onSearchForPodcasts,
-                        onSubscribeSample: subscribeToSample
-                    )
+                    if case .failed(let message) = appModel.library.state {
+                        LibraryUnavailableView(title: "Library Unavailable", message: message)
+                    } else {
+                        LibraryEmptyStateView(
+                            syncActivity: appModel.syncStatus.libraryActivity,
+                            isSubscribingSample: isSubscribingSample,
+                            sampleSubscriptionErrorMessage: sampleSubscriptionErrorMessage,
+                            onSearchForPodcasts: onSearchForPodcasts,
+                            onSubscribeSample: subscribeToSample
+                        )
+                    }
                 }
             } else if layout == .grid {
                 LibrarySubscriptionGridView(
                     subscriptions: subscriptions,
                     showsNewEpisodeCount: displaySettings.showsNewEpisodeBadges
                 ) {
+                    loadFailure
                     if appModel.library.lastRefreshWasOffline {
                         LibraryOfflineNotice()
                     }
@@ -169,6 +164,7 @@ struct LibraryView: View {
                 .transition(.opacity)
             } else {
                 List {
+                    loadFailure
                     offlineNoticeSection
 
                     collectionsSection(notesCount: notesCount)
@@ -186,6 +182,13 @@ struct LibraryView: View {
                 .accessibilityIdentifier("Library List")
                 .transition(.opacity)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var loadFailure: some View {
+        if let failure = appModel.library.initialLoadFailure {
+            LibraryUnavailableView(title: "Library Unavailable", message: failure)
         }
     }
 

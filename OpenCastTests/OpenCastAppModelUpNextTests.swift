@@ -220,6 +220,8 @@ struct OpenCastAppModelUpNextTests {
         await appModel.ensureCoreStoresLoaded(modelContext: context)
 
         #expect(appModel.library.state == .failed("Simulated library load failure"))
+        try #require(appModel.upNextQueue.items.map(\.episodeID) == ["persisted"])
+        #expect(!appModel.advanceToNextQueuedEpisode(modelContext: context))
         #expect(appModel.upNextQueue.items.map(\.episodeID) == ["persisted"])
         let freshContext = ModelContext(container)
         #expect(

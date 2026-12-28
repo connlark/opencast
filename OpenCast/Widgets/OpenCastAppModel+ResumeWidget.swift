@@ -27,7 +27,7 @@ extension OpenCastAppModel {
 
     func publishResumeWidget() async {
         // Before the restore, an empty player says nothing about the listener's episode.
-        guard hasRestoredPlaybackSurface, let resumeWidgetPublisher,
+        guard hasStartedPlaybackSurface, let resumeWidgetPublisher,
               case .known(let candidate) = resumeWidgetPublication
         else {
             return
@@ -41,11 +41,7 @@ extension OpenCastAppModel {
               library.isActivelySubscribed(to: current.podcastID.rawValue),
               let episode = episodeSnapshot(for: current.id.rawValue)
         else {
-            // A failed load can leave subscriptions without their episodes: no candidate proves nothing.
-            if case .failed = library.state {
-                return .libraryUnavailable
-            }
-            return .known(nil)
+            return library.hasPublishedLibrary ? .known(nil) : .libraryUnavailable
         }
 
         let position = playback.position.isFinite ? max(playback.position, 0) : 0

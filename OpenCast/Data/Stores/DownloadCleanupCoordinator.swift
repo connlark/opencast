@@ -228,7 +228,8 @@ final class DownloadCleanupCoordinator {
         _ record: EpisodeDownloadRecord,
         remoteJobEpisodeIDs: Set<String>
     ) -> Bool {
-        if playback.currentEpisode?.id.rawValue == record.episodeID
+        if library.isAwaitingFirstPublication
+            || playback.currentEpisode?.id.rawValue == record.episodeID
             || transcriptions.isActivelyTranscribing(episodeID: record.episodeID)
             || transcriptions.holdsWorkReservation(forEpisodeID: record.episodeID)
             || remoteJobEpisodeIDs.contains(record.episodeID) {

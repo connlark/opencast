@@ -8,14 +8,22 @@ final class OpenCastSystemActionRouter {
         self.appModel = appModel
     }
 
-    /// Resolution happens after the hydration await, so a deletion during a cold launch cannot
-    /// replay a stale entity and cancellation cannot start playback afterward.
+    var canResolveEntities: Bool {
+        let library = appModel.library
+        guard library.hasPublishedLibrary else { return false }
+        if case .failed = library.state, library.subscriptions.isEmpty { return false }
+        return true
+    }
+
     func perform(_ action: OpenCastSystemAction, modelContext: ModelContext) async throws {
         try Task.checkCancellation()
         await appModel.ensurePlaybackSurfaceHydrated(modelContext: modelContext)
         try Task.checkCancellation()
-        if case .failed = appModel.library.state, appModel.library.subscriptions.isEmpty {
-            throw OpenCastSystemActionError.libraryUnavailable
+        if !canResolveEntities {
+            switch action {
+            case .search, .pause: break
+            default: throw OpenCastSystemActionError.libraryUnavailable
+            }
         }
         switch action {
         case .search(let query):

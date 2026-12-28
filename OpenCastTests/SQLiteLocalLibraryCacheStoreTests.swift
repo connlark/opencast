@@ -1,6 +1,7 @@
 import Foundation
 import OpenCastCore
 import SQLite3
+import SwiftData
 import Testing
 @testable import OpenCast
 
@@ -477,6 +478,116 @@ struct SQLiteLocalLibraryCacheStoreTests {
         #expect(try await store.feedValidators(forPodcastID: Self.feedURL) == validators)
         let library = try await store.loadLibrary(activePodcastIDs: [Self.feedURL])
         #expect(library.podcastsByFeedURL[Self.feedURL]?.updatedAt == refreshedAt)
+    }
+
+    @Test("A damaged local library stays on disk without showing SQLite diagnostics")
+    func unreadableLibraryCache() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databaseURL = directory.appending(path: "LocalLibraryCache.sqlite")
+        let damaged = Data(repeating: 0x41, count: 4096)
+        try damaged.write(to: databaseURL)
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let library = LibraryStore(
+            feedService: SingleSnapshotStubFeedService(snapshotsByURL: [:]),
+            localCache: SQLiteLocalLibraryCacheStore(databaseURL: databaseURL)
+        )
+
+        let loaded = await library.load(modelContext: container.mainContext)
+
+        #expect(!loaded)
+        let message = try #require(library.lastErrorMessage)
+        #expect(library.state == .failed(message))
+        #expect(!message.contains("file is not a database"))
+        #expect(try Data(contentsOf: databaseURL) == damaged)
+    }
+
+    @Test("A locked cache can be read on retry without replacing the database")
+    func lockedLibraryCache() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databaseURL = directory.appending(path: "LocalLibraryCache.sqlite")
+        var handle: OpaquePointer?
+        let code = sqlite3_open(databaseURL.path(percentEncoded: false), &handle)
+        defer { sqlite3_close_v2(handle) }
+        try #require(code == SQLITE_OK)
+        let lock = "CREATE TABLE saved AS SELECT 'earlier' AS episode; BEGIN EXCLUSIVE"
+        try #require(sqlite3_exec(handle, lock, nil, nil, nil) == SQLITE_OK)
+        let cache = SQLiteLocalLibraryCacheStore(databaseURL: databaseURL)
+
+        let failure = try await #require(throws: LocalLibraryCacheLoadError.self) {
+            _ = try await cache.loadLibrary(activePodcastIDs: [])
+        }
+        #expect(!failure.canRebuild)
+        try #require(sqlite3_exec(handle, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+        _ = try await cache.loadLibrary(activePodcastIDs: [])
+
+        #expect(try rawStringColumn("SELECT episode FROM saved", column: 0, databaseURL: databaseURL) == ["earlier"])
+    }
+
+    @Test("A rebuilt cache survives relaunch and keeps the damaged files until Delete Data")
+    func rebuildLibraryCache() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let container = root.appending(path: "private", directoryHint: .isDirectory)
+        let directory = root.appending(path: "var", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: container)
+        let databaseURL = directory.appending(path: "LocalLibraryCache.sqlite")
+        let logURL = directory.appending(path: "LocalLibraryCache.sqlite-wal")
+        let sharedMemoryURL = directory.appending(path: "LocalLibraryCache.sqlite-shm")
+        let damaged = Data(repeating: 0x41, count: 4096)
+        let log = Data(repeating: 0x42, count: 512)
+        let sharedMemory = Data(repeating: 0x43, count: 512)
+        try damaged.write(to: databaseURL)
+        try log.write(to: logURL)
+        try sharedMemory.write(to: sharedMemoryURL)
+        let cache = SQLiteLocalLibraryCacheStore(databaseURL: databaseURL)
+        let failure = try await #require(throws: LocalLibraryCacheLoadError.self) {
+            _ = try await cache.loadLibrary(activePodcastIDs: [Self.feedURL])
+        }
+        try #require(failure.canRebuild)
+        let feed = makeFeedSnapshot(episodes: [makeEpisode(id: "listed", title: "Listed", publishedAt: nil)])
+
+        try await cache.rebuild(after: failure) { staging in
+            try await staging.upsertCache(from: feed, refreshedAt: .now)
+        } validate: {}
+
+        let relaunched = SQLiteLocalLibraryCacheStore(databaseURL: databaseURL)
+        let library = try await relaunched.loadLibrary(activePodcastIDs: [Self.feedURL])
+        #expect(library.episodes.map(\.episodeID) == ["listed"])
+        #expect(try Data(contentsOf: databaseURL) == damaged)
+        #expect(try Data(contentsOf: logURL) == log)
+        #expect(try Data(contentsOf: sharedMemoryURL) == sharedMemory)
+        try await relaunched.deleteAllLocalCache()
+        #expect(!FileManager.default.fileExists(atPath: databaseURL.path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: logURL.path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: sharedMemoryURL.path(percentEncoded: false)))
+    }
+
+    @Test("Restoring a different file during a rebuild prevents installation")
+    func changedCacheRejectsRebuild() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databaseURL = directory.appending(path: "LocalLibraryCache.sqlite")
+        try Data(repeating: 0x41, count: 4096).write(to: databaseURL)
+        let cache = SQLiteLocalLibraryCacheStore(databaseURL: databaseURL)
+        let failure = try await #require(throws: LocalLibraryCacheLoadError.self) {
+            _ = try await cache.loadLibrary(activePodcastIDs: [])
+        }
+
+        await #expect(throws: CancellationError.self) {
+            try await cache.rebuild(after: failure) { staging in
+                _ = try await staging.loadLibrary(activePodcastIDs: [])
+                try Data(repeating: 0x42, count: 4096).write(to: databaseURL, options: .atomic)
+            } validate: {}
+        }
+        await #expect(throws: LocalLibraryCacheLoadError.self) {
+            _ = try await cache.loadLibrary(activePodcastIDs: [])
+        }
     }
 
     @Test("Canonical migrations run on a database the search index already stamped")

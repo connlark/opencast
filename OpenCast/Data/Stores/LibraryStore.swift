@@ -38,8 +38,27 @@ final class LibraryStore {
         case failed(String)
     }
 
-    /// Assigned only by this store and `FeedRefreshCoordinator`.
-    var state: State = .idle
+    private var operationState: State = .idle
+    private enum InitialRead {
+        case notStarted, pending, published
+    }
+    private var initialRead = InitialRead.notStarted
+    var hasPublishedLibrary: Bool { initialRead == .published }
+    var isAwaitingFirstPublication: Bool { initialRead == .pending }
+    private(set) var initialLoadError: (any Error)?
+    var initialLoadFailure: String? { initialLoadError?.localizedDescription }
+    private(set) var isRebuildingLibrary = false
+    private(set) var isRetryingLibrary = false
+    @ObservationIgnored private var hasAttemptedRebuild = false
+    private(set) var libraryRecoveryError: String?
+    var canRebuildLibrary: Bool {
+        localCache is SQLiteLocalLibraryCacheStore
+            && (initialLoadError as? LocalLibraryCacheLoadError)?.canRebuild == true
+    }
+    @ObservationIgnored var onFirstPublication: ((ModelContext) -> Void)?
+    var state: State {
+        initialLoadFailure.map(State.failed) ?? operationState
+    }
     private(set) var subscriptions: [SubscriptionRecord] = []
     /// `EpisodeListItemSnapshot.newestFirst` order, ties by ascending episode ID. Smart playlists
     /// rely on this order to stop at a limit.
@@ -61,7 +80,21 @@ final class LibraryStore {
     private(set) var latestRefreshLogByFeedURL: [String: RefreshLogSnapshot] = [:]
     private(set) var latestSuccessfulRefreshByFeedURL: [String: Date] = [:]
     private var latestEpisodeContentChangeByFeedURL: [String: Date] = [:]
-    var lastErrorMessage: String?
+    private enum ErrorAlert {
+        case initialLoad
+        case operation(String)
+    }
+    private var errorAlert: ErrorAlert?
+    var lastErrorMessage: String? {
+        get {
+            switch errorAlert {
+            case .initialLoad: initialLoadFailure
+            case .operation(let message): message
+            case nil: nil
+            }
+        }
+        set { errorAlert = newValue.map(ErrorAlert.operation) }
+    }
     private(set) var subscriptionAddedToken = 0
     var refreshCompletedToken: Int {
         feedRefreshes.refreshCompletedToken
@@ -109,7 +142,6 @@ final class LibraryStore {
     )
     @ObservationIgnored private var reloadGeneration = 0
     @ObservationIgnored private let reloadCompletion = LibraryReloadCompletion()
-    @ObservationIgnored private var hasPublishedLibrary = false
     @ObservationIgnored private var refreshLogReloadGeneration = 0
     @ObservationIgnored private var episodeIndexByID: [String: Int] = [:]
     @ObservationIgnored private var episodeIndicesByPodcastID: [String: [Int]] = [:]
@@ -215,16 +247,20 @@ final class LibraryStore {
 
     @discardableResult
     func load(modelContext: ModelContext) async -> Bool {
-        state = .loading
-        lastErrorMessage = nil
+        if !hasPublishedLibrary { initialRead = .pending }
+        operationState = .loading
+        clearOperationError()
         await importLegacyCacheIfNeeded(modelContext: modelContext)
         let didLoad: Bool
         do {
             try await reloadFromStore(modelContext: modelContext)
-            state = .idle
+            operationState = .idle
             didLoad = true
+        } catch is CancellationError {
+            operationState = .idle
+            didLoad = false
         } catch {
-            recordFailure(error)
+            recordLoadFailure(error)
             didLoad = false
         }
         notificationFeedHealthByFeedURL = (try? await localCache.notificationFeedHealthByFeedURL()) ?? [:]
@@ -240,15 +276,148 @@ final class LibraryStore {
     }
 
     func reloadPersistedData(modelContext: ModelContext) async throws {
+        let wasPublished = hasPublishedLibrary
         do {
             try await reloadFromStore(modelContext: modelContext)
-            if state == .loading {
-                state = .idle
+            if operationState == .loading {
+                operationState = .idle
             }
-            lastErrorMessage = nil
+            if wasPublished { lastErrorMessage = nil }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            recordFailure(error)
+            recordLoadFailure(error)
             throw error
+        }
+    }
+
+    func retryLibrary(modelContext: ModelContext) async {
+        guard initialLoadError != nil, !Task.isCancelled, !isRetryingLibrary, !isRebuildingLibrary else { return }
+        isRetryingLibrary = true
+        defer { isRetryingLibrary = false }
+        libraryRecoveryError = nil
+        await reloadForRecovery(modelContext: modelContext, rebuildIfDamaged: true)
+    }
+
+    private func rebuildLibrary(modelContext: ModelContext, intent: FeedPreparationIntent) async {
+        guard !Task.isCancelled, !isRebuildingLibrary,
+              let cache = localCache as? SQLiteLocalLibraryCacheStore,
+              let failure = initialLoadError as? LocalLibraryCacheLoadError, failure.canRebuild
+        else { return }
+        guard !feedRefreshes.hasActiveRefresh, !isRefreshingLibrary else {
+            libraryRecoveryError = "Wait for the current refresh to finish, then tap Retry."
+            return
+        }
+
+        hasAttemptedRebuild = true
+        isRebuildingLibrary = true
+        defer { isRebuildingLibrary = false }
+        libraryRecoveryError = nil
+        let generation = writeGeneration.capture()
+        do {
+            let subscriptions = Self.newEpisodeCutoffs(try modelContext.fetch(activeSubscriptionsDescriptor()))
+            try await cache.rebuild(after: failure) { staging in
+                try await self.populateLibraryCache(
+                    staging,
+                    feedURLs: subscriptions.keys.sorted(),
+                    intent: intent,
+                    generation: generation
+                )
+            } validate: {
+                try self.checkRebuild(generation)
+                let current = try modelContext.fetch(self.activeSubscriptionsDescriptor())
+                guard Self.newEpisodeCutoffs(current) == subscriptions else {
+                    throw RebuildFailure.subscriptionsChanged
+                }
+            }
+        } catch is CancellationError {
+            guard writeGeneration.isCurrent(generation), !hasPublishedLibrary else { return }
+            if Task.isCancelled {
+                hasAttemptedRebuild = false
+                libraryRecoveryError = "The rebuild was interrupted. Tap Retry to start again."
+            } else {
+                libraryRecoveryError = "The local episode list changed. Try opening it again."
+            }
+            return
+        } catch {
+            guard writeGeneration.isCurrent(generation), !hasPublishedLibrary else { return }
+            libraryRecoveryError = (error as? RebuildFailure)?.message
+                ?? "The episode list couldn’t be rebuilt. Try again or contact support."
+            return
+        }
+
+        // The cache is installed. Cancelling the presenting view must not strand the old failure.
+        await Task {
+            guard writeGeneration.isCurrent(generation), !hasPublishedLibrary else { return }
+            await reloadForRecovery(modelContext: modelContext, rebuildIfDamaged: false)
+        }.value
+    }
+
+    private enum RebuildFailure: Error {
+        case incompleteFeed
+        case subscriptionsChanged
+
+        var message: String {
+            switch self {
+            case .incompleteFeed:
+                "Some shows couldn’t be fetched in full. Check your connection and try again later."
+            case .subscriptionsChanged:
+                "Your subscriptions changed during the rebuild. Try again."
+            }
+        }
+    }
+
+    private func populateLibraryCache(
+        _ staging: any LocalLibraryCacheStore,
+        feedURLs: [String],
+        intent: FeedPreparationIntent,
+        generation: Int
+    ) async throws {
+        try checkRebuild(generation)
+        if feedURLs.isEmpty {
+            _ = try await staging.loadLibrary(activePodcastIDs: [])
+            return
+        }
+        let startedAt = now()
+        try await FeedRefreshFetcher.forEachResult(
+            feedURLStrings: feedURLs,
+            feedService: feedService,
+            localCache: staging,
+            intent: intent
+        ) { result in
+            try self.checkRebuild(generation)
+            guard case .success(let outcome) = result.outcome, let feed = outcome.feed,
+                  feed.completeness.isComplete, feed.podcast.id.rawValue == result.feedURLString
+            else { throw RebuildFailure.incompleteFeed }
+            try await staging.upsertCache(from: feed, refreshedAt: self.now())
+            try self.checkRebuild(generation)
+            try await staging.insertRefreshLog(
+                RefreshLogSnapshot(feedURL: result.feedURLString, startedAt: startedAt, finishedAt: self.now(), errorMessage: nil),
+                prunedTo: Self.refreshLogRetentionLimit
+            )
+        }
+    }
+
+    private func checkRebuild(_ generation: Int) throws {
+        try Task.checkCancellation()
+        try writeGeneration.ensureCurrent(generation)
+        guard !hasPublishedLibrary else { throw CancellationError() }
+    }
+
+    private func reloadForRecovery(modelContext: ModelContext, rebuildIfDamaged: Bool) async {
+        let generation = writeGeneration.capture()
+        do {
+            try await reloadFromStore(modelContext: modelContext)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard writeGeneration.isCurrent(generation), !hasPublishedLibrary else { return }
+            recordLoadFailure(error)
+            if rebuildIfDamaged, canRebuildLibrary {
+                await rebuildLibrary(modelContext: modelContext, intent: .interactive)
+                return
+            }
+            libraryRecoveryError = "The episode list still couldn’t be opened. Try again or contact support."
         }
     }
 
@@ -292,7 +461,7 @@ final class LibraryStore {
                 rebuildEpisodeIndexes()
             }
             if activeSubscriptionRecordsChanged || progressRecordsChanged {
-                lastErrorMessage = nil
+                clearOperationError()
             }
 
             return SyncedUserDataReloadResult(
@@ -335,8 +504,8 @@ final class LibraryStore {
         }
 
         if reloadAfter {
-            state = .refreshing
-            lastErrorMessage = nil
+            operationState = .refreshing
+            clearOperationError()
         }
 
         do {
@@ -356,17 +525,17 @@ final class LibraryStore {
             )
             if reloadAfter {
                 try await reloadFromStore(modelContext: modelContext)
-                state = .idle
+                operationState = .idle
                 subscriptionAddedToken += 1
             }
         } catch is CancellationError {
             if reloadAfter {
-                state = .idle
+                operationState = .idle
             }
             throw CancellationError()
         } catch {
             if reloadAfter {
-                state = .failed(error.localizedDescription)
+                operationState = .failed(error.localizedDescription)
             }
             throw error
         }
@@ -378,28 +547,30 @@ final class LibraryStore {
 
     func subscribe(prepared: PreparedFeed, modelContext: ModelContext, generation: Int? = nil) async throws {
         let generation = generation ?? writeGeneration.capture()
-        state = .refreshing
-        lastErrorMessage = nil
+        operationState = .refreshing
+        clearOperationError()
         do {
             _ = try await feedWrites.upsert(prepared: prepared, modelContext: modelContext,
                                            subscribe: true, generation: generation)
             try await reloadFromStore(modelContext: modelContext)
-            state = .idle
+            operationState = .idle
             subscriptionAddedToken += 1
         } catch is CancellationError {
-            state = .idle
+            operationState = .idle
             throw CancellationError()
         } catch {
-            state = .failed(error.localizedDescription)
+            operationState = .failed(error.localizedDescription)
             throw error
         }
     }
 
     func refresh(feedURL: String, modelContext: ModelContext) async {
+        guard !canRebuildLibrary else { return }
         await feedRefreshes.refresh(feedURL: feedURL, modelContext: modelContext)
     }
 
     func requestManualRefresh(feedURL: String, modelContext: ModelContext) {
+        guard !canRebuildLibrary else { return }
         feedRefreshes.requestManualRefresh(feedURL: feedURL, modelContext: modelContext)
     }
 
@@ -416,10 +587,19 @@ final class LibraryStore {
     }
 
     func refreshAll(modelContext: ModelContext) async {
+        if canRebuildLibrary {
+            await retryLibrary(modelContext: modelContext)
+            return
+        }
         await feedRefreshes.refreshAll(modelContext: modelContext)
     }
 
     func refreshAllIfStale(modelContext: ModelContext, now: Date = .now) async {
+        if canRebuildLibrary {
+            guard !hasAttemptedRebuild, !isRetryingLibrary else { return }
+            await rebuildLibrary(modelContext: modelContext, intent: .automatic)
+            return
+        }
         await feedRefreshes.refreshAllIfStale(modelContext: modelContext, now: now)
     }
 
@@ -429,6 +609,7 @@ final class LibraryStore {
         now: Date = .now,
         canRefresh: @escaping () -> Bool = { true }
     ) async {
+        guard !canRebuildLibrary else { return }
         await feedRefreshes.recoverConnectivity(
             refreshesStaleFeeds: refreshesStaleFeeds,
             modelContext: modelContext,
@@ -447,7 +628,8 @@ final class LibraryStore {
 
     @discardableResult
     func refreshFeedsNeedingLocalCache(modelContext: ModelContext, now: Date = .now) async -> Bool {
-        await feedRefreshes.refreshFeedsNeedingLocalCache(modelContext: modelContext, now: now)
+        guard !canRebuildLibrary else { return false }
+        return await feedRefreshes.refreshFeedsNeedingLocalCache(modelContext: modelContext, now: now)
     }
 
     func unsubscribe(
@@ -526,7 +708,7 @@ final class LibraryStore {
             try syncedStoreSelfSaveLedger.save(modelContext)
             try await localCache.deleteCache(forPodcastID: feedURL)
             try await reloadFromStore(modelContext: modelContext)
-            state = .idle
+            operationState = .idle
             lastErrorMessage = nil
         } catch {
             recordFailure(error)
@@ -790,18 +972,22 @@ final class LibraryStore {
     }
 
     func repairSyncDuplicates(modelContext: ModelContext) async throws -> SyncRepairResult {
+        let wasPublished = hasPublishedLibrary
         let result = try SyncDuplicateRepairer.repair(
             modelContext: modelContext,
             claimedFeedURLsByEpisodeID: claimedFeedURLsByEpisodeID(),
             save: syncedStoreSelfSaveLedger.save
         )
         if result.hasIssues {
-            try await reloadFromStore(modelContext: modelContext)
+            do {
+                try await reloadFromStore(modelContext: modelContext)
+            } catch where initialLoadError != nil && !(error is CancellationError) {
+                // The synced repair already committed. Only the local read failed again.
+                recordLoadFailure(error)
+            }
         }
-        // Until a complete library snapshot has published, idle would present the empty library as the
-        // stored one, so a failure stays.
-        if hasPublishedLibrary {
-            state = .idle
+        if wasPublished {
+            operationState = .idle
             lastErrorMessage = nil
         }
         return result
@@ -827,7 +1013,7 @@ final class LibraryStore {
         reloadGeneration += 1
         reloadCompletion.invalidate(reloadGeneration)
         cancelEpisodeSearchIndexPreparation()
-        state = .idle
+        operationState = .idle
         subscriptions.removeAll()
         episodes.removeAll()
         progressWriter.reset()
@@ -846,7 +1032,11 @@ final class LibraryStore {
         newEpisodeCutoffByFeedURL.removeAll()
         rebuildEpisodeIndexes()
         rebuildLatestRefreshLogByFeedURL()
-        hasPublishedLibrary = true
+        initialRead = .published
+        initialLoadError = nil
+        libraryRecoveryError = nil
+        isRebuildingLibrary = false
+        isRetryingLibrary = false
         lastErrorMessage = nil
     }
 
@@ -1376,10 +1566,10 @@ final class LibraryStore {
         // Fetch SwiftData state after the suspension: a mutator can run while the SQLite load is in
         // flight, and publishing a pre-await fetch would resurrect deleted model objects.
         let activeSubscriptions = try modelContext.fetch(activeSubscriptionsDescriptor())
+        try progressWriter.reload(modelContext: modelContext)
         subscriptions = activeSubscriptions
         activePodcastIDs = Set(activeSubscriptions.map(\.feedURL))
         newEpisodeCutoffByFeedURL = Self.newEpisodeCutoffs(activeSubscriptions)
-        try progressWriter.reload(modelContext: modelContext)
         episodes = cacheSnapshot.episodes
         visibleEpisodeIDs = indexes.visibleIDs
         podcastCacheByFeedURL = cacheSnapshot.podcastsByFeedURL
@@ -1394,8 +1584,16 @@ final class LibraryStore {
         newEpisodeReferenceDate = now()
         episodeSearchCorpusRevision &+= 1
         rebuildLatestRefreshLogByFeedURL()
-        hasPublishedLibrary = true
         prepareEpisodeSearchIndexIfNeeded()
+        guard !hasPublishedLibrary else { return }
+        initialRead = .published
+        if initialLoadError != nil {
+            initialLoadError = nil
+            libraryRecoveryError = nil
+            if case .initialLoad = errorAlert { errorAlert = nil }
+            if case .failed = operationState { operationState = .idle }
+        }
+        onFirstPublication?(modelContext)
     }
 
     private func awaitPublishedReload(modelContext: ModelContext) async throws {
@@ -1603,11 +1801,41 @@ final class LibraryStore {
         )
     }
 
-    func recordFailure(_ error: any Error) {
+    private func recordLoadFailure(_ error: any Error) {
+        guard !hasPublishedLibrary else {
+            recordFailure(error)
+            return
+        }
+        operationState = .idle
+        initialRead = .pending
+        if initialLoadError == nil { errorAlert = .initialLoad }
+        initialLoadError = error
+    }
+
+    private func clearOperationError() {
+        if initialLoadError == nil { lastErrorMessage = nil }
+    }
+
+    private func recordFailure(_ error: any Error) {
         let message = error.localizedDescription
-        state = .failed(message)
+        operationState = .failed(message)
         lastErrorMessage = message
     }
 }
 
-extension LibraryStore: FeedRefreshHost {}
+extension LibraryStore: FeedRefreshHost {
+    var isRefreshingLibrary: Bool { operationState == .refreshing }
+
+    func beginRefresh(setsRefreshingState: Bool) {
+        if setsRefreshingState { operationState = .refreshing }
+        clearOperationError()
+    }
+
+    func endRefresh(setsRefreshingState: Bool, error: (any Error)?) {
+        if let error, initialLoadError == nil {
+            recordFailure(error)
+        } else if setsRefreshingState || !isRefreshingLibrary {
+            operationState = .idle
+        }
+    }
+}

@@ -18,6 +18,10 @@ final class FeedRefreshCoordinator {
         Set(refreshingFeedURLCounts.keys)
     }
 
+    var hasActiveRefresh: Bool {
+        runningBulkFlowCount > 0 || !refreshingFeedURLCounts.isEmpty
+    }
+
     // Reference-counted, through the begin/end helpers only, so overlapping flows (a single-feed
     // refresh during a bulk one) balance on success, error and cancellation.
     @ObservationIgnored private var refreshingFeedURLCounts: [String: Int] = [:]
@@ -83,7 +87,7 @@ final class FeedRefreshCoordinator {
         canRefresh: @escaping () -> Bool = { true }
     ) async {
         guard !Task.isCancelled else { return }
-        guard runningBulkFlowCount == 0, refreshingFeedURLCounts.isEmpty else {
+        guard !hasActiveRefresh else {
             // A marker-only request must not replace a queued refresh's
             // lifecycle check when the two requests coalesce.
             let refreshCheck = refreshesStaleFeeds ? canRefresh : pendingConnectivityRecovery?.canRefresh ?? canRefresh
@@ -114,8 +118,7 @@ final class FeedRefreshCoordinator {
     /// Runs the deferred recovery in its own task so it neither re-enters the
     /// flow shell that just ended nor inherits that flow's cancellation.
     private func resumeDeferredConnectivityRecoveryIfIdle() {
-        guard runningBulkFlowCount == 0, refreshingFeedURLCounts.isEmpty,
-              let pending = pendingConnectivityRecovery
+        guard !hasActiveRefresh, let pending = pendingConnectivityRecovery
         else {
             return
         }
@@ -173,7 +176,7 @@ final class FeedRefreshCoordinator {
     }
 
     func refreshAllIfStale(modelContext: ModelContext, now: Date = .now) async {
-        guard host.state != .refreshing, refreshingFeedURLCounts.isEmpty else {
+        guard !host.isRefreshingLibrary, refreshingFeedURLCounts.isEmpty else {
             return
         }
 
@@ -196,7 +199,7 @@ final class FeedRefreshCoordinator {
 
     @discardableResult
     func refreshFeedsNeedingLocalCache(modelContext: ModelContext, now: Date = .now) async -> Bool {
-        guard host.state != .refreshing, refreshingFeedURLCounts.isEmpty else {
+        guard !host.isRefreshingLibrary, refreshingFeedURLCounts.isEmpty else {
             return false
         }
 
@@ -234,41 +237,35 @@ final class FeedRefreshCoordinator {
         case logsOnly
     }
 
-    /// Cancellation is not an error. A single-feed flow leaves `setsRefreshingState` false so a
-    /// concurrent bulk flow's state stays untouched. Returns true only on full success.
     @discardableResult
     private func performRefreshFlow(
         setsRefreshingState: Bool,
         modelContext: ModelContext,
         _ work: (_ generation: Int) async throws -> RefreshFlowReload
     ) async -> Bool {
+        guard !host.isRebuildingLibrary else { return false }
         let generation = writeGeneration.capture()
+        var failure: (any Error)?
         if setsRefreshingState {
             runningBulkFlowCount += 1
-            host.state = .refreshing
         }
+        host.beginRefresh(setsRefreshingState: setsRefreshingState)
         defer {
+            host.endRefresh(setsRefreshingState: setsRefreshingState, error: failure)
             if setsRefreshingState {
                 runningBulkFlowCount -= 1
                 resumeDeferredConnectivityRecoveryIfIdle()
             }
         }
-        host.lastErrorMessage = nil
         do {
             switch try await work(generation) {
             case .skip:
-                if host.state != .refreshing {
-                    host.state = .idle
-                }
                 return false
             case .full:
                 try await host.reloadFromStore(modelContext: modelContext)
                 contentRefreshToken += 1
             case .logsOnly:
                 try await host.reloadRefreshLogsFromStore()
-            }
-            if setsRefreshingState || host.state != .refreshing {
-                host.state = .idle
             }
             return true
         } catch is CancellationError {
@@ -277,12 +274,9 @@ final class FeedRefreshCoordinator {
             if writeGeneration.isCurrent(generation) {
                 try? await host.reloadFromStore(modelContext: modelContext)
             }
-            if setsRefreshingState || host.state != .refreshing {
-                host.state = .idle
-            }
             return false
         } catch {
-            host.recordFailure(error)
+            failure = error
             return false
         }
     }

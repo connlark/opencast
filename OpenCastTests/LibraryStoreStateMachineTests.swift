@@ -216,7 +216,7 @@ struct LibraryStoreStateMachineTests {
         #expect(store.lastErrorMessage == nil)
     }
 
-    @Test("The launch's repair with nothing to repair keeps a failed library load failed")
+    @Test("A successful duplicate repair keeps the local load failure separate from sync")
     func launchRepairKeepsFailedLoad() async throws {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
@@ -234,6 +234,193 @@ struct LibraryStoreStateMachineTests {
         #expect(didRepair)
         #expect(appModel.library.state == .failed("Simulated library load failure"))
         #expect(appModel.library.lastErrorMessage == "Simulated library load failure")
+
+        context.insert(SubscriptionRecord(feedURL: "https://example.com/failed-load.xml", title: "Duplicate"))
+        try context.save()
+        #expect(await appModel.repairSyncDuplicatesReportingActivity(modelContext: context))
+        #expect(try context.fetchCount(FetchDescriptor<SubscriptionRecord>()) == 1)
+        #expect(appModel.library.state == .failed("Simulated library load failure"))
+        #expect(appModel.syncStatus.lastRepairErrorMessage == nil)
+    }
+
+    @Test("Merge Duplicate Episodes recovers a failed load even when the library is empty")
+    func mergeReloadRecoversFailedLoad() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let store = LibraryStore(localCache: LoadFailingCacheStore(recoveringWith: .empty))
+        try #require(await store.load(modelContext: context) == false)
+
+        _ = try await store.mergeDuplicateEpisodes(modelContext: context)
+
+        #expect(store.state == .idle)
+        #expect(store.lastErrorMessage == nil)
+    }
+
+    @Test("A failed foreground retry keeps the load error inline after the alert is dismissed")
+    func failedReloadKeepsAlertDismissed() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let model = OpenCastAppModel(localLibraryCacheStore: LoadFailingCacheStore(), allowsAutomaticFeedRefresh: false)
+        await model.ensureCoreStoresLoaded(modelContext: context)
+        model.library.clearLastError()
+
+        #expect(await model.reloadPersistedDataAndRepairDuplicates(modelContext: context) == false)
+
+        #expect(model.library.state == .failed("Simulated library load failure"))
+        #expect(model.library.lastErrorMessage == nil)
+        #expect(model.syncStatus.libraryActivity == .idle)
+    }
+
+    @Test(
+        "A skipped or logs-only refresh cannot recover a failed load with just synced shows",
+        arguments: ["https://example.com/missing.xml", "https://example.com/imported.xml"]
+    )
+    func partialRefreshKeepsFailedLoad(feedURL: String) async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let imported = "https://example.com/imported.xml"
+        let service = ScriptedFeedService(scripts: [imported: [.failure("Feed unavailable")]])
+        let store = LibraryStore(feedService: service, localCache: LoadFailingCacheStore(recoveringWith: .empty))
+        try #require(await store.load(modelContext: context) == false)
+        context.insert(SubscriptionRecord(feedURL: imported, title: "Imported"))
+        try context.save()
+        _ = try store.reloadSyncedUserData(modelContext: context)
+        try #require(store.subscriptions.map(\.feedURL) == [imported])
+
+        await store.refresh(feedURL: feedURL, modelContext: context)
+
+        #expect(store.state == .failed("Simulated library load failure"))
+        #expect(store.lastErrorMessage == "Simulated library load failure")
+    }
+
+    @Test("Cancelling a refresh before the first publication keeps the original load failure")
+    func cancelledRefreshKeepsFailedLoad() async throws {
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let feedURL = "https://example.com/cancel-recovery.xml"
+        context.insert(SubscriptionRecord(feedURL: feedURL, title: "Waiting"))
+        try context.save()
+        let service = ScriptedFeedService(scripts: [feedURL: [.hangUntilCancelled]])
+        let store = LibraryStore(feedService: service, localCache: LoadFailingCacheStore(recoveringWith: .empty))
+        try #require(await store.load(modelContext: context) == false)
+
+        let refresh = Task { await store.refreshAll(modelContext: context) }
+        #expect(await service.waitForRequestCount(1))
+        refresh.cancel()
+        await refresh.value
+
+        #expect(store.state == .failed("Simulated library load failure"))
+        #expect(store.lastErrorMessage == "Simulated library load failure")
+    }
+
+    @Test("An incomplete automatic rebuild waits for Retry before fetching the show again")
+    func automaticRebuildWaitsForRetry() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let feedURL = "https://example.com/rebuild.xml"
+        context.insert(SubscriptionRecord(feedURL: feedURL, title: "Original"))
+        try context.save()
+        let complete = makeSnapshot(feedURL: feedURL, episodeID: "restored")
+        var partial = complete
+        partial.isSalvaged = true
+        let service = ScriptedFeedService(scripts: [feedURL: [.success(partial), .success(complete)]])
+        let store = LibraryStore(feedService: service, localCache: try damagedCache(in: directory))
+        let model = OpenCastAppModel(library: store)
+        try #require(await store.load(modelContext: context) == false)
+        store.clearLastError()
+        _ = try store.reloadSyncedUserData(modelContext: context)
+        #expect(await store.refreshFeedsNeedingLocalCache(modelContext: context) == false)
+        #expect(await service.requestCount() == 0)
+
+        await model.refreshLibraryIfStale(modelContext: context)
+        await model.refreshLibraryIfStale(modelContext: context)
+        #expect(await service.requestCount() == 1)
+        #expect(!store.hasPublishedLibrary)
+        #expect(store.libraryRecoveryError != nil)
+        #expect(store.lastErrorMessage == nil)
+        try #require(store.canRebuildLibrary)
+
+        await store.retryLibrary(modelContext: context)
+        await model.refreshLibraryIfStale(modelContext: context)
+        #expect(await service.requestCount() == 2)
+        #expect(store.state == .idle)
+        #expect(store.libraryRecoveryError == nil)
+        #expect(store.episode(with: "restored") != nil)
+        #expect(store.subscriptions.first?.title == "Original")
+        #expect(store.syncedStoreSelfSaveCount == 0)
+        #expect(store.contentRefreshToken == 0)
+        #expect(store.refreshCompletedToken == 0)
+    }
+
+    @Test("Foreground recovery can restart after cancellation during the feed fetch")
+    func cancelledRebuildResumes() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let feed = "https://example.com/interrupt.xml"
+        context.insert(SubscriptionRecord(feedURL: feed, title: "Show"))
+        try context.save()
+        let gate = AsyncTestGate()
+        let snapshot = makeSnapshot(feedURL: feed, episodeID: "recovered")
+        let service = ScriptedFeedService(scripts: [feed: [.gatedSuccess(snapshot, gate), .success(snapshot)]])
+        let store = LibraryStore(feedService: service, localCache: try damagedCache(in: directory))
+        let model = OpenCastAppModel(library: store)
+        await store.load(modelContext: context)
+
+        let first = Task { await model.refreshLibraryIfStale(modelContext: context) }
+        #expect(await service.waitForRequestCount(1))
+        first.cancel()
+        await gate.release()
+        await first.value
+        #expect(!store.hasPublishedLibrary)
+
+        await model.refreshLibraryIfStale(modelContext: context)
+        #expect(store.episodes.map(\.episodeID) == ["recovered"])
+    }
+
+    @Test("A subscription added during a rebuild prevents installation of the incomplete catalog")
+    func rebuildRejectsChangedSubscriptions() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let container = try OpenCastModelContainerFactory.make(inMemory: true)
+        let context = ModelContext(container)
+        let feedURL = "https://example.com/rebuild.xml"
+        let late = "https://example.com/late.xml"
+        context.insert(SubscriptionRecord(feedURL: feedURL, title: "Original"))
+        try context.save()
+        let gate = AsyncTestGate()
+        let service = ScriptedFeedService(scripts: [
+            feedURL: [
+                .gatedSuccess(makeSnapshot(feedURL: feedURL, episodeID: "stale"), gate),
+                .success(makeSnapshot(feedURL: feedURL, episodeID: "fresh"))
+            ],
+            late: [.success(makeSnapshot(feedURL: late, episodeID: "late"))]
+        ])
+        let store = LibraryStore(feedService: service, localCache: try damagedCache(in: directory))
+        let model = OpenCastAppModel(library: store)
+        await store.load(modelContext: context)
+        try #require(store.canRebuildLibrary)
+
+        let rebuild = Task { await model.refreshLibraryIfStale(modelContext: context) }
+        #expect(await service.waitForRequestCount(1))
+        let secondScene = Task { await model.refreshLibraryIfStale(modelContext: context) }
+        await store.refreshAll(modelContext: context)
+        await store.refresh(feedURL: feedURL, modelContext: context)
+        context.insert(SubscriptionRecord(feedURL: late, title: "Late"))
+        try context.save()
+        await gate.release()
+        await rebuild.value
+        await secondScene.value
+        #expect(await service.requestCount() == 1)
+        #expect(store.libraryRecoveryError != nil)
+        #expect(!store.hasPublishedLibrary)
+
+        await store.refreshAll(modelContext: context)
+        #expect(store.episodes.map(\.episodeID).sorted() == ["fresh", "late"])
+        #expect(store.contentRefreshToken == 0)
+        #expect(store.refreshCompletedToken == 0)
     }
 
     // MARK: - Busy-marker balance under overlap
@@ -687,6 +874,13 @@ struct LibraryStoreStateMachineTests {
     }
 
     // MARK: - Fixtures
+
+    private func damagedCache(in directory: URL) throws -> SQLiteLocalLibraryCacheStore {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let databaseURL = directory.appending(path: "LocalLibraryCache.sqlite")
+        try Data(repeating: 0x41, count: 4096).write(to: databaseURL)
+        return SQLiteLocalLibraryCacheStore(databaseURL: databaseURL)
+    }
 
     private func makeSnapshot(
         feedURL: String,

@@ -130,7 +130,7 @@ struct InboxView: View {
         } else if case .failed(let message) = appModel.library.state,
                   !hasInboxEpisodes {
             inboxList {
-                InboxFailedStateView(message: message)
+                LibraryUnavailableView(title: "Inbox Unavailable", message: message)
             }
         } else if !hasInboxEpisodes {
             inboxList {

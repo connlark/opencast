@@ -237,10 +237,10 @@ struct OpenCastRootView: View {
         appModel.reattachRemoteJobsIfNeeded(modelContext: modelContext, trigger: .launch)
         appModel.sweepPlayedDownloadsIfEnabled(modelContext: modelContext)
         appModel.trimDownloadsToKeepLimits(modelContext: modelContext)
-        // The activation pass can run before hydration and find no enabled
-        // show, and a fresh cache's launch refresh publishes nothing.
-        appModel.scheduleAutoDownloadPass(modelContext: modelContext)
-        appModel.runUpNextAutoAddPass(modelContext: modelContext)
+        if appModel.library.hasPublishedLibrary {
+            appModel.scheduleAutoDownloadPass(modelContext: modelContext)
+            appModel.runUpNextAutoAddPass(modelContext: modelContext)
+        }
         isInitialSetupComplete = true
         SearchColdStartProbe.recordFirstUsableIfRequested()
         initialSetupGate.complete()
@@ -589,11 +589,9 @@ struct OpenCastRootView: View {
         presentImportedSubscriptionsNotificationIfNeeded(
             addedFeedURLStrings: appModel.library.activePodcastIDs.subtracting(activePodcastIDsBeforeReload)
         )
-        if case .failed = appModel.library.state {
-            return
+        if !appModel.finishFailedLibraryActivity() {
+            appModel.syncStatus.finishLibraryActivity()
         }
-
-        appModel.syncStatus.finishLibraryActivity()
     }
 
     @discardableResult
@@ -605,12 +603,7 @@ struct OpenCastRootView: View {
         appModel.syncStatus.beginLibraryActivity(.syncingFeeds)
         let didRefresh = await appModel.library.refreshFeedsNeedingLocalCache(modelContext: modelContext)
 
-        if case .failed(let message) = appModel.library.state {
-            appModel.syncStatus.recordLibraryActivityFailure(message)
-            return false
-        }
-
-        return didRefresh
+        return !appModel.finishFailedLibraryActivity() && didRefresh
     }
 
     /// A progress label left up through the account check must name that
@@ -627,10 +620,7 @@ struct OpenCastRootView: View {
         accountStatus: SyncAccountStatus,
         startsEmptyImportPolling: Bool = true
     ) {
-        if case .failed(let message) = appModel.library.state {
-            appModel.syncStatus.recordLibraryActivityFailure(message)
-            return
-        }
+        if appModel.finishFailedLibraryActivity() { return }
 
         guard accountStatus == .available, appModel.library.activePodcastIDs.isEmpty else {
             emptyImportPollingTask?.cancel()

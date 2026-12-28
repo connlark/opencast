@@ -171,6 +171,7 @@ struct OpenCastRootLifecycleModifier: ViewModifier {
         hasPendingForegroundMaintenance = false
         hasPendingConnectivityRefresh = false
         foregroundMaintenanceTask?.cancel()
+        let hadLibrary = appModel.library.hasPublishedLibrary
         appModel.library.refreshProgressRecords(modelContext: modelContext)
         appModel.refreshCurrentPlaybackSettings(modelContext: modelContext)
         appModel.sweepPlayedDownloadsIfEnabled(modelContext: modelContext)
@@ -188,16 +189,19 @@ struct OpenCastRootLifecycleModifier: ViewModifier {
             guard !Task.isCancelled else {
                 return
             }
-            await appModel.refreshLibraryIfStale(modelContext: modelContext)
+            if appModel.hasStartedPlaybackSurface || !appModel.library.canRebuildLibrary {
+                await appModel.refreshLibraryIfStale(modelContext: modelContext)
+            }
             guard !Task.isCancelled else {
                 return
             }
-            // Wi-Fi may be back with nothing stale to refresh.
-            await appModel.runAutoDownloadPass(modelContext: modelContext)
-            guard !Task.isCancelled else {
-                return
+            if hadLibrary {
+                await appModel.runAutoDownloadPass(modelContext: modelContext)
+                guard !Task.isCancelled else {
+                    return
+                }
+                appModel.runUpNextAutoAddPass(modelContext: modelContext)
             }
-            appModel.runUpNextAutoAddPass(modelContext: modelContext)
             appModel.cacheController.pruneIfNeeded()
             guard !Task.isCancelled else {
                 return

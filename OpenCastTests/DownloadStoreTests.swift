@@ -1957,6 +1957,39 @@ struct DownloadStoreTests {
         fixture.downloads.cancelDownload(episodeID: blocker.episodeID, modelContext: fixture.context)
     }
 
+    @Test("A failed launch protects a pending pass and its audio through recovery")
+    func failedLaunchPreservesQueuedDownload() async throws {
+        let fixture = try await KeepLimitFixture.make(downloader: HangingEpisodeAudioDownloader())
+        let context = fixture.context
+        let show = KeepLimitFixture.showA
+        context.insert(SubscriptionRecord(feedURL: show, title: "Show"))
+        try fixture.insert("pending", podcastID: show, completedDay: 1)
+        try fixture.insert("newer", podcastID: show, completedDay: 2)
+        context.insert(AdFreePassQueueItemRecord(
+            episodeID: "pending", podcastID: show, originRawValue: AdFreePassQueueOrigin.manual.rawValue, sequence: 0
+        ))
+        try context.save()
+        let model = OpenCastAppModel(
+            localLibraryCacheStore: LoadFailingCacheStore(recoveringWith: LocalLibraryCacheSnapshot(
+                podcastsByFeedURL: [:], episodes: [fixture.episode("pending", podcastID: show)], refreshLogs: []
+            )),
+            downloads: fixture.downloads,
+            analysisKeys: AnalysisProviderKeyStore(storage: InMemoryAnalysisProviderKeyStorage())
+        )
+        defer { model.adFreePass.reset() }
+        await model.ensurePlaybackSurfaceHydrated(modelContext: context)
+        #expect(model.setKeepLimitOverride(.one, forPodcastID: show, modelContext: context))
+        let pending = FetchDescriptor<AdFreePassQueueItemRecord>()
+        #expect(try ModelContext(context.container).fetch(pending).map(\.episodeID) == ["pending"])
+        #expect(fixture.episodeIDs(for: show) == ["newer", "pending"])
+
+        try await model.library.reloadPersistedData(modelContext: context)
+        model.trimDownloadsToKeepLimits(modelContext: context)
+        #expect(model.adFreePass.queueStatus(for: "pending") != .notQueued)
+        #expect(try ModelContext(context.container).fetch(pending).map(\.episodeID) == ["pending"])
+        #expect(fixture.episodeIDs(for: show) == ["newer", "pending"])
+    }
+
     @Test("The trim keeps a download a transcription request holds before transcribing starts")
     func keepLimitKeepsReservedDownload() async throws {
         let transcriptions = EpisodeTranscriptionStore()

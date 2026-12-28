@@ -30,7 +30,7 @@ extension OpenCastAppModel {
     /// every show looks off; either would reset watermarks. Before playback restoration, the
     /// episode about to be restored would be queued too.
     func runUpNextAutoAddPass(modelContext: ModelContext) {
-        guard coreStoresHydrated, hasLoadedLibrary, hasRestoredPlaybackSurface else {
+        guard coreStoresHydrated, hasRestoredPlaybackSurface else {
             return
         }
         if let message = upNextAutoAdd.runPass(modelContext: modelContext) {

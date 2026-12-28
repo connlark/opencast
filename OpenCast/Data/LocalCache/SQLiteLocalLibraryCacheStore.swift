@@ -20,6 +20,8 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
     private let episodeSearchRebuildCheckpoint: (@Sendable () async -> Void)?
     private let importBatchCheckpoint: (@Sendable (_ completedBatchCount: Int) -> Void)?
     private var connection: OpaquePointer?
+    private var rebuildingCache: SQLiteLocalLibraryCacheStore?
+    private var isSealed = false
     private var episodeSearchIndexState = EpisodeSearchIndexState.unknown
     private var hasValidatedEpisodeSearchIndex = false
     private var episodeSearchIndexRebuildHandler: (@MainActor @Sendable () -> Void)?
@@ -71,7 +73,14 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
 
     func loadLibrary(activePodcastIDs: Set<String>) throws -> LocalLibraryCacheSnapshot {
         let db = try database()
+        do {
+            return try librarySnapshot(activePodcastIDs: activePodcastIDs, db: db)
+        } catch {
+            throw LocalLibraryCacheLoadError(underlying: error)
+        }
+    }
 
+    private func librarySnapshot(activePodcastIDs: Set<String>, db: OpaquePointer) throws -> LocalLibraryCacheSnapshot {
         var podcastsByFeedURL: [String: PodcastCacheSnapshot] = [:]
         try query(
             """
@@ -1113,7 +1122,56 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
         }
     }
 
-    func deleteAllLocalCache() throws {
+    func rebuild(
+        after failure: LocalLibraryCacheLoadError,
+        populate: @MainActor @Sendable (any LocalLibraryCacheStore) async throws -> Void,
+        validate: @MainActor @Sendable () throws -> Void
+    ) async throws {
+        try Task.checkCancellation()
+        guard connection == nil, rebuildingCache == nil, !isSealed, let recovery = failure.recovery else {
+            throw failure
+        }
+        let url = try recovery.makeStagingDatabase(for: databaseURL)
+        let directory = url.deletingLastPathComponent()
+        let staging = SQLiteLocalLibraryCacheStore(databaseURL: url)
+        rebuildingCache = staging
+        defer {
+            if rebuildingCache === staging { rebuildingCache = nil }
+            try? FileManager.default.removeItem(at: directory)
+        }
+        do {
+            try await populate(staging)
+            try await staging.seal()
+            try Task.checkCancellation()
+            try await validate()
+            guard connection == nil, rebuildingCache === staging else { throw CancellationError() }
+            try recovery.install(directory)
+        } catch {
+            try? await staging.seal()
+            throw error
+        }
+    }
+
+    private func seal() throws {
+        guard episodeSearchIndexState != .rebuilding else { throw CocoaError(.fileWriteUnknown) }
+        if let connection {
+            guard sqlite3_close(connection) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+            self.connection = nil
+        }
+        isSealed = true
+    }
+
+    func deleteAllLocalCache() async throws {
+        guard !isSealed else { throw CancellationError() }
+        if let rebuildingCache {
+            isSealed = true
+            defer { isSealed = false }
+            self.rebuildingCache = nil
+            try await rebuildingCache.seal()
+        }
+        if let databaseURL {
+            try LocalLibraryCacheRecovery.deletePreservedFiles(for: databaseURL)
+        }
         try inTransaction("local cache delete") { db in
             try exec("DELETE FROM episode_cache", operation: "local cache delete", db: db)
             try exec("DELETE FROM feed_load_state", operation: "local cache delete", db: db)
@@ -1355,28 +1413,40 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
     // MARK: - Connection and schema
 
     private func database() throws -> OpaquePointer {
+        guard !isSealed else { throw CancellationError() }
         if let connection {
             return connection
         }
 
+        do {
+            return try openDatabase()
+        } catch let failure as LocalLibraryCacheLoadError {
+            throw failure
+        } catch {
+            throw LocalLibraryCacheLoadError(underlying: error)
+        }
+    }
+
+    private func openDatabase() throws -> OpaquePointer {
         let path: String
+        var flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_CREATE
         if let databaseURL {
             try FileManager.default.createDirectory(
                 at: databaseURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            path = databaseURL.path(percentEncoded: false)
+            if let installed = try LocalLibraryCacheRecovery.installedDatabase(for: databaseURL) {
+                path = try LocalLibraryCacheRecovery.sqlitePath(installed)
+                flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
+            } else {
+                path = databaseURL.path(percentEncoded: false)
+            }
         } else {
             path = ":memory:"
         }
 
         var handle: OpaquePointer?
-        let openCode = sqlite3_open_v2(
-            path,
-            &handle,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
-            nil
-        )
+        let openCode = sqlite3_open_v2(path, &handle, flags, nil)
         guard openCode == SQLITE_OK, let handle else {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unable to open database"
             if let handle {
@@ -1386,6 +1456,9 @@ actor SQLiteLocalLibraryCacheStore: LocalLibraryCacheStore {
         }
 
         do {
+            if let databaseURL, flags & SQLITE_OPEN_CREATE != 0 {
+                try LocalLibraryCacheRecovery.checkHeader(handle, source: databaseURL)
+            }
             try exec("PRAGMA journal_mode = WAL", operation: "open", db: handle)
             try exec("PRAGMA synchronous = NORMAL", operation: "open", db: handle)
             try exec("PRAGMA busy_timeout = 5000", operation: "open", db: handle)

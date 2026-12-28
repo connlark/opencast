@@ -60,7 +60,7 @@ enum OpenCastIntentAccess {
         let runtime = OpenCastAppRuntime.shared
         await runtime.appModel.ensurePlaybackSurfaceHydrated(modelContext: runtime.modelContainer.mainContext)
         try Task.checkCancellation()
-        if case .failed = runtime.appModel.library.state, runtime.appModel.library.subscriptions.isEmpty {
+        guard runtime.appModel.systemActions.canResolveEntities else {
             throw OpenCastSystemActionError.libraryUnavailable
         }
         return runtime.appModel

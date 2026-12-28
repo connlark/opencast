@@ -6,6 +6,21 @@ import Testing
 @MainActor
 @Suite("System actions")
 struct OpenCastSystemActionTests {
+    @Test("Search and Pause remain available when the library cannot load")
+    func actionsWithoutLibrary() async throws {
+        let context = ModelContext(try OpenCastModelContainerFactory.make(inMemory: true))
+        let model = OpenCastAppModel(localLibraryCacheStore: LoadFailingCacheStore(), allowsAutomaticFeedRefresh: false)
+
+        await #expect(throws: Never.self) {
+            try await model.systemActions.perform(.pause, modelContext: context)
+        }
+        try await model.systemActions.perform(.search("astronomy"), modelContext: context)
+        #expect(model.systemSearchRequest?.query == "astronomy")
+        await #expect(throws: OpenCastSystemActionError.libraryUnavailable) {
+            try await model.systemActions.perform(.enqueue("unresolved"), modelContext: context)
+        }
+    }
+
     @Test func coldLaunchHydratesOnceAndPreservesQueueOrder() async throws {
         let fixture = try await OpenCastSystemActionFixture.make()
         try await fixture.model.systemActions.perform(.enqueue("episode-1"), modelContext: fixture.context)
