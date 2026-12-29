@@ -1,27 +1,15 @@
 #!/usr/bin/env bash
-# Fails when a built OpenCast product weak-imports any Swift symbol.
-#
-# A Swift API marked `@backDeployed(before: <newer than our floor>)` compiles to
-# a client thunk that checks the OS version and then calls the OS's own symbol
-# through a weak import. An OS seed that reports the new version but predates
-# the symbol leaves that import NULL, and the call jumps to address 0. This is
-# what crashed 2026.11.1 on the iOS 27.2 beta 24B5089g (issue 34): the iOS 27.2
-# SDK back-deployed `Date.<=` and `Date.>=`.
-#
-# Back deployment is the known source of a Swift weak import in this app, so
-# any `[weak-import]` of a `_$s…` symbol fails the check, whatever guards the
-# call. The allowlist starts empty; an entry needs a recorded decision.
+# A seed can report a new OS version while lacking a back-deployed function.
+# The version check then passes and the client calls a null weak import.
 #
 # Usage: scripts/check-weak-swift-imports.sh --product <path>
 #   <path> is an .xcarchive, an .app, or a Mach-O file. For a bundle, the check
 #   reads every Mach-O file inside it: executables, Debug builds'
 #   `.debug.dylib` siblings, frameworks, and app extensions with their own
-#   debug dylibs (test bundles excluded). A product from which no import
-#   can be read fails the check.
+#   debug dylibs (test bundles and dSYM companions excluded). A product
+#   from which no import can be read fails the check.
 # Runs under the system bash 3.2.
 set -euo pipefail
-
-allowlist=()
 
 usage() {
   printf 'usage: %s --product <xcarchive | app | Mach-O path>\n' "$0" >&2
@@ -54,29 +42,37 @@ case "$product" in
     ;;
 esac
 
+app=${app%/}
 binaries=()
 if [ -d "$app" ]; then
+  bundle="$app"
   # A test bundle a test run injects into a Debug product never ships.
   while IFS= read -r -d '' file; do
     case "$(file -b "$file")" in
+      "Mach-O 64-bit dSYM companion file "*) continue ;;
       Mach-O*) binaries+=("$file") ;;
     esac
   done < <(find "$app" -type f -not -path '*.xctest/*' -print0 | sort -z)
   [ "${#binaries[@]}" -gt 0 ] || { printf 'FAIL: no Mach-O files inside %s\n' "$app" >&2; exit 2; }
 else
+  bundle=${app%/*}
   binaries+=("$app")
 fi
 
-is_allowed() {
-  local symbol="$1" entry
-  for entry in ${allowlist[@]+"${allowlist[@]}"}; do
-    [ "$entry" = "$symbol" ] && return 0
-  done
-  return 1
+# Swift skips an absent requirement descriptor when building a witness table.
+# The default getter is a callable symbol and must still fail.
+is_app_entity_descriptor() {
+  local binary="$1" symbol="$2" row="$3"
+  [ "${bundle##*/}" = OpenCast.app ] &&
+    { [ "$binary" = "$bundle/OpenCast" ] || [ "$binary" = "$bundle/OpenCast.debug.dylib" ]; } &&
+    [ "$symbol" = '_$s10AppIntents0A6EntityP20authenticationPolicyAA020IntentAuthenticationE0OvgZTq' ] &&
+    [[ " $row" == *" $symbol [weak-import] (from AppIntents)" ]]
 }
 
 failures=0
+descriptors=0
 import_rows=0
+swift_symbol='_\$s[^[:space:]]+'
 for binary in "${binaries[@]}"; do
   imports=$(xcrun dyld_info -imports "$binary")
   # Count import records only: a row's symbol (`_…`) stands in column 1 or 2;
@@ -85,13 +81,18 @@ for binary in "${binaries[@]}"; do
   import_rows=$((import_rows + rows))
   # Chained-fixup rows put the symbol in column 2, other rows in column 1, so
   # take the Swift symbol token wherever it stands.
-  weak=$(printf '%s\n' "$imports" | grep -F '[weak-import]' | grep -oE '_\$s[^[:space:]]+' || true)
-  for symbol in $weak; do
-    is_allowed "$symbol" && continue
+  weak=$(printf '%s\n' "$imports" | grep -F '[weak-import]' || true)
+  while IFS= read -r row; do
+    [[ $row =~ $swift_symbol ]] || continue
+    symbol=${BASH_REMATCH[0]}
+    if is_app_entity_descriptor "$binary" "$symbol" "$row"; then
+      descriptors=$((descriptors + 1))
+      continue
+    fi
     demangled=$(printf '%s\n' "${symbol#_}" | xcrun swift-demangle --simplified)
     printf 'FAIL: %s weak-imports %s (%s)\n' "${binary#"$app"/}" "$symbol" "$demangled"
     failures=$((failures + 1))
-  done
+  done <<< "$weak"
 done
 
 # A product that imports nothing at all means dyld_info output this script
@@ -102,7 +103,7 @@ if [ "$import_rows" -eq 0 ]; then
 fi
 
 if [ "$failures" -gt 0 ]; then
-  printf 'FAIL: %d disallowed weak import(s) of Swift symbols. A likely cause is a call to an @backDeployed API newer than the deployment floor; an OS build that reports that version without exporting the symbol turns the call into a jump to address 0. Compare through a form that is not back-deployed (for Date: timeIntervalSinceReferenceDate), or record an allowlist decision.\n' "$failures" >&2
+  printf 'FAIL: %d disallowed weak Swift import(s). Check for calls to @backDeployed APIs newer than the deployment target. A missing function can crash the app. For Date comparisons, use timeIntervalSinceReferenceDate.\n' "$failures" >&2
   exit 1
 fi
-printf 'PASS: no weak Swift imports in %d binar%s of %s\n' "${#binaries[@]}" "$([ "${#binaries[@]}" -eq 1 ] && echo y || echo ies)" "$product"
+printf 'PASS: no disallowed weak Swift imports in %d binar%s of %s (AppEntity descriptors: %d)\n' "${#binaries[@]}" "$([ "${#binaries[@]}" -eq 1 ] && echo y || echo ies)" "$product" "$descriptors"

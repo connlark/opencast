@@ -5,6 +5,9 @@ nonisolated struct OpenCastPlaylistEntity: AppEntity {
     static var typeDisplayRepresentation: TypeDisplayRepresentation { "Playlist" }
     static let defaultQuery = OpenCastPlaylistQuery()
 
+    @available(iOS 27.3, *)
+    static var authenticationPolicy: IntentAuthenticationPolicy { .alwaysAllowed }
+
     let id: String
     let name: String
     let episodeCount: Int

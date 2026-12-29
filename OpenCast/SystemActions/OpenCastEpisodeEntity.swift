@@ -5,6 +5,10 @@ import Foundation
 @AppEntity(schema: .audio.podcastEpisode)
 struct OpenCastEpisodeEntity: IndexedEntity {
     static let defaultQuery = OpenCastEpisodeQuery()
+
+    @available(iOS 27.3, *)
+    static var authenticationPolicy: IntentAuthenticationPolicy { .alwaysAllowed }
+
     let id: String
     @Property(indexingKey: \.title) var title: String
     var showName: String?
