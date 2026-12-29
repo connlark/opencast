@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-28T22:11:47Z",
+  "updatedAt": "2026-12-29T00:59:10Z",
   "topics": [
     {
       "id": "why-we-charge",
@@ -602,7 +602,7 @@
       "title": "Storage",
       "symbol": "internaldrive",
       "summary": "Automatic caches are capped; downloads follow your limits.",
-      "updatedAt": "2026-12-28T22:09:22Z",
+      "updatedAt": "2026-12-29T00:59:10Z",
       "related": [
         "icloud-sync",
         "clever-speed"
@@ -639,6 +639,18 @@
         {
           "type": "paragraph",
           "text": "Speech models are managed from Settings › Transcription. Delete Data removes your library, listening progress, downloads, transcripts, analyses, caches, downloaded models (every one from version 2026.12.2; earlier versions removed only the selected one), and settings from this device and, from version 2026.11.1, asks every opencast service this app uses to forget this install (earlier versions told only the notification service). If a service can't be reached, the next Delete Data asks again. Your own AI keys stay, and the free-trial count is not reset."
+        },
+        {
+          "type": "heading",
+          "text": "If your library won’t load in 2026.12.3 or later"
+        },
+        {
+          "type": "paragraph",
+          "text": "Tap **Retry** in **Library** or **Inbox** to try again without restarting opencast. You can still open your playlists, Up Next and private notes."
+        },
+        {
+          "type": "paragraph",
+          "text": "If opencast confirms that the local episode list is damaged, it automatically tries to rebuild the list from your shows’ current feeds. It keeps the original files, subscriptions, progress, playlists and downloads. Older episodes that publishers have removed from their feeds may be missing from the rebuilt list."
         }
       ]
     },
