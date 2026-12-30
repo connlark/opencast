@@ -2,8 +2,8 @@
 
 Self-hostable Rust Cloudflare Worker behind the analysis trial: listeners
 without their own provider key get a bounded number of on-device ad-detection
-and Chapters & Summary runs paid for by the deployer. The app builds the exact
-Gemini `generateContent` request on the device and sends it here; the Worker
+and Chapters & Summary runs paid for by the deployer. The app builds a Gemini
+`generateContent` request on the device and sends it here; the Worker
 checks it, rebuilds every chargeable field from the embedded analysis policy
 bundle, reserves the worst-case cost, forwards it to Google with the deployer's
 key, settles the reservation from the reply's usage, and answers with the
@@ -115,8 +115,11 @@ every event a request logs.
 - `generationConfig` may carry `temperature` (0-2) and `topP` (0-1), kept as
   sent; `maxOutputTokens`, `thinkingConfig`, `responseMimeType` and
   `responseJsonSchema` are replaced by the bundle entry for `feature`. The
-  thinking level is the entry's, except that Chapters keeps `high` when it
-  asks for it (the pipeline's escalation level). Any other key is refused.
+  thinking level is the entry's (low for ads, medium for Chapters), except
+  that Chapters keeps `high` when it asks for it (the pipeline's escalation
+  level). Any other key is refused.
+- Only the Worker may set `cacheControl`. It adds `{"mode":"OFF"}` to the
+  rebuilt request used for both counting and generation.
 - The inner body is capped at `TRIAL_BODY_MAX_BYTES` (1,572,864); the
   envelope at twice that plus 16 KiB.
 
@@ -267,11 +270,15 @@ day-summary telemetry.
 `build.rs` embeds the highest `Server/ModelGatewayWorker/manifests/analysis-policy/vN.json`.
 The Worker reads only the trial model, its start date and lifetime units, the
 Google endpoint, and each feature's entry for the trial model and response
-schema. **A bundle publish that changes a trial entry is followed by a deploy
-of this Worker.** Until then the stale Worker keeps sending its own entry; a
-model Google no longer serves fails closed there (a 404 the device reads as
-`model_unavailable`), never as extra spend. `cargo test` checks the embedded
-entries against the file and every lane's vars against the bundle.
+schema. The deployment selects the trial model, even for clients still sending
+an older policy's requests. `cargo test` checks the embedded entries against
+the file and every lane's vars against the bundle.
+
+**When a bundle changes the trial model, deploy in this order:** add the new
+model's price rows to the serving Worker and wait at least five minutes for
+the ledger to update; deploy the Worker that embeds the new bundle; then
+publish the bundle. A ledger without a price for the model refuses admission
+before spending a unit. Keep the old model's rows.
 
 ## Configuration
 
@@ -292,14 +299,29 @@ none):
 | `TRIAL_BEARER_DAILY_REQUESTS` / `_INPUT_TOKENS` | `40` / `2000000` | same | same |
 | `TRIAL_RUN_MAX_WINDOWS` / `TRIAL_RUN_MAX_INPUT_TOKENS` | `12` / `400000` | same | same |
 | `TRIAL_BODY_MAX_BYTES` | `1572864` | same | same |
-| `TRIAL_PRICE_TABLE` | gemini-3.8-flash $0.75 / $3.75 per million from 2026-01-01, $1.50 / $7.50 from 2027-01-01, each row `max_input_tokens` 1048576 | same | same |
+| `TRIAL_PRICE_TABLE` | gemini-helium and gemini-3.8-flash rows, below | same | same |
 
 Each lane has its own ledger, so the non-production lanes get a small share
 (a $5 ceiling holds about two windows in flight at list price).
-`max_input_tokens` is the model's documented input limit: gemini-3.8-flash
-takes 1,048,576 input and 65,536 output tokens (Google's model page,
-https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash). A row without
-it is a config error, and so is a limit above 100,000,000 tokens, a row whose
+
+The template's rows, in dollars per million tokens:
+
+| Model | From | Input | Output |
+| --- | --- | --- | --- |
+| `gemini-helium` | 2026-12-01 | 1.50 | 7.50 |
+| `gemini-helium` | 2027-01-12 | 1.875 | 7.50 |
+| `gemini-3.8-flash` | 2026-01-01 | 0.75 | 3.75 |
+| `gemini-3.8-flash` | 2027-01-01 | 1.50 | 7.50 |
+
+From January 12, 2027 Google bills cache writes at 1.25 times the input price
+([pricing](https://aistudio.google.com/docs/pricing#gemini-helium)). The proxy
+opts out of cache writes, but the ledger prices every prompt token at the
+higher rate as a safeguard and takes no discount for cached reads, so it can
+pause before the bill reaches the ceiling. The Flash rows cover older
+deployments and admission replays.
+
+`max_input_tokens` is the model's documented input limit, 1,048,576 in every
+row. A row without it is a config error, and so is a limit above 100,000,000 tokens, a row whose
 largest reservation would not fit the ledger's integers (2⁵³), or a
 configuration whose worst month would not (31 days at the larger daily
 request cap, each window at the table's largest reservation, plus a spill
@@ -369,6 +391,8 @@ deploy. Durable Object code updates land up to five minutes after a deploy
 - Stop the trial without a code change: set `TRIAL_PROXY_ENABLED = "false"`
   for the lane and deploy; feature admission stops. `/health` and authenticated
   `/v1/install/delete` remain reachable; the switch is not a write freeze.
+- Rolling back to a build that embeds an older bundle also brings back that
+  bundle's trial model. Keep its price rows.
 - Roll back code: `wrangler rollback <version-id> --env <lane>`
   (`wrangler deployments list --name <worker>` lists versions, oldest first).
   The ledger's storage survives deploys and rollbacks; every settlement is

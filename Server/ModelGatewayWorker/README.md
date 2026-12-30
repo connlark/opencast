@@ -83,9 +83,10 @@ trial proxy embeds at build time. `tests/analysis_policy.rs` fails if a schema
 bound and a worker constant part ways, or if a checked-in bundle, the app's
 baked copy or the test fixtures differ from what the generator produces.
 
-In v7, OpenAI defaults to GPT-6.1 Terra at high effort for ad detection
-and medium for Chapters & Summary, with the usual escalation for long
-transcripts and retries. Google and the trial keep Gemini 3.8 Flash.
+In v8, Google and the trial default to Gemini Helium at low effort for ad
+detection and medium for Chapters & Summary. OpenAI defaults to GPT-6.1 Terra
+at high for ads and medium for chapters. Chapters still escalate for long
+transcripts and retries.
 `ADDITIONAL_MODELS` in `src/analysis_policy.rs` keeps Hydrogen and Sol
 available at medium for both features. The model cards quote ad detection
 costs per episode. The playlist builder chooses its defaults separately,
@@ -101,11 +102,11 @@ version. Sign with the same local key as the manifests:
 ```sh
 OPENCAST_MODEL_MANIFEST_SIGNING_KEY_HEX="$(tr -d '\n' < /secure/path/model-manifest-signing-key.hex)" \
 cargo run --bin generate_policy -- \
-  --bundle-version 1 \
-  --generated-at 2026-10-24T00:00:00Z \
+  --bundle-version 8 \
+  --generated-at 2026-12-30T02:00:29Z \
   --min-app-build 301 \
-  --output manifests/analysis-policy/v1.json \
-  --signature-output manifests/analysis-policy/v1.json.sig \
+  --output manifests/analysis-policy/v8.json \
+  --signature-output manifests/analysis-policy/v8.json.sig \
   --signature-key-id your-signing-key-id \
   --swift-baked-output ../../Packages/OpenCastAnalysis/Sources/OpenCastAnalysis/Policy/BakedAnalysisPolicy.swift \
   --swift-test-fixtures-output ../../Packages/OpenCastAnalysis/Tests/OpenCastAnalysisTests/Policy/AnalysisPolicyTestFixtures.swift
@@ -121,11 +122,11 @@ whether it still matches the generator:
 
 ```sh
 cargo run --bin verify_policy -- \
-  --input manifests/analysis-policy/v1.json \
-  --signature manifests/analysis-policy/v1.json.sig
+  --input manifests/analysis-policy/v8.json \
+  --signature manifests/analysis-policy/v8.json.sig
 ```
 
-Publish a version with `POLICY_VERSION=1 BUCKET=your-model-bucket
+Publish a version with `POLICY_VERSION=8 BUCKET=your-model-bucket
 ./scripts/upload-analysis-policy.sh`. The script runs `verify_policy`, then
 `scripts/analysis-policy-publisher.mjs` writes the versioned bundle and
 signature with conditional creates (a version already holding different bytes
