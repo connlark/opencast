@@ -24,7 +24,7 @@ use opencast_transcript_analysis_worker::{
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
-const CURRENT_VERSION: u32 = 7;
+const CURRENT_VERSION: u32 = 8;
 
 fn worker_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -213,7 +213,7 @@ fn generated_values_come_from_the_worker_constants() {
     assert_eq!(
         ad.qualified_models.iter().map(model).collect::<Vec<_>>(),
         [
-            ("google", ad_policy::V3_MODEL, "medium"),
+            ("google", "gemini-helium", "low"),
             ("openai", "gpt-6.1-terra", "high")
         ]
     );
@@ -224,7 +224,7 @@ fn generated_values_come_from_the_worker_constants() {
             .map(model)
             .collect::<Vec<_>>(),
         [
-            ("google", analysis_policy::CHAPTERS_GOOGLE_MODEL, "medium"),
+            ("google", "gemini-helium", "medium"),
             ("openai", "gpt-6.1-terra", "medium")
         ]
     );
@@ -252,13 +252,13 @@ fn generated_values_come_from_the_worker_constants() {
             .map(|card| (card.provider.as_str(), card.model_id.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("google", "gemini-3.8-flash"),
+            ("google", "gemini-helium"),
             ("google", "gemini-4-hydrogen"),
             ("openai", "gpt-6.1-terra"),
             ("openai", "gpt-6.1-sol")
         ]
     );
-    assert_eq!(bundle.trial.model, ad_policy::V3_MODEL);
+    assert_eq!(bundle.trial.model, "gemini-helium");
     assert_eq!(bundle.trial.lifetime_units, 5);
     assert_eq!(bundle.trial.starts_at, "2027-01-01T00:00:00Z");
     // The notice starts with the first bundle that carried it and stays put.
@@ -751,7 +751,7 @@ fn relational_rules_reject_what_the_schema_cannot_express() {
             .collect();
     }));
     assert!(rejected(&|b| {
-        b.features.chapters_summary.additional_models = vec![extra_gemini(b, "gemini-3.8-flash")];
+        b.features.chapters_summary.additional_models = vec![extra_gemini(b, "gemini-helium")];
     }));
     assert!(rejected(&|b| {
         b.features.ad_detection.qualified_models.truncate(1);
@@ -850,7 +850,7 @@ fn key_pages_follow_the_shared_cases() {
 
 #[test]
 fn model_ids_are_path_safe() {
-    assert!(valid_model_id("gemini-3.8-flash"));
+    assert!(valid_model_id("gemini-helium"));
     assert!(valid_model_id("gpt-6.1-sol"));
     for bad in ["", "a/b", "a?b", "a b", "a%2Fb", &"x".repeat(129)] {
         assert!(!valid_model_id(bad), "{bad}");

@@ -1,9 +1,6 @@
 import Foundation
 import OpenCastAnalysis
 
-/// Holds no key: the trial service adds opencast's Gemini key and forwards the request unchanged.
-/// A busy service (another window of this install in flight) is waited out inside the send, a
-/// fresh post each time, never spending the pipeline's retries.
 public struct TrialProxyAnalysisTransport: AnalysisProviderTransport {
     public static let analyzePath = "/v1/trial/analyze"
     public static let statusPath = "/v1/trial/status"
@@ -72,6 +69,7 @@ public struct TrialProxyAnalysisTransport: AnalysisProviderTransport {
         deadline: Double,
         waits: AnalysisSendWaitMeter
     ) async throws(AnalysisHTTPFailure) -> AnalysisHTTPResponse {
+        // Waiting for the previous window must not spend a pipeline retry.
         var busyRetries = 0
         while true {
             let remaining = deadline - clock.now()

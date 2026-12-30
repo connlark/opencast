@@ -24,7 +24,8 @@ struct AnalysisRunnerTests {
     ) async -> (AnalysisOutcome, TestSupport.SteppingClock, TestSupport.ScriptedTransport) {
         let transport = TestSupport.ScriptedTransport(script)
         let runner = AnalysisRunner(transport: transport, clock: clock)
-        return (await runner.detectAds(Self.carousel, policy: .service), clock, transport)
+        let policy = AdDetectionAnalysisPolicy.service.with(model: ProviderTestSupport.googleEntry())
+        return (await runner.detectAds(Self.carousel, policy: policy), clock, transport)
     }
 
     func failureCode(_ outcome: AnalysisOutcome) -> AnalysisFailureCode? {
@@ -44,6 +45,7 @@ struct AnalysisRunnerTests {
         #expect(response.spans.count == 1)
         #expect(clock.recordedPauses == [2])
         #expect(await transport.sent.map(\.sendIndex) == [0, 1])
+        #expect(await transport.sent.map(\.thinking) == ["low", "low"])
         #expect(await transport.sent.first?.timeoutSeconds == 120)
     }
 
@@ -108,7 +110,9 @@ struct AnalysisRunnerTests {
             .adRepair(index: 0): [.success(.geminiBody(TestSupport.geminiBody(repaired)))],
         ])
         let runner = AnalysisRunner(transport: transport, clock: TestSupport.SteppingClock())
-        let outcome = await runner.detectAds(Self.carousel, policy: service.with(settings: settings))
+        let policy = service.with(settings: settings, model: ProviderTestSupport.googleEntry())
+        let outcome = await runner.detectAds(Self.carousel, policy: policy)
+        #expect(await transport.sent.map(\.thinking) == ["low", "low"])
         guard case .failed(let failure) = outcome else {
             Issue.record("expected the repair to be refused, got \(outcome)")
             return

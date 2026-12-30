@@ -1,13 +1,10 @@
-//! Embeds the highest-numbered checked-in analysis policy bundle. The worker
-//! reads its trial model entries from this copy, never from a client, so a
-//! bundle publish that changes a trial entry is followed by a deploy.
-
 use std::{env, fs, path::Path};
 
 const MANIFEST_DIR: &str = "../ModelGatewayWorker/manifests/analysis-policy";
 
 fn main() {
     println!("cargo:rerun-if-changed={MANIFEST_DIR}");
+    // Deploy prices before changing the embedded model, then publish the client policy.
     let (version, path) = fs::read_dir(MANIFEST_DIR)
         .unwrap_or_else(|error| panic!("read {MANIFEST_DIR}: {error}"))
         .filter_map(|entry| {

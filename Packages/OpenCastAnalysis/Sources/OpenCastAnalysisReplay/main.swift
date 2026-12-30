@@ -137,7 +137,10 @@ struct Arguments {
         let service = AdDetectionAnalysisPolicy.service
         var settings = service.settings
         if let inFlight = options["in-flight"].flatMap(Int.init) { settings.window.maxInFlight = inFlight }
-        let id = options["model"] ?? service.model.modelID
+        guard let google = settings.qualifiedModels.first(where: { $0.provider == .google }) else {
+            fatalError("Missing baked Google ad model")
+        }
+        let id = options["model"] ?? google.modelID
         let entries = settings.qualifiedModels + settings.additionalModels
         var model = entries.first { $0.modelID == id } ?? service.model
         model.modelID = id
@@ -147,7 +150,9 @@ struct Arguments {
 
     var chaptersPolicy: ChaptersSummaryAnalysisPolicy {
         let service = ChaptersSummaryAnalysisPolicy.service
-        var model = service.model
+        guard var model = service.settings.allowedModels.first(where: { $0.provider == .google }) else {
+            fatalError("Missing baked Google chapter model")
+        }
         if let id = options["model"] { model.modelID = id }
         if let level = options["thinking"], level != "none" { model.thinking = level }
         return service.with(model: model)

@@ -48,29 +48,9 @@ fn chapters_request(thinking: &str) -> Value {
 }
 
 #[test]
-fn the_device_body_is_forwarded_unchanged() {
-    let device = device_body();
-    let window = parse(&wrap("ad_detection", device.clone())).unwrap();
-    // The device built it from the same bundle: nothing differs at all.
-    assert_eq!(window.outbound, device);
-    let bundle = embedded().unwrap();
-    assert_eq!(
-        window.max_output_tokens,
-        bundle.ad_detection.max_output_tokens
-    );
-    assert_eq!(
-        window.call_timeout_seconds,
-        bundle.ad_detection.per_call_timeout_seconds
-    );
-    assert_eq!(window.feature, Feature::AdDetection);
-    let reparsed: Value = serde_json::from_slice(&window.outbound_bytes).unwrap();
-    assert_eq!(reparsed, device);
-}
-
-#[test]
-fn only_the_bundle_chargeable_fields_are_overwritten() {
-    let device = device_body();
-    let mut tampered = device.clone();
+fn the_proxy_pins_ad_generation_and_cache_controls() {
+    let mut expected = device_body();
+    let mut tampered = expected.clone();
     tampered["model"] = json!("gemini-3.5-pro");
     let config = &mut tampered["generationConfig"];
     config["maxOutputTokens"] = json!(65_536);
@@ -78,17 +58,15 @@ fn only_the_bundle_chargeable_fields_are_overwritten() {
         json!({"thinkingLevel": "high", "includeThoughts": true, "thinkingBudget": 99_999});
     config["responseMimeType"] = json!("text/plain");
     config["responseJsonSchema"] = json!({"type": "string"});
-    let window = parse(&wrap("ad_detection", tampered.clone())).unwrap();
+    let window = parse(&wrap("ad_detection", tampered)).unwrap();
+    expected["generationConfig"]["thinkingConfig"] = json!({"thinkingLevel": "low"});
+    expected["cacheControl"] = json!({"mode": "OFF"});
+    assert_eq!(window.feature, Feature::AdDetection);
+    assert_eq!(window.max_output_tokens, 16_384);
+    assert_eq!(window.call_timeout_seconds, 120);
     assert_eq!(
-        window.outbound, device,
-        "the tampered fields are rebuilt from the bundle"
-    );
-    assert!(window.outbound.get("model").is_none());
-    // contents and systemInstruction are the device's, deep-equal.
-    assert_eq!(window.outbound["contents"], tampered["contents"]);
-    assert_eq!(
-        window.outbound["systemInstruction"],
-        tampered["systemInstruction"]
+        serde_json::from_slice::<Value>(&window.outbound_bytes).unwrap(),
+        expected
     );
 }
 
@@ -203,6 +181,7 @@ fn chargeable_or_unknown_request_keys_are_refused() {
         "tools",
         "toolConfig",
         "cachedContent",
+        "cacheControl",
         "safetySettings",
         "labels",
         "contentsx",

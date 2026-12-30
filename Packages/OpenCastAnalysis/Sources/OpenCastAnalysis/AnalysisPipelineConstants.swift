@@ -58,21 +58,17 @@ extension JSONValue {
 }
 
 extension AnalysisModelEntry {
-    public static var serviceAdDetection: AnalysisModelEntry {
-        AnalysisPolicyBundle.baked.features.adDetection.qualifiedModels.first {
-            $0.provider == .google && $0.modelID == "gemini-3.8-flash"
-        } ?? AnalysisModelEntry(
-            provider: .google,
-            modelID: "gemini-3.8-flash",
-            label: "Gemini 3.8 Flash",
-            thinking: "medium",
-            maxOutputTokens: 16_384,
-            perCallTimeoutSeconds: 120,
-            runBudgetSeconds: 570
-        )
-    }
+    // Keep the legacy Worker reference independent of the app's signed defaults.
+    public static let serviceAdDetection = AnalysisModelEntry(
+        provider: .google,
+        modelID: "gemini-3.8-flash",
+        label: "Gemini 3.8 Flash",
+        thinking: "medium",
+        maxOutputTokens: 16_384,
+        perCallTimeoutSeconds: 120,
+        runBudgetSeconds: 570
+    )
 
-    /// Not looked up: the bundle lists only on-device models, and the service's model is not one.
     public static var serviceChaptersSummary: AnalysisModelEntry {
         AnalysisModelEntry(
             provider: .google,

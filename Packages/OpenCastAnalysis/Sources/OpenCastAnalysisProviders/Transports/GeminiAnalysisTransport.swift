@@ -59,8 +59,14 @@ public struct GeminiAnalysisTransport: AnalysisKeyedTransport {
         else {
             return nil
         }
-        let body = JSONValue.object(members + [JSONMember("store", .bool(false))])
-        return AnalysisHTTPRequest(method: "POST", url: url, headers: headers, body: Data(JSONWriter.string(body).utf8))
+        var body = members + [JSONMember("store", .bool(false))]
+        switch request.model.modelID {
+        case "gemini-helium", "gemini-4-hydrogen":
+            body.append(JSONMember("cacheControl", .object(["mode": .string("OFF")])))
+        default:
+            break
+        }
+        return AnalysisHTTPRequest(method: "POST", url: url, headers: headers, body: Data(JSONWriter.string(.object(body)).utf8))
     }
 
     public func countTokens(

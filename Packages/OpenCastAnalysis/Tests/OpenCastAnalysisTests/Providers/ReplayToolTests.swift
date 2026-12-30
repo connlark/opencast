@@ -7,11 +7,13 @@ import Testing
 @Suite("Replay tool live recording")
 struct ReplayToolTests {
     @Test("Offline ad payloads use the selected model's effort unless overridden", arguments: [
-        ([], "high"), (["--thinking", "medium"], "medium"),
+        ([], "low"),
+        (["--model", "gpt-6.1-terra"], "high"),
+        (["--model", "gpt-6.1-terra", "--thinking", "medium"], "medium"),
     ])
     func adEffort(options: [String], expected: String) async throws {
         let path = TestSupport.repositoryRoot.appending(path: "Server/AdAnalysisWorker/eval/fixtures/promo-carousel.json")
-        let args = ["render", "--feature", "ads", "--fixture", path.path(), "--model", "gpt-6.1-terra"]
+        let args = ["render", "--feature", "ads", "--fixture", path.path()]
         let result = try await execute(Arguments(args + options))
         let payload = try #require(result["windows"]?.arrayValue?.first?["payload"])
         #expect(payload["generationConfig"]?["thinkingConfig"]?["thinkingLevel"] == .string(expected))

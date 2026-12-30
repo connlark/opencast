@@ -198,6 +198,7 @@ pub fn parse_window(
         config.insert(key, value);
     }
     let mut outbound = Map::new();
+    outbound.insert("cacheControl".into(), serde_json::json!({ "mode": "OFF" }));
     outbound.insert("contents".into(), contents.clone());
     if let Some(system_instruction) = system_instruction {
         outbound.insert("systemInstruction".into(), system_instruction.clone());

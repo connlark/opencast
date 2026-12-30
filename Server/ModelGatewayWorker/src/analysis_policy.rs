@@ -28,6 +28,7 @@ pub const SIGNATURE_KEY_ID: &str = "opencast-remote-models-2026-07";
 pub const PINNED_PUBLIC_KEY_HEX: &str =
     "795f50cc77f7e9723687492643cb3a99a1c5b1c4d145ab75ce2576d4d955d028";
 
+const HELIUM_MODEL: &str = "gemini-helium";
 const TERRA_MODEL: &str = "gpt-6.1-terra";
 pub(crate) const SOL_MODEL: &str = "gpt-6.1-sol";
 const ADDITIONAL_MODELS: &[(&str, &str, &str)] = &[
@@ -39,27 +40,24 @@ const ADDITIONAL_MODELS: &[(&str, &str, &str)] = &[
 const MODEL_CARDS: &[CardCopy] = &[
     CardCopy {
         provider: "google",
-        model_id: "gemini-3.8-flash",
-        price: "About 6¢ an episode. About 12¢ from 1 January 2027.",
+        model_id: HELIUM_MODEL,
+        price: "About 6–8¢ an episode.",
         strengths: &[
-            "Costs less than Hydrogen until January.",
-            "The model opencast has used longest.",
+            "Fastest at finding ads in our tests.",
+            "Finds useful chapter starts in long episodes.",
         ],
         weaknesses: &[
-            "Slowest: an episode can take a few minutes.",
-            "Can skip conversation between promos.",
+            "Can skip banter near an ad.",
+            "Can leave details out of a summary.",
         ],
     },
     CardCopy {
         provider: "google",
         model_id: "gemini-4-hydrogen",
-        price: "About 9¢ an episode.",
-        strengths: &[
-            "About three times faster than 3.8 Flash.",
-            "Caught every ad in testing.",
-        ],
+        price: "About 9–10¢ an episode.",
+        strengths: &["Caught every required ad break in our tests."],
         weaknesses: &[
-            "Costs more than 3.8 Flash until January.",
+            "Costs more than Helium in our tests.",
             "Can run a little past the end of a host-read ad.",
         ],
     },
@@ -89,15 +87,8 @@ struct CardCopy {
     strengths: &'static [&'static str],
     weaknesses: &'static [&'static str],
 }
-/// The Gemini model qualified for Chapters & Summary on device (2026-10-24,
-/// a 15- and a 59-minute episode, two replicates each, no chapter starting
-/// inside a known ad). Named on its own: the ad worker's model may move
-/// without it.
-pub const CHAPTERS_GOOGLE_MODEL: &str = "gemini-3.8-flash";
-/// The thinking level both Chapters & Summary entries were qualified with.
-/// The first request of a run uses it below the escalation threshold; every
-/// retry and every long transcript escalates to `high` in the pipeline.
-pub const CHAPTERS_THINKING: &str = "medium";
+
+const CHAPTERS_THINKING: &str = "medium";
 
 const GOOGLE_COUNT_TOKENS_PATH: &str = "/models/{model}:countTokens";
 const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
@@ -337,17 +328,17 @@ pub struct GenerationInputs {
 pub fn generate(inputs: &GenerationInputs) -> Result<AnalysisPolicyBundle, String> {
     let gemini = ModelEntry {
         provider: "google".to_string(),
-        model_id: ad_policy::V3_MODEL.to_string(),
-        label: model_label("google", ad_policy::V3_MODEL)?.to_string(),
-        thinking: ad_policy::V3_THINKING.to_string(),
+        model_id: HELIUM_MODEL.to_string(),
+        label: model_label("google", HELIUM_MODEL)?.to_string(),
+        thinking: "low".to_string(),
         max_output_tokens: ad_prompt::GEMINI_MAX_OUTPUT_TOKENS,
         per_call_timeout_seconds: ad_policy::V3_MAX_CALL_SECONDS,
         run_budget_seconds: ad_policy::V3_EXECUTION_SECONDS,
     };
     let chapters_gemini = ModelEntry {
         provider: "google".to_string(),
-        model_id: CHAPTERS_GOOGLE_MODEL.to_string(),
-        label: model_label("google", CHAPTERS_GOOGLE_MODEL)?.to_string(),
+        model_id: HELIUM_MODEL.to_string(),
+        label: model_label("google", HELIUM_MODEL)?.to_string(),
         thinking: CHAPTERS_THINKING.to_string(),
         max_output_tokens: chapters_prompt::GEMINI_MAX_OUTPUT_TOKENS,
         per_call_timeout_seconds: chapters_retry::GEMINI_CALL_TIMEOUT_MEDIUM_SECONDS,
@@ -924,7 +915,7 @@ impl ModelEntry {
 
 pub(crate) fn model_label(provider: &str, model_id: &str) -> Result<&'static str, String> {
     match (provider, model_id) {
-        ("google", "gemini-3.8-flash") => Ok("Gemini 3.8 Flash"),
+        ("google", HELIUM_MODEL) => Ok("Gemini Helium"),
         ("google", "gemini-4-hydrogen") => Ok("Gemini 4 Hydrogen"),
         ("openai", TERRA_MODEL) => Ok("GPT-6.1 Terra"),
         ("openai", SOL_MODEL) => Ok("GPT-6.1 Sol"),

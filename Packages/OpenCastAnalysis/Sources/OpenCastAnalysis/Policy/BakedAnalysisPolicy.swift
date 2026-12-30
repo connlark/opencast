@@ -5,14 +5,14 @@
 /// The analysis policy bundle this build ships with, used until a newer
 /// signed bundle is downloaded and accepted.
 enum BakedAnalysisPolicy {
-    static let bundleVersion = 7
+    static let bundleVersion = 8
     /// SHA-256 of `json`'s UTF-8 bytes.
-    static let sha256 = "47b7aa83511edf04985178d2d8336917a3ba930acf71110ae25f9dbffea0aaea"
+    static let sha256 = "9631033e11c860c970532aeb78ba0eaf1773a6317260b16b9902aa30a79acad0"
     static let json = ##"""
 {
   "schema_version": 1,
-  "bundle_version": 7,
-  "generated_at": "2026-12-19T06:14:07Z",
+  "bundle_version": 8,
+  "generated_at": "2026-12-30T02:00:29Z",
   "min_app_build": 301,
   "features": {
     "ad_detection": {
@@ -95,9 +95,9 @@ enum BakedAnalysisPolicy {
       "qualified_models": [
         {
           "provider": "google",
-          "model_id": "gemini-3.8-flash",
-          "label": "Gemini 3.8 Flash",
-          "thinking": "medium",
+          "model_id": "gemini-helium",
+          "label": "Gemini Helium",
+          "thinking": "low",
           "max_output_tokens": 16384,
           "per_call_timeout_seconds": 120,
           "run_budget_seconds": 570
@@ -220,8 +220,8 @@ enum BakedAnalysisPolicy {
       "allowed_models": [
         {
           "provider": "google",
-          "model_id": "gemini-3.8-flash",
-          "label": "Gemini 3.8 Flash",
+          "model_id": "gemini-helium",
+          "label": "Gemini Helium",
           "thinking": "medium",
           "max_output_tokens": 32768,
           "per_call_timeout_seconds": 120,
@@ -308,7 +308,7 @@ enum BakedAnalysisPolicy {
     "endpoint": "https://trial.opencast.mobile",
     "starts_at": "2027-01-01T00:00:00Z",
     "lifetime_units": 5,
-    "model": "gemini-3.8-flash"
+    "model": "gemini-helium"
   },
   "notice": {
     "starts_at": "2026-10-25T01:10:00Z"
@@ -316,27 +316,26 @@ enum BakedAnalysisPolicy {
   "model_cards": [
     {
       "provider": "google",
-      "model_id": "gemini-3.8-flash",
-      "price": "About 6¢ an episode. About 12¢ from 1 January 2027.",
+      "model_id": "gemini-helium",
+      "price": "About 6–8¢ an episode.",
       "strengths": [
-        "Costs less than Hydrogen until January.",
-        "The model opencast has used longest."
+        "Fastest at finding ads in our tests.",
+        "Finds useful chapter starts in long episodes."
       ],
       "weaknesses": [
-        "Slowest: an episode can take a few minutes.",
-        "Can skip conversation between promos."
+        "Can skip banter near an ad.",
+        "Can leave details out of a summary."
       ]
     },
     {
       "provider": "google",
       "model_id": "gemini-4-hydrogen",
-      "price": "About 9¢ an episode.",
+      "price": "About 9–10¢ an episode.",
       "strengths": [
-        "About three times faster than 3.8 Flash.",
-        "Caught every ad in testing."
+        "Caught every required ad break in our tests."
       ],
       "weaknesses": [
-        "Costs more than 3.8 Flash until January.",
+        "Costs more than Helium in our tests.",
         "Can run a little past the end of a host-read ad."
       ]
     },

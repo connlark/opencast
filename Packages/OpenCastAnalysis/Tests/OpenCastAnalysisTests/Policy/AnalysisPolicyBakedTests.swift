@@ -33,8 +33,8 @@ struct AnalysisPolicyBakedTests {
         #expect(ad.limits.evidenceWords == 32)
         #expect(ad.repair == .init(attempts: 1, feedbackBytes: 32_768))
         #expect(ad.qualifiedModels.map(\.provider) == [.google, .openai])
-        #expect(ad.qualifiedModels.map(\.modelID) == ["gemini-3.8-flash", "gpt-6.1-terra"])
-        #expect(ad.qualifiedModels.map(\.thinking) == ["medium", "high"])
+        #expect(ad.qualifiedModels.map(\.modelID) == ["gemini-helium", "gpt-6.1-terra"])
+        #expect(ad.qualifiedModels.map(\.thinking) == ["low", "high"])
         #expect(ad.qualifiedModels.allSatisfy { $0.maxOutputTokens == 16_384 })
         #expect(ad.qualifiedModels.allSatisfy { $0.perCallTimeoutSeconds == 120 && $0.runBudgetSeconds == 570 })
         let alternatives: [AnalysisModelIdentity] = [
@@ -52,7 +52,7 @@ struct AnalysisPolicyBakedTests {
         let chapters = bundle.features.chaptersSummary
         #expect(chapters.policy == "transcript_analysis_v2")
         #expect(chapters.allowedModels.map(\.provider) == [.google, .openai])
-        #expect(chapters.allowedModels.map(\.modelID) == ["gemini-3.8-flash", "gpt-6.1-terra"])
+        #expect(chapters.allowedModels.map(\.modelID) == ["gemini-helium", "gpt-6.1-terra"])
         #expect(chapters.allowedModels.allSatisfy { $0.thinking == "medium" && $0.maxOutputTokens == 32_768 })
         #expect(chapters.allowedModels.allSatisfy { $0.perCallTimeoutSeconds == 120 && $0.runBudgetSeconds == 540 })
         #expect(chapters.additionalModels.map(\.identity) == alternatives)
@@ -65,23 +65,23 @@ struct AnalysisPolicyBakedTests {
         #expect(bundle.trial.endpoint.host()?.hasSuffix(".opencast.mobile") == true)
         #expect(bundle.trial.startsAt == Date(timeIntervalSince1970: 1_798_761_600))
         #expect(bundle.trial.lifetimeUnits == 5)
-        #expect(bundle.trial.modelID == "gemini-3.8-flash")
+        #expect(bundle.trial.modelID == "gemini-helium")
         // The first bundle with a notice set its start; later bundles keep it.
         #expect(bundle.notice?.startsAt == Date(timeIntervalSince1970: 1_792_890_600))
         #expect(bundle.providers[.google]?.keyURL == URL(string: "https://aistudio.google.com/app/apikey"))
         #expect(bundle.providers[.openai]?.keyURL == URL(string: "https://platform.openai.com/settings/organization/api-keys"))
-        #expect(bundle.modelCards.map(\.modelID) == ["gemini-3.8-flash", "gemini-4-hydrogen", "gpt-6.1-terra", "gpt-6.1-sol"])
+        #expect(bundle.modelCards.map(\.modelID) == ["gemini-helium", "gemini-4-hydrogen", "gpt-6.1-terra", "gpt-6.1-sol"])
     }
 
     @Test("Snapshot resolves a policy per provider and hides Chapters without an entry")
     func snapshotResolvesPolicies() throws {
         let snapshot = AnalysisPolicySnapshot(bundle: .baked, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
         let google = try #require(snapshot.adDetection(provider: .google))
-        #expect(google.model.modelID == "gemini-3.8-flash")
+        #expect(google.model.modelID == "gemini-helium")
         #expect(google.bundleVersion == BakedAnalysisPolicy.bundleVersion)
         #expect(google.settings.revision == AnalysisPolicyBundle.baked.features.adDetection.revision)
         #expect(snapshot.adDetection(provider: .openai)?.model.modelID == "gpt-6.1-terra")
-        #expect(snapshot.chaptersSummary(provider: .google)?.model.modelID == "gemini-3.8-flash")
+        #expect(snapshot.chaptersSummary(provider: .google)?.model.modelID == "gemini-helium")
         #expect(snapshot.chaptersSummary(provider: .openai)?.model.modelID == "gpt-6.1-terra")
         #expect(snapshot.trialAdDetection?.model == google.model)
 
@@ -95,7 +95,7 @@ struct AnalysisPolicyBakedTests {
         withoutOpenAI.features.chaptersSummary.allowedModels.removeAll { $0.provider == .openai }
         withoutOpenAI.features.chaptersSummary.additionalModels.removeAll { $0.provider == .openai }
         let hidden = AnalysisPolicySnapshot(bundle: withoutOpenAI, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
-        #expect(hidden.chaptersSummary(provider: .google)?.model.modelID == "gemini-3.8-flash")
+        #expect(hidden.chaptersSummary(provider: .google)?.model.modelID == "gemini-helium")
         #expect(hidden.chaptersSummary(provider: .openai) == nil)
     }
 

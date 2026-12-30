@@ -49,7 +49,8 @@ struct RecordedExchangeTests {
     @Test("Gemini: the request is the recorded canonical text plus a top-level store: false, and the recorded answer replays to the same spans")
     func gemini() async throws {
         let recorded = try Self.recorded("gemini-carousel-success.json")
-        let model = ProviderTestSupport.googleEntry()
+        let bundle = try AnalysisPolicyBundle.decode(PolicyTestSupport.gatewayFile("manifests/analysis-policy/v7.json"))
+        let model = try #require(bundle.features.adDetection.qualifiedModels.first { $0.provider == .google })
         let client = ScriptedHTTPClient([.respond(recorded.response)])
         let transport = try ProviderTestSupport.googleTransport(client)
         let request = try #require(transport.generateRequest(try ProviderTestSupport.adWindowRequest(model: model)))

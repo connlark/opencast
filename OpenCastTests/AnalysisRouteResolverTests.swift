@@ -315,7 +315,7 @@ struct AnalysisRouteResolverTests {
         #expect(resolution.resumingRunID == nil)
         let policy = try #require(resolution.policy)
         #expect(policy.model.provider == .google)
-        #expect(policy.model.modelID == stack.snapshot.bundle.trial.modelID)
+        #expect(policy.model.modelID == "gemini-helium")
         switch feature {
         case .adDetection:
             var expected = try #require(stack.snapshot.trialAdDetection).settings
@@ -624,7 +624,7 @@ struct AnalysisRouteResolverTests {
                 return .adDetection(ad.with(settings: settings))
             case "model":
                 var model = ad.model
-                model.modelID = "gemini-3.7-flash"
+                model.modelID = "gemini-3.8-flash"
                 return .adDetection(ad.with(model: model))
             default:
                 return .adDetection(AnalysisPolicy(bundleVersion: ad.bundleVersion - 1, source: ad.source, settings: ad.settings, model: ad.model))
@@ -664,39 +664,34 @@ struct AnalysisRouteResolverTests {
         #expect(Self.keyBytes(resolution) == AnalysisKeyFixtures.bytes(of: Self.openAIKey))
     }
 
-    @Test("A new run takes the stored model under its provider")
-    func newRunUsesTheStoredModel() async {
-        let stack = Stack(
-            snapshot: AnalysisUITestFixtures.policySnapshot(variant: "second-google-model"),
-            keys: [.google: Self.googleKey],
-            effective: .google,
-            storedModelID: "gemini-second"
-        )
+    @Test("A new Google run honors Hydrogen and falls back to Helium for a retired Flash choice", arguments: [
+        (AnalysisFeature.adDetection, "gemini-4-hydrogen", "gemini-4-hydrogen"),
+        (.chaptersSummary, "gemini-4-hydrogen", "gemini-4-hydrogen"),
+        (.adDetection, "gemini-3.8-flash", "gemini-helium"),
+        (.chaptersSummary, "gemini-3.8-flash", "gemini-helium"),
+    ])
+    func newRunUsesTheStoredModel(feature: AnalysisFeature, stored: String, expected: String) async {
+        let stack = Stack(keys: Self.googleKeyed, storedModelID: stored)
 
-        let resolution = await stack.resolve(.chaptersSummary)
+        let resolution = await stack.resolve(feature)
 
         #expect(resolution.route == .direct(provider: .google))
-        #expect(resolution.policy?.model.modelID == "gemini-second")
+        #expect(resolution.policy?.model.modelID == expected)
     }
 
     @Test("A direct run resumes on its own model after the picker moves to another")
     func directResumeKeepsItsModel() async throws {
-        let stack = Stack(
-            snapshot: AnalysisUITestFixtures.policySnapshot(variant: "second-google-model"),
-            keys: [.google: Self.googleKey],
-            effective: .google,
-            storedModelID: "gemini-3.8-flash"
-        )
-        let second = AnalysisModelIdentity(provider: .google, modelID: "gemini-second")
-        let policy = try #require(AnalysisRouteResolver.directPolicy(feature: .adDetection, model: second, snapshot: stack.snapshot))
+        let stack = Stack(keys: Self.googleKeyed, storedModelID: "gemini-helium")
+        let hydrogen = AnalysisModelIdentity(provider: .google, modelID: "gemini-4-hydrogen")
+        let policy = try #require(AnalysisRouteResolver.directPolicy(feature: .adDetection, model: hydrogen, snapshot: stack.snapshot))
         let runID = try stack.beginRun(.adDetection, route: .direct(provider: .google), policy: policy)
 
         let resumed = await stack.resolve(.adDetection, resuming: runID)
         let fresh = await stack.resolve(.adDetection)
 
         #expect(resumed.resumingRunID == runID)
-        #expect(resumed.policy?.model.modelID == "gemini-second")
-        #expect(fresh.policy?.model.modelID == "gemini-3.8-flash")
+        #expect(resumed.policy?.model.modelID == "gemini-4-hydrogen")
+        #expect(fresh.policy?.model.modelID == "gemini-helium")
     }
 
     @Test("A direct run whose key is gone is not resumed")

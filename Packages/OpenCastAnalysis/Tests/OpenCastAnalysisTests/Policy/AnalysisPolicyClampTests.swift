@@ -189,7 +189,7 @@ struct AnalysisPolicyClampTests {
             return entry
         }
         #expect(rejection {
-            $0.features.adDetection.additionalModels = [gemini($0, "gemini-3.8-flash")]
+            $0.features.adDetection.additionalModels = [gemini($0, "gemini-helium")]
         } == .outOfBounds(field: "features.ad_detection.additional_models[0].model_id"))
         #expect(rejection {
             $0.features.chaptersSummary.allowedModels.removeAll { $0.provider == .openai }

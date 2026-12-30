@@ -152,11 +152,10 @@ struct AnalysisProviderKeyTesterTests {
 
         #expect(result == .accepted)
         let request = try #require(client.requests.first)
-        let modelID = try #require(snapshot.adDetection(provider: .google)?.model.modelID)
         #expect(client.requests.count == 1)
         #expect(request.method == "POST")
         #expect(request.url.host() == AnalysisProvider.google.pinnedHost)
-        #expect(request.url.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/\(modelID):countTokens")
+        #expect(request.url.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:countTokens")
         #expect(request.header("x-goog-api-key") == AnalysisKeyFixtures.googleText)
         #expect(request.header("authorization") == nil)
         #expect(!String(decoding: request.body ?? Data(), as: UTF8.self).contains(AnalysisKeyFixtures.googleText))

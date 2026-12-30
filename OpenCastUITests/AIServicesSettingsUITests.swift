@@ -321,28 +321,29 @@ final class AIServicesSettingsUITests: XCTestCase {
         let chapters = picker("chapters_summary", in: both)
         assertPickerValue(chapters, beginsWith: "Gemini")
         openPicker(chapters, in: both)
-        let gemini = menuOption(beginningWith: "Gemini", in: both)
-        assertHittable(gemini, named: "Gemini option for Chapters & Summary")
+        let hydrogenChapters = menuOption(beginningWith: "Gemini 4 Hydrogen", in: both)
+        assertHittable(hydrogenChapters, named: "Hydrogen option for Chapters & Summary")
         assertDoesNotExist(menuOption(beginningWith: "GPT", in: both), named: "GPT option for Chapters & Summary")
         attachSmokeScreenshot(named: "ai_services_chapters_picker_no_openai_entry")
-        gemini.tap()
+        hydrogenChapters.tap()
+        assertPickerValue(chapters, beginsWith: "Gemini 4 Hydrogen")
         both.terminate()
 
-        let googleOnly = makeApp(seedsGoogleKey: true, policyVariant: "second-google-model")
+        let googleOnly = makeApp(seedsGoogleKey: true)
         googleOnly.launch()
         openSettingsScreen("AI Services", in: googleOnly)
         let googleOnlyAdDetection = picker("ad_detection", in: googleOnly)
-        assertPickerValue(googleOnlyAdDetection, beginsWith: "Gemini 3.8 Flash")
+        assertPickerValue(googleOnlyAdDetection, beginsWith: "Gemini Helium")
         openPicker(googleOnlyAdDetection, in: googleOnly)
-        assertExists(menuOption(beginningWith: "Gemini 3.8 Flash", in: googleOnly), named: "the default Gemini option")
-        let second = menuOption(beginningWith: "Gemini Second", in: googleOnly)
-        assertHittable(second, named: "the second Gemini option with only a Google key")
+        assertExists(menuOption(beginningWith: "Gemini Helium", in: googleOnly), named: "the default Gemini option")
+        let hydrogenAds = menuOption(beginningWith: "Gemini 4 Hydrogen", in: googleOnly)
+        assertHittable(hydrogenAds, named: "Hydrogen option with only a Google key")
         assertDoesNotExist(menuOption(beginningWith: "GPT", in: googleOnly), named: "GPT option without an OpenAI key")
         attachSmokeScreenshot(named: "ai_services_ad_detection_picker_two_gemini_models")
-        second.tap()
-        assertDoesNotExist(second, named: "ad detection menu after choosing the second Gemini model", timeout: 5)
-        assertPickerValue(googleOnlyAdDetection, beginsWith: "Gemini Second")
-        assertPickerValue(picker("chapters_summary", in: googleOnly), beginsWith: "Gemini 3.8 Flash")
+        hydrogenAds.tap()
+        assertDoesNotExist(hydrogenAds, named: "ad detection menu after choosing Hydrogen", timeout: 5)
+        assertPickerValue(googleOnlyAdDetection, beginsWith: "Gemini 4 Hydrogen")
+        assertPickerValue(picker("chapters_summary", in: googleOnly), beginsWith: "Gemini Helium")
     }
 
     // MARK: Free tier
@@ -705,7 +706,7 @@ final class AIServicesSettingsUITests: XCTestCase {
         scrollUntilHittable(picker, in: app, file: file, line: line)
         // A scroll still decelerating would take the tap instead.
         XCTAssertTrue(waitForStableFrame(of: picker), "The picker should settle before the tap", file: file, line: line)
-        picker.tap()
+        picker.buttons.firstMatch.tap()
     }
 
     @MainActor

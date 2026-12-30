@@ -19,7 +19,6 @@ struct AnalysisProviderSelectionStoreTests {
     private let googleOnly: [AnalysisProvider: AnalysisKeyPresence] = [.google: .saved(synced: true), .openai: AnalysisKeyPresence.none]
     private let openAIOnly: [AnalysisProvider: AnalysisKeyPresence] = [.google: AnalysisKeyPresence.none, .openai: .saved(synced: true)]
     private let noKeys: [AnalysisProvider: AnalysisKeyPresence] = [.google: AnalysisKeyPresence.none, .openai: AnalysisKeyPresence.none]
-    private let secondGoogleModel = AnalysisUITestFixtures.policySnapshot(variant: "second-google-model")
 
     @Test("Nothing is stored until a choice is saved, and each feature's choice reloads")
     func choicesPersistAndReload() throws {
@@ -29,28 +28,28 @@ struct AnalysisProviderSelectionStoreTests {
         store.load(modelContext: context)
         #expect(store.storedChoices.isEmpty)
 
-        let savedAdDetection = store.select(.init(provider: .google, modelID: "gemini-second"), for: .adDetection, modelContext: context)
+        let savedAdDetection = store.select(.init(provider: .google, modelID: "gemini-4-hydrogen"), for: .adDetection, modelContext: context)
         let savedChapters = store.select(.init(provider: .openai, modelID: "gpt-6.1-sol"), for: .chaptersSummary, modelContext: context)
 
         #expect(savedAdDetection && savedChapters)
         #expect(store.lastErrorMessage == nil)
         #expect(try storedValues(forKey: adDetectionKey, in: container) == ["google"])
-        #expect(try storedValues(forKey: adDetectionModelKey, in: container) == ["gemini-second"])
+        #expect(try storedValues(forKey: adDetectionModelKey, in: container) == ["gemini-4-hydrogen"])
         #expect(try storedValues(forKey: chaptersSummaryKey, in: container) == ["openai"])
         #expect(try storedValues(forKey: chaptersSummaryModelKey, in: container) == ["gpt-6.1-sol"])
 
         let reloaded = AnalysisProviderSelectionStore()
         reloaded.load(modelContext: ModelContext(container))
         #expect(reloaded.storedChoices == [
-            .adDetection: .init(provider: .google, modelID: "gemini-second"),
+            .adDetection: .init(provider: .google, modelID: "gemini-4-hydrogen"),
             .chaptersSummary: .init(provider: .openai, modelID: "gpt-6.1-sol"),
         ])
-        #expect(reloaded.effectiveModel(for: .adDetection, presences: bothKeys, snapshot: secondGoogleModel)?.modelID == "gemini-second")
-        #expect(reloaded.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: secondGoogleModel)?.modelID == "gpt-6.1-sol")
+        #expect(reloaded.effectiveModel(for: .adDetection, presences: bothKeys, snapshot: .baked)?.modelID == "gemini-4-hydrogen")
+        #expect(reloaded.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: .baked)?.modelID == "gpt-6.1-sol")
 
-        // A second choice updates the rows instead of adding them.
         let changed = store.select(.init(provider: .google, modelID: "gemini-3.8-flash"), for: .adDetection, modelContext: context)
         #expect(changed)
+        #expect(store.effectiveModel(for: .adDetection, presences: bothKeys, snapshot: .baked)?.modelID == "gemini-helium")
         #expect(try storedValues(forKey: adDetectionKey, in: container) == ["google"])
         #expect(try storedValues(forKey: adDetectionModelKey, in: container) == ["gemini-3.8-flash"])
     }
@@ -66,7 +65,7 @@ struct AnalysisProviderSelectionStoreTests {
         store.load(modelContext: context)
 
         #expect(store.storedChoice(for: .chaptersSummary) == .init(provider: .google, modelID: nil))
-        #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: .baked)?.modelID == "gemini-3.8-flash")
+        #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: .baked)?.modelID == "gemini-helium")
         #expect(try storedValues(forKey: chaptersSummaryModelKey, in: container).isEmpty)
     }
 
@@ -162,25 +161,25 @@ struct AnalysisProviderSelectionStoreTests {
         let container = try OpenCastModelContainerFactory.make(inMemory: true)
         let context = ModelContext(container)
         let store = AnalysisProviderSelectionStore()
-        let snapshot = secondGoogleModel
-        let saved = store.select(.init(provider: .google, modelID: "gemini-second"), for: .chaptersSummary, modelContext: context)
+        let snapshot = AnalysisPolicySnapshot.baked
+        let saved = store.select(.init(provider: .google, modelID: "gemini-4-hydrogen"), for: .chaptersSummary, modelContext: context)
         #expect(saved)
 
-        #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: snapshot)?.modelID == "gemini-second")
+        #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: snapshot)?.modelID == "gemini-4-hydrogen")
         var collidingBundle = snapshot.bundle
         var openAISecond = try #require(collidingBundle.features.chaptersSummary.allowedModels.first { $0.provider == .openai })
-        openAISecond.modelID = "gemini-second"
+        openAISecond.modelID = "gemini-4-hydrogen"
         collidingBundle.features.chaptersSummary.additionalModels.append(openAISecond)
         let colliding = AnalysisPolicySnapshot(bundle: collidingBundle, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
         #expect(store.effectiveModel(for: .chaptersSummary, presences: openAIOnly, snapshot: colliding)?.modelID == "gpt-6.1-terra")
-        #expect(store.storedChoice(for: .chaptersSummary) == .init(provider: .google, modelID: "gemini-second"))
-        #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: snapshot)?.modelID == "gemini-second")
+        #expect(store.storedChoice(for: .chaptersSummary) == .init(provider: .google, modelID: "gemini-4-hydrogen"))
+        #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: snapshot)?.modelID == "gemini-4-hydrogen")
         #expect(store.effectiveModel(for: .chaptersSummary, presences: noKeys, snapshot: snapshot) == nil)
 
         var delistedBundle = snapshot.bundle
         delistedBundle.features.chaptersSummary.additionalModels = []
         let delisted = AnalysisPolicySnapshot(bundle: delistedBundle, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
-        #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: delisted)?.modelID == "gemini-3.8-flash")
+        #expect(store.effectiveModel(for: .chaptersSummary, presences: bothKeys, snapshot: delisted)?.modelID == "gemini-helium")
     }
 
     private func storedValues(forKey key: String, in container: ModelContainer) throws -> [String] {

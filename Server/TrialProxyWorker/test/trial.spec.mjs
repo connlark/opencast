@@ -16,7 +16,7 @@ import carousel from "../../../Packages/OpenCastAnalysis/Tests/OpenCastAnalysisT
 const BASE = "https://trial.integration.test";
 const BEARER = "integration-test-bearer-token";
 const GEMINI_KEY = "integration-test-gemini-key";
-const MODEL = "gemini-3.8-flash";
+const MODEL = "gemini-helium";
 const GENERATE_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 const COUNT_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:countTokens`;
 const APP_ID = `${env.APPLE_TEAM_ID}.${env.APPLE_BUNDLE_ID}`;
@@ -355,7 +355,7 @@ describe("routes", () => {
   it("serves health with the embedded bundle version", async () => {
     const response = await SELF.fetch(`${BASE}/health`);
     expect(response.status).toBe(200);
-    expect(env.TEST_BUNDLE_VERSION).toBeGreaterThanOrEqual(3);
+    expect(env.TEST_BUNDLE_VERSION).toBeGreaterThanOrEqual(8);
     expect(await response.json()).toEqual({
       message: "ok",
       bundle_version: env.TEST_BUNDLE_VERSION,
@@ -379,7 +379,7 @@ describe("routes", () => {
 });
 
 describe("the forward", () => {
-  it("forwards the device's exact body with only opencast's key added", async () => {
+  it("counts and forwards a legacy medium ad request on Helium low", async () => {
     generateReplies.push(reply(REPLY, 200, { "x-goog-trace": "drop-me", "set-cookie": "a=b", "retry-after": "7" }));
     const response = await bearerAnalyze(wrapper(DEVICE_BODY));
     expect(response.status).toBe(200);
@@ -390,30 +390,35 @@ describe("the forward", () => {
     expect(response.headers.get("set-cookie")).toBeNull();
 
     const [count, generate] = outbound;
+    const expected = structuredClone(DEVICE_BODY);
+    expected.generationConfig.thinkingConfig = { thinkingLevel: "low" };
+    expected.cacheControl = { mode: "OFF" };
     expect(count.url).toBe(COUNT_URL);
-    expect(JSON.parse(count.body)).toEqual({ generateContentRequest: { ...DEVICE_BODY, model: `models/${MODEL}` } });
+    expect(JSON.parse(count.body)).toEqual({ generateContentRequest: { ...expected, model: `models/${MODEL}` } });
     expect(generate.url).toBe(GENERATE_URL);
     expect(generate.method).toBe("POST");
     expect(generate.redirect).toBe("manual");
     expect(Object.keys(generate.headers).sort()).toEqual(["content-type", "x-goog-api-key"]);
     expect(generate.headers["x-goog-api-key"]).toBe(GEMINI_KEY);
-    expect(JSON.parse(generate.body)).toEqual(DEVICE_BODY);
+    expect(JSON.parse(generate.body)).toEqual(expected);
   });
 
-  it("reserves money on the model's documented maximum input, whatever the count", async () => {
-    // Google's documented limits for gemini-3.8-flash: 1,048,576 input
-    // tokens. A count one above the body's bytes (as in the re-read's probe)
-    // changes nothing: the reservation is the window's constant.
-    countReplies.push(reply({ totalTokens: 10_952 }));
+  it.each([
+    ["2099-01-11T23:57:02.499Z", 1_695_744, 83_504],
+    ["2099-01-11T23:57:02.500Z", 2_088_960, 84_269],
+    ["2099-01-12T00:00:00.000Z", 2_088_960, 84_269],
+  ])("reserves and settles at the highest rate through the lock for %s", async (start, reserved, charged) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(start));
+    countReplies.push(reply({ totalTokens: 100_000 }));
     generateReplies.push(reply(REPLY));
     const { result, row } = await newestReservation(() => bearerAnalyze(wrapper(DEVICE_BODY)));
     expect(result.status).toBe(200);
-    const generate = outbound.find((call) => call.url === GENERATE_URL);
-    expect(new TextEncoder().encode(generate.body).length).toBe(10_951);
-    expect(row.input_tokens).toBe(10_952);
+    expect(row.input_tokens).toBe(100_000);
+    expect(new TextEncoder().encode(outbound[1].body).length).toBeLessThan(row.input_tokens);
     expect(row.input_bound_tokens).toBe(1_048_576);
-    // Today's price ($0.75 / $3.75 per million) on the limit and the cap.
-    expect(row.reserved_micros).toBe(786_432 + 61_440);
+    expect(row.reserved_micros).toBe(reserved);
+    expect(row.charged_micros).toBe(charged);
   });
 
   it("refuses a count above the model's maximum input with nothing forwarded", async () => {
@@ -426,14 +431,24 @@ describe("the forward", () => {
     expect(outbound.filter((call) => call.url === GENERATE_URL)).toHaveLength(0);
   });
 
-  it("rebuilds tampered chargeable fields from the bundle", async () => {
+  it.each([
+    ["ad_detection", "high", "low", 16384],
+    ["chapters_summary", "low", "medium", 32768],
+    ["chapters_summary", "high", "high", 32768],
+  ])("pins %s with requested effort %s to Helium %s", async (feature, requested, thinkingLevel, maxOutputTokens) => {
     generateReplies.push(reply(REPLY));
     const tampered = structuredClone(DEVICE_BODY);
-    tampered.model = "gemini-3.5-pro";
+    tampered.model = "gemini-3.8-flash";
     tampered.generationConfig.maxOutputTokens = 65536;
-    tampered.generationConfig.thinkingConfig = { thinkingLevel: "high", thinkingBudget: 99999 };
-    expect((await bearerAnalyze(wrapper(tampered))).status).toBe(200);
-    expect(JSON.parse(outbound[1].body)).toEqual(DEVICE_BODY);
+    tampered.generationConfig.thinkingConfig = { thinkingLevel: requested, thinkingBudget: 99999 };
+    expect((await bearerAnalyze(wrapper(tampered, { feature }))).status).toBe(200);
+    const [count, generate] = outbound;
+    expect(generate.url).toBe(GENERATE_URL);
+    const body = JSON.parse(generate.body);
+    expect(body.generationConfig.thinkingConfig).toEqual({ thinkingLevel });
+    expect(body.generationConfig.maxOutputTokens).toBe(maxOutputTokens);
+    expect(body.cacheControl).toEqual({ mode: "OFF" });
+    expect(JSON.parse(count.body).generateContentRequest).toEqual({ ...body, model: `models/${MODEL}` });
   });
 
   it("refuses tools, key material and unknown keys with nothing forwarded", async () => {
@@ -746,13 +761,13 @@ describe("App Attest", () => {
     expect((await first).status).toBe(200);
   });
 
-  it("counts lifetime units per install after the flip", async () => {
+  it("shares the five lifetime units across ads and chapters after the flip", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2099-01-15T12:00:00Z"));
     const identity = await makeIdentity();
-    for (let run = 0; run < 5; run += 1) {
+    for (const feature of ["ad_detection", "chapters_summary", "ad_detection", "chapters_summary", "ad_detection"]) {
       generateReplies.push(reply(REPLY));
-      expect((await attestedAnalyze(identity, wrapper(DEVICE_BODY))).status).toBe(200);
+      expect((await attestedAnalyze(identity, wrapper(DEVICE_BODY, { feature }))).status).toBe(200);
     }
     const status = await attestedStatus(identity);
     expect(await status.json()).toEqual({
@@ -761,7 +776,7 @@ describe("App Attest", () => {
       starts_at: "2099-01-01T00:00:00Z",
       month_paused: false,
     });
-    const exhausted = await attestedAnalyze(identity, wrapper(DEVICE_BODY));
+    const exhausted = await attestedAnalyze(identity, wrapper(DEVICE_BODY, { feature: "chapters_summary" }));
     expect(exhausted.status).toBe(403);
     expect(await exhausted.json()).toEqual({ error: "trial_exhausted" });
   });
@@ -1012,7 +1027,7 @@ describe("object schema", () => {
         reserved_micros INTEGER NOT NULL, charged_micros INTEGER NOT NULL, state TEXT NOT NULL,
         outcome TEXT, created_at INTEGER NOT NULL, deadline INTEGER NOT NULL, finalized_at INTEGER)`);
       sql.exec(`INSERT INTO reservations VALUES ('old', 'bearer:x', 'bearer', 'r', 0, 'ad_detection',
-        '${MODEL}', 'open', '2026-10', NULL, 20385, 2039, 0, 16384, 750000, 3750000, 63000, 32013,
+        'gemini-3.8-flash', 'open', '2026-10', NULL, 20385, 2039, 0, 16384, 750000, 3750000, 63000, 32013,
         'settled', 'usage', 1, 2, 3)`);
       // A new instance over the same storage, as after a restart or a
       // deploy, runs the schema step again.

@@ -8,21 +8,27 @@ import Testing
 struct GeminiAnalysisTransportTests {
     let model = ProviderTestSupport.googleEntry()
 
-    @Test("The generate request is the canonical text plus a top-level store: false, with only the key and content-type headers")
-    func exactRequest() async throws {
+    @Test("Google ad requests use the selected effort and disable storage and cache writes", arguments: [
+        ("gemini-helium", "low"),
+        ("gemini-4-hydrogen", "medium"),
+    ])
+    func exactRequest(modelID: String, effort: String) async throws {
+        let snapshot = AnalysisPolicySnapshot(bundle: .baked, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
+        let entry = try #require(snapshot.adDetection(model: .init(provider: .google, modelID: modelID))?.model)
         let client = ScriptedHTTPClient(status: 200, body: TestSupport.geminiBody("{\"spans\":[]}"))
         let transport = try ProviderTestSupport.googleTransport(client)
-        let request = try ProviderTestSupport.adWindowRequest(model: model, timeout: 75)
+        let request = try ProviderTestSupport.adWindowRequest(model: entry, timeout: 75)
         let reply = try await transport.send(request)
 
         #expect(reply == .geminiBody(TestSupport.geminiBody("{\"spans\":[]}")))
         let sent = try #require(client.requests.first)
         #expect(sent.method == "POST")
-        #expect(sent.url.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
+        #expect(sent.url.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/\(modelID):generateContent")
         #expect(sent.headers.map(\.name) == ["content-type", "x-goog-api-key"])
         #expect(sent.header("content-type") == "application/json")
         #expect(sent.header("x-goog-api-key") == ProviderTestKeys.googleText)
-        #expect(sent.body == Data((request.payloadText.dropLast() + #","store":false}"#).utf8))
+        #expect(sent.body == Data((request.payloadText.dropLast() + #","store":false,"cacheControl":{"mode":"OFF"}}"#).utf8))
+        #expect(request.payload["generationConfig"]?["thinkingConfig"]?["thinkingLevel"] == .string(effort))
         #expect(client.timeouts == [75])
     }
 
@@ -108,13 +114,13 @@ struct GeminiAnalysisTransportTests {
         let count = await transport.countTokens(request)
         #expect(count == AnalysisTokenCount(tokens: 4321, isEstimated: false))
         let sent = try #require(client.requests.first)
-        #expect(sent.url.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:countTokens")
+        #expect(sent.url.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:countTokens")
         let body = try JSONParser.parse(String(decoding: try #require(sent.body), as: UTF8.self))
         guard case .object(var members) = body["generateContentRequest"] else {
             Issue.record("no generateContentRequest")
             return
         }
-        #expect(members.first == JSONMember("model", .string("models/gemini-3.8-flash")))
+        #expect(members.first == JSONMember("model", .string("models/gemini-helium")))
         members.removeFirst()
         #expect(JSONValue.object(members) == request.payload)
         #expect(client.timeouts == [AnalysisProviderLimits.auxiliaryCallTimeoutSeconds])
@@ -135,7 +141,7 @@ struct GeminiAnalysisTransportTests {
     func testKey() async throws {
         let accepted = ScriptedHTTPClient(status: 200, body: #"{"totalTokens": 1}"#)
         #expect(await (try ProviderTestSupport.googleTransport(accepted)).testKey(model: model) == .accepted)
-        #expect(accepted.requests.first?.url.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:countTokens")
+        #expect(accepted.requests.first?.url.absoluteString == "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:countTokens")
         let invalid = ScriptedHTTPClient(status: 400, body: #"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#)
         #expect(await (try ProviderTestSupport.googleTransport(invalid)).testKey(model: model) == .failed(.invalidKey))
         let missing = ScriptedHTTPClient(status: 404, body: #"{"error":{"code":404,"status":"NOT_FOUND"}}"#)
@@ -165,15 +171,20 @@ extension GeminiAnalysisTransportTests {
             .respond(AnalysisHTTPResponse(status: 200, body: Data(failed.utf8))),
             .respond(AnalysisHTTPResponse(status: 200, body: Data(recovered.utf8))),
         ])
-        var entry = AnalysisModelEntry.serviceChaptersSummary
-        entry.modelID = model.modelID
+        let snapshot = AnalysisPolicySnapshot(bundle: .baked, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
+        let policy = try #require(snapshot.chaptersSummary(provider: .google))
         let outcome = await AnalysisRunner(transport: try ProviderTestSupport.googleTransport(client), clock: AnalysisFrozenClock())
-            .generateChapters(AnalysisRunnerTests.chapters, policy: ChaptersSummaryAnalysisPolicy.service.with(model: entry))
+            .generateChapters(AnalysisRunnerTests.chapters, policy: policy)
         guard case .chaptersSummary(let response) = outcome else {
             Issue.record("the retry did not recover: \(outcome)")
             return
         }
-        #expect(client.requests.count == 2)
+        #expect(client.requests.map(\.url.lastPathComponent) == ["gemini-helium:generateContent", "gemini-helium:generateContent"])
+        let levels = try client.requests.map { sent in
+            let body = try JSONParser.parse(String(decoding: try #require(sent.body), as: UTF8.self))
+            return body["generationConfig"]?["thinkingConfig"]?["thinkingLevel"]?.stringValue
+        }
+        #expect(levels == ["medium", "high"])
         #expect(response.warnings.contains("gemini_finish_reason:MALFORMED_RESPONSE"), "\(response.warnings)")
         for text in [JSONWriter.string(response.jsonValue), response.warnings.joined(separator: " "),
                      String(describing: outcome), String(reflecting: outcome), RedactionTests.dump(outcome)] {

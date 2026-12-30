@@ -138,7 +138,7 @@ struct AnalysisTransportFactoryTests {
         _ = await AnalysisRunner(transport: transport).detectAds(AnalysisRunTestFixtures.request(), policy: try #require(resolution.policy?.adDetection))
 
         let request = try #require(stack.client.sent.first)
-        #expect(request.url.absoluteString == "https://generativelanguage.googleapis.com/v1alpha/models/gemini-3.8-flash:generateContent")
+        #expect(request.url.absoluteString == "https://generativelanguage.googleapis.com/v1alpha/models/gemini-helium:generateContent")
         #expect(request.header("x-goog-api-key") == AnalysisKeyFixtures.googleText)
         #expect(request.header("x-fixture-version") == "g7")
         #expect(request.header("authorization") == nil)

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-29T00:59:10Z",
+  "updatedAt": "2026-12-30T02:00:29Z",
   "topics": [
     {
       "id": "why-we-charge",
@@ -210,7 +210,7 @@
       "title": "Using your own API key",
       "symbol": "key",
       "summary": "Ad detection and Chapters & Summary with Google, OpenAI or a server you choose.",
-      "updatedAt": "2026-12-28T22:03:22Z",
+      "updatedAt": "2026-12-30T02:00:29Z",
       "minAppBuild": 301,
       "related": [
         "ad-detection",
@@ -283,7 +283,7 @@
         },
         {
           "type": "paragraph",
-          "text": "In **Settings › AI Services**, look for **Model**. For ad detection and Chapters & Summary, a Google key offers Gemini 3.8 Flash or Gemini 4 Hydrogen. With an OpenAI key, GPT-6.1 Terra is the default where available. If you picked GPT-6.1 Sol for a feature, it stays selected. If Sol was automatic, that feature follows the OpenAI default. **About the Models** shows prices, strengths and weaknesses. On older versions that show **Provider** instead, you can choose only the provider. Its default model can change. Where Build a Playlist is available, it uses Gemini 4 Hydrogen with a Google key and GPT-6.1 Sol with an OpenAI key."
+          "text": "In **Settings › AI Services**, look for **Model**. With a Google key, Gemini Helium is the default for ad detection and Chapters & Summary once your app has the latest model list. It uses low thinking for ads and medium for chapters, rising to high for long transcripts or a new attempt. You can choose Gemini 4 Hydrogen for either feature. If you already chose Hydrogen, it stays selected. With an OpenAI key, GPT-6.1 Terra is the default where available. If you picked GPT-6.1 Sol for a feature, it stays selected. If Sol was automatic, that feature follows the OpenAI default. **About the Models** shows prices, strengths and weaknesses. On older versions that show **Provider** instead, you can choose only the provider. Its default model can change. Where Build a Playlist is available, it uses Gemini 4 Hydrogen with a Google key and GPT-6.1 Sol with an OpenAI key."
         },
         {
           "type": "heading",
@@ -299,7 +299,7 @@
         },
         {
           "type": "paragraph",
-          "text": "Your provider bills your account at its API prices. In opencast's tests, ad detection cost about 4 cents per episode with GPT-6.1 Terra, 6 cents with GPT-6.1 Sol or Gemini 3.8 Flash, and 9 cents with Gemini 4 Hydrogen. From January 1, 2027, the estimate for Flash is 12 cents. Episode length and content affect the price. Settings › AI Services shows the tokens your provider reported for runs on your key, the last run and this month's total, counted on your device. When opencast finishes a run on its trial service, opencast covers that part and it is not included in Usage; tokens your provider reported for calls made with your key before the handover still appear there. The small free-tier check is not counted. Your provider's dashboard is the bill. Where Settings › AI Services lists Build a Playlist, a request cost about 1 to 8 cents in opencast's own testing, by model and by the size of your library."
+          "text": "Your provider bills your account at its API prices. Based on opencast's tests, ad detection costs about 4 cents per episode with GPT-6.1 Terra, 6 cents with GPT-6.1 Sol, 6–8 cents with Gemini Helium and 9–10 cents with Gemini 4 Hydrogen. These Google estimates allow for cache writes on older app versions from January 12, 2027. If your app still shows Gemini 3.8 Flash, the estimate for that model rises from 6 to 12 cents on January 1, 2027. Episode length and content affect the price. Settings › AI Services shows the tokens your provider reported for runs on your key, the last run and this month's total, counted on your device. When opencast finishes a run on its trial service, opencast covers that part. Usage still shows the tokens your provider reported for calls made with your key before the handover. The small free-tier check is not counted. Your provider's dashboard is the bill. Where Settings › AI Services lists Build a Playlist, a request cost about 1 to 8 cents in opencast's own testing, by model and by the size of your library."
         },
         {
           "type": "heading",

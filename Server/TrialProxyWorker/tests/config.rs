@@ -10,6 +10,7 @@ use std::path::Path;
 use opencast_trial_proxy_worker::bundle::{
     embedded, parse_bundle, EMBEDDED_BUNDLE_FILE, GOOGLE_HOST,
 };
+use opencast_trial_proxy_worker::clock::parse_utc_timestamp_ms;
 use opencast_trial_proxy_worker::config::{load, AlertLane, VarSource};
 use serde_json::Value;
 
@@ -378,14 +379,27 @@ fn failures(kind: Kind, sections: &Sections) -> Vec<String> {
                 && config.body_max_bytes == 1_572_864,
             format!("{prefix}: ledger limits"),
         );
-        expect(
-            config
-                .ledger
-                .prices
-                .at(&bundle.model, config.ledger.mode_starts_at_ms)
-                .is_some(),
-            format!("{prefix}: a price at the flip"),
-        );
+        let active = bundle.model.as_str();
+        let legacy = "gemini-3.8-flash";
+        let january = parse_utc_timestamp_ms("2027-01-01T00:00:00Z").unwrap();
+        let cutoff = parse_utc_timestamp_ms("2027-01-12T00:00:00Z").unwrap();
+        for (model, instant, input, output) in [
+            (legacy, january - 1, 750_000, 3_750_000),
+            (legacy, january, 1_500_000, 7_500_000),
+            (active, january - 1, 1_500_000, 7_500_000),
+            (active, cutoff - 1, 1_500_000, 7_500_000),
+            (active, cutoff, 1_875_000, 7_500_000),
+        ] {
+            let price = config.ledger.prices.at(model, instant);
+            expect(
+                price.is_some_and(|row| {
+                    row.input_micros_per_million == input
+                        && row.output_micros_per_million == output
+                        && row.max_input_tokens == 1_048_576
+                }),
+                format!("{prefix}: {model} price at {instant}"),
+            );
+        }
         expect(
             get(&format!("{prefix}d1_databases"), "binding") == "TRIAL_DB"
                 && get(&format!("{prefix}durable_objects.bindings"), "name") == "TRIAL_LEDGER"
