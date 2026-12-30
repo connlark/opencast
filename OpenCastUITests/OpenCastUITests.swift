@@ -1081,9 +1081,7 @@ final class OpenCastUITests: XCTestCase {
     ) {
         openSettingsScreen("Playback", expecting: "Playback", in: app, file: file, line: line)
         let toggle = app.switches["playback-private-notes-toggle"]
-        assertExists(toggle, named: "Private Notes toggle", file: file, line: line)
-        if !toggle.isHittable { app.swipeUp() }
-        scrollUntilMiniPlayerDoesNotCover(toggle, in: app)
+        scrollUntilHittable(toggle, in: app, file: file, line: line)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         let expected = isEnabled ? "1" : "0"
         _ = XCTWaiter.wait(

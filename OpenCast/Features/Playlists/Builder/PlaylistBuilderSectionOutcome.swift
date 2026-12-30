@@ -9,6 +9,7 @@ nonisolated struct PlaylistBuilderSectionOutcome: Equatable, Sendable {
 
     private nonisolated enum Block: Equatable {
         case limit
+        case duration(PlaylistBuilderDurationIssue)
         case failure(ConversationFailure)
         case freeTier
         case modelWords
@@ -36,6 +37,9 @@ nonisolated struct PlaylistBuilderSectionOutcome: Equatable, Sendable {
         case .modelWords: draftStood ? PlaylistBuilderCopy.nothingChangedTitle : PlaylistBuilderCopy.nothingFoundTitle
         }
         switch block {
+        case .duration(let issue):
+            cause = PlaylistBuilderCopy.durationIssue(issue)
+            nextStep = nil
         case .modelWords:
             cause = Self.modelText(section.closingText)
                 ?? (draftStood ? PlaylistBuilderCopy.followUpWithoutWordsCause : PlaylistBuilderCopy.nothingFoundStandIn)
@@ -66,6 +70,12 @@ nonisolated struct PlaylistBuilderSectionOutcome: Equatable, Sendable {
     private static func block(for section: PlaylistBuilderSection) -> Block? {
         guard let ending = section.ending else {
             return nil
+        }
+        if let issue = section.durationIssue {
+            switch ending {
+            case .proposed, .noProposal, .limitReached: return .duration(issue)
+            default: break
+            }
         }
         switch ending {
         case .proposed where section.madeDraft:

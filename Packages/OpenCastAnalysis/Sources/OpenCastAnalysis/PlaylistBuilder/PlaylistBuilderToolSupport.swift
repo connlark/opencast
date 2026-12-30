@@ -3,7 +3,7 @@
 struct PlaylistBuilderHandles<ShowRef: Hashable & Sendable, EpisodeRef: Hashable & Sendable>: Sendable {
     struct Episode: Sendable {
         var ref: EpisodeRef
-        var minutes: Int?
+        var durationSeconds: Double?
     }
 
     private(set) var shows: [String: ShowRef] = [:]
@@ -19,14 +19,14 @@ struct PlaylistBuilderHandles<ShowRef: Hashable & Sendable, EpisodeRef: Hashable
         return handle
     }
 
-    mutating func handle(forEpisode ref: EpisodeRef, minutes: Int?) -> String {
+    mutating func handle(forEpisode ref: EpisodeRef, durationSeconds: Double?) -> String {
         if let handle = episodeHandles[ref] {
-            episodes[handle]?.minutes = minutes
+            episodes[handle]?.durationSeconds = durationSeconds
             return handle
         }
         let handle = "e\(episodeHandles.count + 1)"
         episodeHandles[ref] = handle
-        episodes[handle] = Episode(ref: ref, minutes: minutes)
+        episodes[handle] = Episode(ref: ref, durationSeconds: durationSeconds)
         return handle
     }
 }

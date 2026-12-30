@@ -329,6 +329,79 @@ struct PlaylistBuilderSessionTests {
         )
     }
 
+    @Test("The builder gets the full duration before revising a catch-up mix to just under two hours")
+    func catchUpDuration() async throws {
+        var alpha = Self.alpha
+        alpha.episodes[0].duration = 2_399.75
+        alpha.episodes[1].duration = 2_399.75
+        alpha.episodes[2].duration = 2_399.5
+        var beta = Self.beta
+        beta.episodes[0].duration = 74
+        let stack = try Stack(keys: [.openai: Self.openAIKey], consents: [.openai], script: [
+            AnalysisUITestConversationScript.reply(provider: .openai, calls: [("list_episodes", "{}")]),
+            AnalysisUITestConversationScript.reply(provider: .openai, calls: [
+                ("propose_playlist", #"{"name":"Mix","note":"All four","episodes":["e1","e2","e3","e4"]}"#),
+            ]),
+            AnalysisUITestConversationScript.reply(provider: .openai, calls: [
+                ("propose_playlist", #"{"name":"Recap","note":"Three","episodes":["e2","e3","e4","e4","e99"]}"#),
+            ]),
+            AnalysisUITestConversationScript.reply(provider: .openai, text: "Here it is."),
+        ])
+        try await stack.seed([alpha, beta])
+
+        try await stack.run("catch me up on what I missed this week, under two hours")
+
+        let body = try #require(stack.client.sent.last?.body)
+        let input = try #require(try JSONParser.parse(String(decoding: body, as: UTF8.self))["input"]?.arrayValue)
+        let results = try input.compactMap { $0["output"]?.stringValue }.map(JSONParser.parse)
+        try #require(results.count == 3)
+        #expect(results[0]["rows"]?.arrayValue?.compactMap { $0["duration_seconds"] } == [
+            .integer(74), .double(2_399.75), .double(2_399.75), .double(2_399.5),
+        ])
+        #expect(results[1]["total_seconds"] == .integer(7_273))
+        guard case .number(let minutes) = results[1]["total_minutes"] else {
+            Issue.record("Missing total_minutes")
+            return
+        }
+        #expect(abs(minutes.doubleValue - 121.21666666666667) < 0.000001)
+        #expect(results[1]["error"] != nil)
+        #expect(results[2]["total_seconds"] == .integer(7_199))
+        try #require(stack.session.drafts.count == 1)
+        guard case .manual(let episodes) = stack.session.drafts.first?.content else {
+            Issue.record("Expected the revised manual draft")
+            return
+        }
+        #expect(episodes.map(\.episodeID) == ["alpha-1", "alpha-2", "alpha-3"])
+    }
+
+    @Test("An unverified replacement leaves the original draft and explains why the change failed", arguments: zip(
+        [3_600, nil] as [Double?], [PlaylistBuilderDurationIssue.tooLong, .unknownLength]
+    ))
+    func replacementDuration(seconds: Double?, issue: PlaylistBuilderDurationIssue) async throws {
+        var alpha = Self.alpha
+        alpha.episodes[0].duration = 3_600
+        alpha.episodes[1].duration = seconds
+        let stack = try Stack(keys: [.openai: Self.openAIKey], consents: [.openai], script: [
+            AnalysisUITestConversationScript.reply(provider: .openai, calls: [("list_episodes", "{}")]),
+            AnalysisUITestConversationScript.reply(provider: .openai, calls: [
+                ("propose_playlist", #"{"name":"Original","note":"One","episodes":["e1"]}"#),
+            ]),
+            AnalysisUITestConversationScript.reply(provider: .openai, text: "Here it is."),
+            AnalysisUITestConversationScript.reply(provider: .openai, calls: [
+                ("propose_playlist", #"{"name":"Longer","note":"Two","episodes":["e1","e2"],"replaces":"d1"}"#),
+            ]),
+            AnalysisUITestConversationScript.reply(provider: .openai, text: "Both fit!"),
+        ])
+        try await stack.seed([alpha])
+        try await stack.run("Catch me up on this week in under two hours")
+
+        try await stack.run("Add the second one")
+
+        #expect(stack.session.drafts.map(\.name) == ["Original"])
+        #expect(stack.session.requests.last?.durationIssue == issue)
+        #expect(stack.session.requests.last?.closingText == nil)
+    }
+
     @Test("A manual draft saves its episodes in the proposed order in one save")
     func manualDraftSavesInOrder() async throws {
         let stack = try Stack(keys: [.openai: Self.openAIKey], consents: [.openai], script: Self.manualDraftScript())

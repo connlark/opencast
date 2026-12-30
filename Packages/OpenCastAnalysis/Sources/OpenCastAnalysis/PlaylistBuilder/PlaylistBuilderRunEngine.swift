@@ -45,6 +45,9 @@ public actor PlaylistBuilderRunEngine<Library: PlaylistBuilderLibrary> {
     var toolCalls = 0
     var droppedIDs = 0
     var boundLimit: PlaylistBuilderLimit?
+    var timing = PlaylistBuilderTimeLimit.Request.inherit
+    var durationIssue: PlaylistBuilderDurationIssue?
+    private var pendingTimeLimit: PlaylistBuilderTimeLimit?
     private var running: Task<Void, Never>?
     private var resumable = false
 
@@ -112,6 +115,7 @@ public actor PlaylistBuilderRunEngine<Library: PlaylistBuilderLibrary> {
         turnSends = 0
         droppedIDs = 0
         boundLimit = nil
+        durationIssue = nil
         let text = ConversationItem.userText(String(request.prefix(limits.maxRequestCharacters)))
         // A request that got no reply is replaced, so no provider is sent two typed turns in a row.
         if case .userText? = items.last {
@@ -134,6 +138,17 @@ public actor PlaylistBuilderRunEngine<Library: PlaylistBuilderLibrary> {
                 reply = try await sendTurn()
             } catch {
                 return result(Task.isCancelled ? .stopped : .failed(error.failure))
+            }
+            if case .userText(let request) = items.last {
+                let updated = PlaylistBuilderTimeLimit.parse(request, pending: pendingTimeLimit)
+                if updated != timing || pendingTimeLimit != nil { lastCallKey = nil }
+                timing = updated
+                if case .bounded(let limit) = timing {
+                    pendingTimeLimit = limit
+                    if !drafts.isEmpty { durationIssue = .unverified }
+                } else {
+                    pendingTimeLimit = nil
+                }
             }
             delivered = handles
             deliveredDrafts = Set(drafts.map(\.handle))
@@ -246,7 +261,7 @@ public actor PlaylistBuilderRunEngine<Library: PlaylistBuilderLibrary> {
     }
 
     private func result(_ outcome: PlaylistBuilderOutcome) -> Result {
-        Result(outcome: outcome, drafts: drafts, limit: boundLimit, progress: progress, droppedIDs: droppedIDs)
+        Result(outcome: outcome, drafts: drafts, limit: boundLimit, durationIssue: durationIssue, progress: progress, droppedIDs: droppedIDs)
     }
 
     func bind(_ limit: PlaylistBuilderLimit) {
@@ -254,6 +269,8 @@ public actor PlaylistBuilderRunEngine<Library: PlaylistBuilderLibrary> {
     }
 
     func store(_ draft: Draft, replacing replaced: String?) {
+        pendingTimeLimit = nil
+        durationIssue = nil
         if let replaced, let index = drafts.firstIndex(where: { $0.handle == replaced }) {
             drafts[index] = draft
         } else {

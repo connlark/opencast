@@ -44,9 +44,9 @@ final class FakePlaylistLibrary: PlaylistBuilderLibrary {
     init(
         shows: [Show] = [FakePlaylistLibrary.show("feed-a", "Morning Brief"), FakePlaylistLibrary.show("feed-b", "Deep Field")],
         episodes: [Episode] = [
-            FakePlaylistLibrary.episode("ep-1", show: "feed-a", title: "Harbor Lights", minutes: 30),
-            FakePlaylistLibrary.episode("ep-2", show: "feed-a", title: "Tide Tables", minutes: 45),
-            FakePlaylistLibrary.episode("ep-3", show: "feed-b", title: "Night Sky", minutes: nil),
+            FakePlaylistLibrary.episode("ep-1", show: "feed-a", title: "Harbor Lights", durationSeconds: 1_800),
+            FakePlaylistLibrary.episode("ep-2", show: "feed-a", title: "Tide Tables", durationSeconds: 2_700),
+            FakePlaylistLibrary.episode("ep-3", show: "feed-b", title: "Night Sky", durationSeconds: nil),
         ],
         onShows: @escaping @Sendable () async -> Void = {}
     ) {
@@ -59,8 +59,8 @@ final class FakePlaylistLibrary: PlaylistBuilderLibrary {
         Show(ref: ref, title: title, author: nil, categories: [], language: "en", episodeCount: 2, unplayedCount: 1, newest: nil, about: about)
     }
 
-    static func episode(_ ref: String, show: String, title: String, minutes: Int?) -> Episode {
-        Episode(ref: ref, show: show, title: title, day: PlaylistBuilderDay(year: 2026, month: 11, day: 18), minutes: minutes, state: .unplayed, about: nil)
+    static func episode(_ ref: String, show: String, title: String, durationSeconds: Double?) -> Episode {
+        Episode(ref: ref, show: show, title: title, day: PlaylistBuilderDay(year: 2026, month: 11, day: 18), durationSeconds: durationSeconds, state: .unplayed, about: nil)
     }
 
     var searchCount: Int { searched.withLock { $0 } }

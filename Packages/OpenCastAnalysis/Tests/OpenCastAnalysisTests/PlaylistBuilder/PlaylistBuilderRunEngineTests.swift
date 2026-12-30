@@ -184,6 +184,119 @@ struct PlaylistBuilderRunEngineTests {
 
     // MARK: Drafts
 
+    @Test("A total time limit applies to the whole draft even on the final turn", arguments: [
+        ("A mix under 75 minutes", false),
+        ("A mix of at most 1h 15m", true),
+        ("A mix of at most 74 minutes", false),
+        ("Unplayed episodes from my news shows under 60 minutes", true),
+        ("Add something under 50 minutes", true),
+        ("Add more but keep it under an hour", false),
+        ("Play these episodes in under one hour", false),
+        ("Under an hour and forty-five minutes", true),
+        ("No shorter than one hour", true),
+        ("Two episodes, each under an hour", true),
+        ("Seventy-five minutes max", true),
+        ("Seventy-four minutes max", false),
+        ("Up to as many as fit", true),
+        ("A one-hour road trip mix", true),
+    ])
+    func totalTimeLimit(request: String, accepted: Bool) async throws {
+        let transport = ScriptedConversationTransport([
+            .reply([Support.call("list_episodes")]),
+            .reply([Support.call("list_shows")]),
+            .reply([Support.call("propose_playlist", [
+                "name": .string("Mix"), "episodes": .array([.string("e1"), .string("e2")]), "note": .string("Two."),
+            ])]),
+        ])
+        let engine = try Support.engine(transport, limits: ["max_turns": 3])
+
+        let result = try #require(await Support.finish(engine, request))
+
+        #expect(result.drafts.isEmpty == !accepted)
+        #expect(result.limit == .turns)
+    }
+
+    @Test("A time limit follows its own draft until the listener changes the target")
+    func extendMix() async throws {
+        let proposal = Support.call("propose_playlist", [
+            "name": .string("Mix"), "episodes": .array([.string("e1"), .string("e2")]), "note": .string("Two."), "replaces": .string("d1"),
+        ])
+        let engine = try Support.engine(ScriptedConversationTransport([
+            .reply([Support.call("list_episodes")]),
+            .reply([Support.call("propose_playlist", [
+                "name": .string("Mix"), "episodes": .array([.string("e1")]), "note": .string("One."),
+            ])]),
+            .reply([Support.text("Done.")]),
+            .reply([Support.call("propose_smart_playlist", [
+                "name": .string("News"), "state": .string("unplayed"), "sort": .string("newest"), "note": .string("News."),
+            ])]),
+            .reply([Support.text("Done.")]),
+            .reply([proposal]), .reply([Support.text("Too long.")]),
+            .reply([proposal]), .reply([Support.text("Done.")]),
+        ]))
+        _ = await Support.finish(engine, "Keep the mix under an hour")
+        let separate = try #require(await Support.finish(engine, "Also make a smart playlist for news"))
+        #expect(separate.drafts.map(\.name) == ["Mix", "News"])
+        let short = try #require(await Support.finish(engine, "Make it as long as you can"))
+        try #require(short.durationIssue == .tooLong)
+
+        let longer = try #require(await Support.finish(engine, "Extend it to 75 minutes"))
+
+        #expect(longer.drafts.first?.content == .manual(["ep-1", "ep-2"]))
+    }
+
+    @Test("An unmet time limit applies to a shorter retry and leaves a separate mix free")
+    func retryTimeLimit() async throws {
+        let engine = try Support.engine(ScriptedConversationTransport([
+            .reply([Support.call("list_episodes")]),
+            .reply([Support.call("propose_playlist", [
+                "name": .string("Mix"), "episodes": .array([.string("e1"), .string("e2")]), "note": .string("Two."),
+            ])]),
+            .reply([Support.text("Too long.")]),
+            .reply([Support.call("propose_playlist", [
+                "name": .string("Mix"), "episodes": .array([.string("e2")]), "note": .string("One."),
+            ])]),
+            .reply([Support.text("Done.")]),
+            .reply([Support.call("propose_playlist", [
+                "name": .string("Tides"), "episodes": .array([.string("e2")]), "note": .string("One."),
+            ])]),
+            .reply([Support.text("Done.")]),
+        ]))
+        _ = await Support.finish(engine, "Under 40 minutes")
+
+        let retry = try #require(await Support.finish(engine, "Try again with fewer"))
+
+        #expect(retry.drafts.isEmpty)
+        #expect(retry.durationIssue == .tooLong)
+
+        let separate = try #require(await Support.finish(engine, "Make a separate mix about the tides"))
+        #expect(separate.drafts.map(\.name) == ["Tides"])
+    }
+
+    @Test("A text reply cannot certify a draft with a missing length against a new time limit")
+    func unverifiedFollowUp() async throws {
+        let transport = ScriptedConversationTransport([
+            .reply([Support.call("list_episodes")]),
+            .reply([Support.call("propose_playlist", [
+                "name": .string("Mix"), "episodes": .array([.string("e1"), .string("e3")]), "note": .string("Two."),
+            ])]),
+            .reply([Support.text("Done.")]), .reply([Support.text("It already fits.")]),
+        ])
+        let engine = try Support.engine(transport)
+        let mix = try #require(await Support.finish(engine, "A mix"))
+        try #require(mix.drafts.count == 1)
+
+        let result = try #require(await Support.finish(engine, "Keep it under two hours"))
+
+        let request = try #require(transport.requests.last)
+        let proposal = try #require(Support.toolResults(request).last)
+        #expect(proposal["unknown_length"] == .integer(1))
+        #expect(proposal["known_seconds"] == .integer(1_800))
+        #expect(proposal["total_seconds"] == nil)
+        #expect(proposal["total_minutes"] == nil)
+        #expect(result.durationIssue == .unverified)
+    }
+
     @Test("A proposal keeps only ids a tool returned, each once, tells the model what it dropped, and no request names a library ref")
     func handleValidation() async throws {
         let transport = ScriptedConversationTransport([
@@ -211,7 +324,7 @@ struct PlaylistBuilderRunEngineTests {
 
         #expect(await engine.drafts.map(\.content) == [.manual(["ep-2", "ep-1"])])
         #expect(Support.toolResults(transport.requests[2]).last.map(JSONWriter.string)
-            == #"{"draft":"d1","accepted":2,"total_minutes":75,"dropped":[{"id":"e9","reason":"unknown id"},{"id":"e2","reason":"repeated"}]}"#)
+            == #"{"draft":"d1","accepted":2,"total_seconds":4500,"total_minutes":75,"dropped":[{"id":"e9","reason":"unknown id"},{"id":"e2","reason":"repeated"}]}"#)
         #expect(events == [
             "turn", "tool_started", "tool_finished",
             "turn", "tool_started", "tool_finished", "drafted",
@@ -266,7 +379,7 @@ struct PlaylistBuilderRunEngineTests {
         let result = await Support.finish(engine, "a mix")
 
         #expect(Support.toolResults(transport.requests[1]).map(JSONWriter.string) == [
-            #"{"rows":[{"id":"e1","show":"s1","title":"Harbor Lights","date":"2026-11-18","min":30,"state":"unplayed"}],"total":3,"more":"c1"}"#,
+            #"{"rows":[{"id":"e1","show":"s1","title":"Harbor Lights","date":"2026-11-18","duration_seconds":1800,"min":30,"state":"unplayed"}],"total":3,"more":"c1"}"#,
         ])
         #expect(result?.drafts.map(\.content) == [.manual(["ep-1"])])
     }
@@ -298,14 +411,14 @@ struct PlaylistBuilderRunEngineTests {
     func firstRowCutToFit() async throws {
         let transport = ScriptedConversationTransport([.reply([Support.call("list_episodes")]), .reply([Support.text("Done.")])])
         let library = FakePlaylistLibrary(episodes: [
-            FakePlaylistLibrary.episode("ep-1", show: "feed-a", title: String(repeating: "Harbor Lights ", count: 15), minutes: 30),
+            FakePlaylistLibrary.episode("ep-1", show: "feed-a", title: String(repeating: "Harbor Lights ", count: 15), durationSeconds: 1_800),
         ])
         let engine = try Support.engine(transport, library: library, limits: ["max_result_chars": 128])
 
         _ = await Support.finish(engine, "a mix")
 
         #expect(Support.toolResults(transport.requests[1]).map(JSONWriter.string) == [
-            #"{"rows":[{"id":"e1","show":"s1","title":"Harbor Lights Harbor Lights Harbor Lights…","date":"2026-11-18","min":30,"state":"unplayed"}],"total":1}"#,
+            #"{"rows":[{"id":"e1","show":"s1","title":"Harbor Lights…","date":"2026-11-18","duration_seconds":1800,"min":30,"state":"unplayed"}],"total":1}"#,
         ])
     }
 

@@ -111,7 +111,7 @@ nonisolated struct PlaylistBuilderAppLibrary: PlaylistBuilderLibrary {
             return Page(rows: [], total: 0)
         }
         let selected = await evaluate(savedRule, limit)
-        let held = selected.episodes.filter { episode(EpisodeRef(podcastID: $0.podcastID, episodeID: $0.episodeID)) != nil }
+        let held = selected.episodes.compactMap { episode(EpisodeRef(podcastID: $0.podcastID, episodeID: $0.episodeID)) }
         return Page(rows: held.prefix(max(0, limit)).map { row($0, about: nil) }, total: selected.total)
     }
 
@@ -121,7 +121,7 @@ nonisolated struct PlaylistBuilderAppLibrary: PlaylistBuilderLibrary {
             show: ShowRef(podcastID: episode.podcastID),
             title: Self.droppingOwnIdentifiers(of: episode, from: episode.title),
             day: episode.publishedAt.flatMap { day(of: $0) },
-            minutes: sanitizedDuration(episode.duration).flatMap { Int(exactly: ($0 / 60).rounded(.down)) },
+            durationSeconds: episode.duration,
             state: state(of: episode),
             about: about.map { Self.droppingOwnIdentifiers(of: episode, from: $0) }
         )

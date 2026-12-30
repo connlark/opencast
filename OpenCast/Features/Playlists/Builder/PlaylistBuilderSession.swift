@@ -600,7 +600,8 @@ final class PlaylistBuilderSession {
         canContinue = resumable && endOfConversation == nil
         if let last = requests.indices.last {
             requests[last].limit = result.limit
-            if ending == .proposed || ending == .noProposal, let notes = finalReplyNotes, !notes.isEmpty {
+            requests[last].durationIssue = requests[last].madeDraft ? nil : result.durationIssue
+            if requests[last].durationIssue == nil, ending == .proposed || ending == .noProposal, let notes = finalReplyNotes, !notes.isEmpty {
                 requests[last].closingText = notes.joined(separator: "\n")
             }
         }

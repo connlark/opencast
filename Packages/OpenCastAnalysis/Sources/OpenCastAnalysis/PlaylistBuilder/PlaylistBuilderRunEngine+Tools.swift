@@ -174,7 +174,7 @@ extension PlaylistBuilderRunEngine {
         var dropped: [JSONValue] = []
         var seen = Set<String>()
         var refs: [EpisodeRef] = []
-        var minutes = 0
+        var seconds = 0.0
         var unknownLengths = 0
         for id in ids {
             guard let episode = delivered.episodes[id] else {
@@ -190,8 +190,11 @@ extension PlaylistBuilderRunEngine {
                 continue
             }
             refs.append(episode.ref)
-            minutes += episode.minutes ?? 0
-            if episode.minutes == nil { unknownLengths += 1 }
+            if let duration = episode.durationSeconds {
+                seconds += duration
+            } else {
+                unknownLengths += 1
+            }
         }
         droppedIDs += dropped.count
         guard !refs.isEmpty else {
@@ -200,18 +203,34 @@ extension PlaylistBuilderRunEngine {
                 JSONMember("dropped", .array(dropped)),
             ]))
         }
-        let draft = mintDraft(name: name, note: note, content: .manual(refs), replacing: replaced)
-        var members = [
-            JSONMember("draft", .string(draft.handle)),
-            JSONMember("accepted", .integer(refs.count)),
-            JSONMember("total_minutes", .integer(minutes)),
-        ]
-        if unknownLengths > 0 { members.append(JSONMember("unknown_length", .integer(unknownLengths))) }
+        var members = [JSONMember("accepted", .integer(refs.count))]
+        if unknownLengths > 0 {
+            members.append(JSONMember("known_seconds", Self.number(seconds)))
+            members.append(JSONMember("unknown_length", .integer(unknownLengths)))
+        } else {
+            members.append(JSONMember("total_seconds", Self.number(seconds)))
+            members.append(JSONMember("total_minutes", Self.number(seconds / 60)))
+        }
         members.append(JSONMember("dropped", .array(dropped)))
+        let timeLimit = timeLimit(replacing: replaced)
+        if let timeLimit, unknownLengths > 0 || !timeLimit.allows(seconds) {
+            durationIssue = unknownLengths > 0 ? .unknownLength : .tooLong
+            let retry = replaced.map { "Keep replacing \($0)." } ?? "Omit replaces."
+            let error = "No draft created. Propose again with known lengths totaling \(timeLimit.requirement). \(retry)"
+            members.append(JSONMember("error", .string(error)))
+            return ToolAnswer(output: .object(members))
+        }
+        let draft = mintDraft(name: name, note: note, content: .manual(refs), replacing: replaced, timeLimit: timeLimit)
+        members.insert(JSONMember("draft", .string(draft.handle)), at: 0)
         return ToolAnswer(output: .object(members), draft: draft, replaced: replaced)
     }
 
     private func proposeSmartPlaylist(_ arguments: Arguments) async throws(PlaylistBuilderArgumentError) -> ToolAnswer {
+        let replaced = try replacedDraft(arguments)
+        if let timeLimit = timeLimit(replacing: replaced) {
+            durationIssue = .smartRule
+            throw .init(message: "A smart rule cannot limit total time. Use propose_playlist with known lengths totaling \(timeLimit.requirement).")
+        }
         let name = try draftName(arguments)
         let note = PlaylistBuilderText.scrubbed(try arguments.requiredString("note"))
         guard let state = try arguments.choice("state", PlaylistBuilderStateChoice.self) else {
@@ -221,7 +240,6 @@ extension PlaylistBuilderRunEngine {
         let length = try arguments.choice("length", PlaylistBuilderLengthChoice.self) ?? .any
         let age = try arguments.integerChoice("max_age_days", [7, 14, 30, 90, 365])
         let limit = try arguments.integerChoice("limit", [10, 25, 50, 100])
-        let replaced = try replacedDraft(arguments)
         var dropped: [JSONValue] = []
         var shows: [ShowRef]?
         if let ids = try arguments.strings("shows") {
@@ -303,9 +321,19 @@ extension PlaylistBuilderRunEngine {
         return replaced
     }
 
-    private func mintDraft(name: String, note: String, content: Draft.Content, replacing replaced: String?) -> Draft {
+    private func timeLimit(replacing handle: String?) -> PlaylistBuilderTimeLimit? {
+        switch timing {
+        case .inherit: handle.flatMap { id in drafts.first { $0.handle == id }?.timeLimit }
+        case .flexible: nil
+        case .bounded(let limit): limit
+        }
+    }
+
+    private func mintDraft(
+        name: String, note: String, content: Draft.Content, replacing replaced: String?, timeLimit: PlaylistBuilderTimeLimit? = nil
+    ) -> Draft {
         draftsMinted += 1
-        let draft = Draft(handle: "d\(draftsMinted)", name: name, note: note, content: content)
+        let draft = Draft(handle: "d\(draftsMinted)", name: name, note: note, content: content, timeLimit: timeLimit)
         store(draft, replacing: replaced)
         return draft
     }
@@ -378,14 +406,21 @@ extension PlaylistBuilderRunEngine {
         return .object(members)
     }
 
+    private static func number(_ value: Double) -> JSONValue {
+        Int(exactly: value).map(JSONValue.integer) ?? .double(value)
+    }
+
     private func row(_ episode: Episode, aboutCharacters: Int?) -> JSONValue {
         var members = [
-            JSONMember("id", .string(handles.handle(forEpisode: episode.ref, minutes: episode.minutes))),
+            JSONMember("id", .string(handles.handle(forEpisode: episode.ref, durationSeconds: episode.durationSeconds))),
             JSONMember("show", .string(handles.handle(forShow: episode.show))),
             JSONMember("title", .string(PlaylistBuilderText.scrubbed(episode.title))),
         ]
         if let day = episode.day { members.append(JSONMember("date", .string(day.iso))) }
-        if let minutes = episode.minutes { members.append(JSONMember("min", .integer(minutes))) }
+        if let seconds = episode.durationSeconds {
+            members.append(JSONMember("duration_seconds", Self.number(seconds)))
+            members.append(JSONMember("min", Self.number(seconds / 60)))
+        }
         members.append(JSONMember("state", .string(episode.state.rawValue)))
         if let aboutCharacters, let about = episode.about.map({ PlaylistBuilderText.cut($0, to: aboutCharacters) }), !about.isEmpty {
             members.append(JSONMember("about", .string(about)))

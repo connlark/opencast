@@ -48,7 +48,7 @@ struct PlaylistBuilderAppLibraryTests {
         let over = await library.episodes(PlaylistBuilderEpisodeQuery(minimumMinutes: 30, limit: 10))
 
         #expect(under.rows.map(\.ref.episodeID) == ["short"])
-        #expect(under.rows.map(\.minutes) == [20])
+        #expect(under.rows.map(\.durationSeconds) == [1_230])
         #expect(over.rows.map(\.ref.episodeID) == ["edge"])
     }
 

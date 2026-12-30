@@ -1168,19 +1168,20 @@ enum PlaylistBuilderEvaluationRunner {
         }
     }
 
-    /// The day, length and state are the ones the adapter gives the model.
     private struct DraftEpisodeReport: Encodable {
         var row: Int?
         var evalKey: String?
         var date: String?
-        var minutes: Int?
+        var durationSeconds: Double?
+        var minutes: Double?
         var state: String
 
         init(_ row: PlaylistBuilderAppLibrary.Row, ref: FixtureRef?) {
             self.row = ref?.row
             evalKey = ref?.evalKey
             date = row.day?.iso
-            minutes = row.minutes
+            durationSeconds = row.durationSeconds
+            minutes = row.durationSeconds.map { $0 / 60 }
             state = row.state.rawValue
         }
     }

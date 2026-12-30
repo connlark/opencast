@@ -93,6 +93,15 @@ nonisolated enum PlaylistBuilderCopy {
     static let limitWithoutDraftCause = "This took more steps than one request allows."
     static let limitWithoutDraftNextStep = "Try a narrower request."
 
+    static func durationIssue(_ issue: PlaylistBuilderDurationIssue) -> String {
+        switch issue {
+        case .unverified: "opencast couldn’t verify the earlier playlist against your new time limit."
+        case .tooLong: "The selected episodes ran too long for your time limit."
+        case .unknownLength: "Some episodes had no length, so opencast couldn’t verify the total time."
+        case .smartRule: "A smart playlist changes as episodes arrive, so it can’t guarantee a total time."
+        }
+    }
+
     static let noConnectionNextStep = "Check your connection, then try again."
     static let timeoutNextStep = "Try again."
     static let rateLimitNextStep = "Wait a moment, then try again."

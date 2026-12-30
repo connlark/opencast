@@ -11,6 +11,7 @@ public struct PlaylistBuilderDraft<ShowRef: Hashable & Sendable, EpisodeRef: Has
     public var name: String
     public var note: String
     public var content: Content
+    var timeLimit: PlaylistBuilderTimeLimit?
 }
 
 public enum PlaylistBuilderOutcome: Sendable, Hashable {
@@ -46,12 +47,20 @@ public enum PlaylistBuilderLimit: String, Sendable, Hashable, CaseIterable {
     case tokens
 }
 
+public enum PlaylistBuilderDurationIssue: Sendable, Hashable {
+    case unverified
+    case tooLong
+    case unknownLength
+    case smartRule
+}
+
 public struct PlaylistBuilderResult<ShowRef: Hashable & Sendable, EpisodeRef: Hashable & Sendable>: Sendable, Hashable {
     public var outcome: PlaylistBuilderOutcome
     /// The drafts standing at the end, whatever the outcome.
     public var drafts: [PlaylistBuilderDraft<ShowRef, EpisodeRef>]
     /// The first limit that cut the run short or answered a call with the stop result.
     public var limit: PlaylistBuilderLimit?
+    public var durationIssue: PlaylistBuilderDurationIssue?
     public var progress: PlaylistBuilderProgress
     /// Ids in proposals that no tool had returned, or that repeated.
     public var droppedIDs: Int

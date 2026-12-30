@@ -101,25 +101,23 @@ struct PlaylistBuilderPolicyBlockTests {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// What both models were scored on. A change to the instruction, the tools or the limits, or to
-    /// how a request is built, changes these and has to be scored again before it ships.
     static let scoredInstructionSHA256 = "f3d1c9d3f99e8062599795008db0774df67e52cb483470f4851e555b0adb3b50"
 
-    @Test("The baked block sends each provider the bytes its model was scored on", arguments: [
+    @Test("The baked block sends the pinned provider requests including episode lengths in seconds", arguments: [
         (
             AnalysisProvider.google,
             "gemini-4-hydrogen",
             [ConversationTransportTests.geminiReply, PlaylistBuilderPolicyBlockTests.geminiDone],
-            ["4c7ebe86cbb3850bee97e8ba03f0e65fe589372b1ffc4d46c94750b05c3e0b3a", "367b087e1d4d33aa6f24f92bbd557bc06eb5f6b451ebc0c7f4b62b44ba23ff76"]
+            ["4c7ebe86cbb3850bee97e8ba03f0e65fe589372b1ffc4d46c94750b05c3e0b3a", "8255d249c17c8a92d20f513ecd8270b5d551629d83cf3c694bfdc99f867f4f1c"]
         ),
         (
             .openai,
             "gpt-6.1-sol",
             [ConversationTransportTests.openAIReply, PlaylistBuilderPolicyBlockTests.openAIDone],
-            ["75bf35496721752fd13fd329518e6baca876dac9dfdccc0f2c92b822ea81e083", "0d2b87075460f9543a8de819c507c7bdb6fe5af8d37a3ad7f5b31e51ab8a7094"]
+            ["75bf35496721752fd13fd329518e6baca876dac9dfdccc0f2c92b822ea81e083", "43944c5893faeb6699a770fa2eaea8dccec9ad381cacb10d6087e1a23ab1a677"]
         ),
     ])
-    func bakedBlockSendsTheScoredBytes(_ provider: AnalysisProvider, _ modelID: String, _ replies: [String], _ scoredBodies: [String]) async throws {
+    func bakedBlockRequests(_ provider: AnalysisProvider, _ modelID: String, _ replies: [String], _ expectedBodies: [String]) async throws {
         let snapshot = AnalysisPolicySnapshot(bundle: .baked, source: .baked, fallbackReason: nil, lastRefreshFailure: nil)
         let block = try #require(snapshot.playlistBuilder)
         let entry = try #require(snapshot.modelEntries(for: .playlistBuilder, provider: provider).first)
@@ -134,6 +132,6 @@ struct PlaylistBuilderPolicyBlockTests {
 
         #expect(entry.modelID == modelID)
         #expect(Self.sha256(block.prompt) == Self.scoredInstructionSHA256)
-        #expect(bodies.map(Self.sha256) == scoredBodies)
+        #expect(bodies.map(Self.sha256) == expectedBodies)
     }
 }

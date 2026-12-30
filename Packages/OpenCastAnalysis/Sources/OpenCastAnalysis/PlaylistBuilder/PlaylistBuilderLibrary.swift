@@ -70,7 +70,7 @@ public struct PlaylistBuilderEpisode<ShowRef: Hashable & Sendable, EpisodeRef: H
     public var show: ShowRef
     public var title: String
     public var day: PlaylistBuilderDay?
-    public var minutes: Int?
+    public let durationSeconds: Double?
     public var state: PlaylistBuilderListeningState
     public var about: String?
 
@@ -79,7 +79,7 @@ public struct PlaylistBuilderEpisode<ShowRef: Hashable & Sendable, EpisodeRef: H
         show: ShowRef,
         title: String,
         day: PlaylistBuilderDay?,
-        minutes: Int?,
+        durationSeconds: Double?,
         state: PlaylistBuilderListeningState,
         about: String?
     ) {
@@ -87,7 +87,7 @@ public struct PlaylistBuilderEpisode<ShowRef: Hashable & Sendable, EpisodeRef: H
         self.show = show
         self.title = title
         self.day = day
-        self.minutes = minutes
+        self.durationSeconds = durationSeconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         self.state = state
         self.about = about
     }

@@ -234,15 +234,16 @@ actor FixtureLibrary: PlaylistBuilderLibrary {
     private static let columns = "e.id, e.show_id, e.title, e.published_day, e.duration_seconds, e.state"
 
     private func episode(_ row: [Value], about: String?) -> Episode {
-        // The engine adds integer lengths unchanged. Replay converts its output back to
-        // minutes only after summation, before either recording it or sending it.
-        let length = row[4].integer.flatMap { $0 > 0 ? (exactDurations ? $0 : $0 / 60) : nil }
+        let seconds = row[4].integer.flatMap { value -> Double? in
+            let duration = exactDurations ? value : value / 60 * 60
+            return duration > 0 ? Double(duration) : nil
+        }
         return Episode(
             ref: row[0].integer ?? 0,
             show: row[1].integer ?? 0,
             title: row[2].text ?? "",
             day: row[3].text.flatMap(PlaylistBuilderDay.init(iso:)),
-            minutes: length,
+            durationSeconds: seconds,
             state: row[5].text.flatMap(PlaylistBuilderListeningState.init(rawValue:)) ?? .unplayed,
             about: about.map { String($0.prefix(Self.maximumAboutCharacters)) }
         )

@@ -328,7 +328,7 @@ struct PlaylistsRun {
                 JSONMember("event", .string("tool")),
                 JSONMember("name", .string(call.name)),
                 JSONMember("arguments", call.arguments),
-                JSONMember("output", exact ? DurationTransport.convert(output) : output),
+                JSONMember("output", exact ? output : DurationTransport.minutesOnly(output)),
             ]
         case .drafted(let draft, let replacing):
             return [

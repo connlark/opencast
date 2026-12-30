@@ -6,30 +6,23 @@ extension PlaylistsRun {
         let exact: Bool
 
         func send(_ request: ConversationTurnRequest) async throws(ConversationTurnError) -> ConversationTurnReply {
-            guard exact else { return try await inner.send(request) }
+            if exact { return try await inner.send(request) }
             var adjusted = request
-            adjusted.instruction += "\nEpisode duration_seconds and draft total_seconds are exact. Unknown lengths do not count toward the total. Use known lengths for time limits."
             adjusted.items = request.items.map { item in
                 guard case .toolResult(var result) = item else { return item }
-                result.output = Self.convert(result.output)
+                result.output = Self.minutesOnly(result.output)
                 return .toolResult(result)
             }
             return try await inner.send(adjusted)
         }
 
-        static func convert(_ value: JSONValue) -> JSONValue {
-            if case .array(let rows) = value { return .array(rows.map(convert)) }
+        static func minutesOnly(_ value: JSONValue) -> JSONValue {
+            if case .array(let rows) = value { return .array(rows.map(minutesOnly)) }
             guard case .object(let members) = value else { return value }
-            var result: [JSONMember] = []
-            for member in members {
-                if (member.key == "min" || member.key == "total_minutes"), case .number(let seconds) = member.value {
-                    result.append(JSONMember(member.key == "min" ? "duration_seconds" : "total_seconds", member.value))
-                    result.append(JSONMember(member.key, .double(seconds.doubleValue / 60)))
-                } else {
-                    result.append(JSONMember(member.key, convert(member.value)))
-                }
-            }
-            return .object(result)
+            return .object(members.compactMap { member in
+                if ["duration_seconds", "total_seconds", "known_seconds"].contains(member.key) { return nil }
+                return JSONMember(member.key, minutesOnly(member.value))
+            })
         }
     }
 

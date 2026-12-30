@@ -13,6 +13,7 @@ nonisolated struct PlaylistBuilderSection: Identifiable, Equatable, Sendable {
     let text: String
     let ending: PlaylistBuilderSession.Ending?
     let limit: PlaylistBuilderLimit?
+    let durationIssue: PlaylistBuilderDurationIssue?
     let closingText: String?
     let steps: [PlaylistBuilderStep]
     let madeDraft: Bool
@@ -68,6 +69,7 @@ nonisolated struct PlaylistBuilderSection: Identifiable, Equatable, Sendable {
             draftStood = draftStood || madeDraft
             let isDrawn = last.ending == nil
                 || !drawnSteps.isEmpty
+                || last.durationIssue != nil
                 || last.closingText != nil
                 || (isLast && failedOrLimited(last.ending))
                 || (isLast && last.ending == .freeTierKey && earlierIsDrawn)
@@ -78,6 +80,7 @@ nonisolated struct PlaylistBuilderSection: Identifiable, Equatable, Sendable {
                 text: last.text,
                 ending: last.ending,
                 limit: last.limit,
+                durationIssue: last.durationIssue,
                 closingText: last.closingText,
                 steps: drawnSteps,
                 madeDraft: madeDraft,
