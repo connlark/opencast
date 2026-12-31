@@ -92,6 +92,50 @@ struct PauseShorteningProducerTests {
     }
 
     @available(macOS 27, *)
+    @Test("Decodes that start together all finish")
+    func finishesDecodesThatStartTogether() async throws {
+        let url = try PauseShorteningFixture.writeWave([.tone(seconds: 2)], channels: 1, sampleRate: 22_050)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let finished = DispatchSemaphore(value: 0)
+        // With the cooperative pool full, no test time limit fires and the blocked reads cannot be cancelled.
+        Thread.detachNewThread {
+            if finished.wait(timeout: .now() + 90) == .timedOut {
+                fatalError("The decodes did not finish in time; reads are probably filling the cooperative pool")
+            }
+        }
+        defer { finished.signal() }
+
+        // The hang needs first reads that fill the pool right after their readers start. With the
+        // producers built before the tasks, reads on the pool finish.
+        let decodeCount = 2 * ProcessInfo.processInfo.activeProcessorCount
+        let startLine = StartLine(count: decodeCount)
+        try await withThrowingTaskGroup { group in
+            for _ in 0..<decodeCount {
+                group.addTask {
+                    let producer = try await PauseShorteningProducer(
+                        asset: AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]),
+                        startTime: 0,
+                        voiceBoost: PauseShorteningVoiceBoost(
+                            configuration: VoiceBoostConfiguration(isEnabled: false),
+                            continuationState: nil,
+                            diagnostics: nil
+                        )
+                    )
+                    await startLine.wait()
+                    var blockCount = 0
+                    while try await producer.next() != nil {
+                        blockCount += 1
+                    }
+                    return blockCount
+                }
+            }
+            for try await blockCount in group {
+                #expect(blockCount > 0)
+            }
+        }
+    }
+
+    @available(macOS 27, *)
     @MainActor
     private func produce(
         _ url: URL,
@@ -115,5 +159,23 @@ struct PauseShorteningProducerTests {
             blocks.append(block)
         }
         return blocks
+    }
+}
+
+private actor StartLine {
+    private var missing: Int
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(count: Int) {
+        missing = count
+    }
+
+    func wait() async {
+        missing -= 1
+        if missing == 0 {
+            waiting.forEach { $0.resume() }
+        } else {
+            await withCheckedContinuation { waiting.append($0) }
+        }
     }
 }

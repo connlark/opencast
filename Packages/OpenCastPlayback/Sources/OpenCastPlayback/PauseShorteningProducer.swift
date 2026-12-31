@@ -19,6 +19,9 @@ nonisolated final class PauseShorteningProducer {
 
     private(set) var duration: TimeInterval?
 
+    /// The provider blocks a thread for each read, and first reads that fill the cooperative
+    /// pool may never return.
+    private let readQueue = DispatchSerialQueue(label: "com.connor.opencast.pause-shortening.read", qos: .userInitiated)
     private let startFrame: Int
     private let voiceBoost: PauseShorteningVoiceBoost
     private let shortener = PauseShortener()
@@ -83,7 +86,7 @@ nonisolated final class PauseShorteningProducer {
         while blocks.isEmpty, let decoder {
             switch decoder {
             case .local(let provider, let durationFrames):
-                let buffer = try await provider.next()
+                let buffer = try await withTaskExecutorPreference(readQueue) { try await provider.next() }
                 try Task.checkCancellation()
                 if let buffer {
                     shorten(buffer, durationFrames: durationFrames)
