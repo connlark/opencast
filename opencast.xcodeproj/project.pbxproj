@@ -755,7 +755,7 @@
 				INFOPLIST_FILE = OpenCastWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = OpenCast;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.1;
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -782,7 +782,7 @@
 				INFOPLIST_FILE = OpenCastWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = OpenCast;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.1;
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -937,7 +937,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				OPENCAST_APP_STORE_SCREENSHOT_FIXTURE_OUTPUT_DIR = "$(DERIVED_FILE_DIR)/AppStoreScreenshotFixturesDisabled";
 				OPENCAST_INCLUDE_APP_STORE_SCREENSHOT_FIXTURES = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast;
@@ -967,7 +967,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				OPENCAST_APP_STORE_SCREENSHOT_FIXTURE_OUTPUT_DIR = "$(DERIVED_FILE_DIR)/AppStoreScreenshotFixturesDisabled";
 				OPENCAST_INCLUDE_APP_STORE_SCREENSHOT_FIXTURES = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast;
@@ -993,7 +993,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_STRICT_CONCURRENCY = complete;
@@ -1015,7 +1015,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_STRICT_CONCURRENCY = complete;
@@ -1037,7 +1037,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_STRICT_CONCURRENCY = complete;
@@ -1058,7 +1058,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_STRICT_CONCURRENCY = complete;
@@ -1145,7 +1145,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				OPENCAST_APP_STORE_SCREENSHOT_FIXTURE_OUTPUT_DIR = "$(DERIVED_FILE_DIR)/AppStoreScreenshotFixturesDisabled";
 				OPENCAST_INCLUDE_APP_STORE_SCREENSHOT_FIXTURES = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast;
@@ -1172,7 +1172,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited)";
@@ -1194,7 +1194,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited)";
@@ -1219,7 +1219,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.NotificationService;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -1246,7 +1246,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.NotificationService;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -1272,7 +1272,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.NotificationService;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -1297,7 +1297,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.notificationservicetests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_STRICT_CONCURRENCY = complete;
@@ -1317,7 +1317,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.notificationservicetests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_STRICT_CONCURRENCY = complete;
@@ -1337,7 +1337,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.notificationservicetests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited)";
@@ -1359,7 +1359,7 @@
 				INFOPLIST_FILE = OpenCastWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = OpenCast;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.1;
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1389,7 +1389,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.NotificationContent;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -1417,7 +1417,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.NotificationContent;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -1444,7 +1444,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2026.12.3;
+				MARKETING_VERSION = 2027.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.connor.opencast.NotificationContent;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

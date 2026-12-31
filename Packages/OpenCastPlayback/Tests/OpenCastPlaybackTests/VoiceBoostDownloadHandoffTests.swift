@@ -57,7 +57,15 @@ struct VoiceBoostDownloadHandoffTests {
         #expect(taps.count > installCount)
         let carried = try #require(taps.last?.captureContinuationState())
         #expect(carried.integratedBlockCount >= before.integratedBlockCount)
-        #expect(abs(carried.controlSnapshot.currentAutoGainDB - before.controlSnapshot.currentAutoGainDB) < 0.1)
+        // While playback runs, both taps go on adapting upward:
+        //   before:  the test reads the old tap
+        //   handoff: reads the old tap again and seeds the new one
+        //   carried: the test reads the new tap, which may have played since
+        if disabledAtHandoff {
+            #expect(abs(carried.controlSnapshot.currentAutoGainDB - before.controlSnapshot.currentAutoGainDB) < 0.1)
+        } else {
+            #expect(carried.controlSnapshot.currentAutoGainDB >= before.controlSnapshot.currentAutoGainDB - 0.1)
+        }
         #expect(abs(controller.position - position) < 0.2)
 
         if disabledAtHandoff {

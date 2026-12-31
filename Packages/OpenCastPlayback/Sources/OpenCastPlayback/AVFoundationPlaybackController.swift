@@ -146,6 +146,8 @@ public final class AVFoundationPlaybackController {
     @ObservationIgnored private var playbackFailureRecoveryPolicy = PlaybackFailureRecoveryPolicy()
     @ObservationIgnored private var autoSkipEventSequence = 0
     @ObservationIgnored private var pendingAutoSkipTarget: TimeInterval?
+    /// Until the downloaded file reports its own duration, the one held is the stream's.
+    @ObservationIgnored private var awaitsDownloadDuration = false
     @ObservationIgnored private var episodeBoundaries = PlaybackEpisodeBoundaries.disabled
     @ObservationIgnored private var hasFinishedCurrentEpisode = false
     @ObservationIgnored private var isPlaybackDiagnosticsEnabled = false
@@ -264,6 +266,7 @@ public final class AVFoundationPlaybackController {
         autoSkipEventSequence = 0
         lastAutoSkipEvent = nil
         pendingAutoSkipTarget = nil
+        awaitsDownloadDuration = false
         episodeBoundaries = boundaries
         hasFinishedCurrentEpisode = false
         if sleepTimerMode == .endOfEpisode {
@@ -405,6 +408,7 @@ public final class AVFoundationPlaybackController {
         guard rebuildCurrentItem() else {
             return false
         }
+        awaitsDownloadDuration = true
 
         if isPlaybackRequested {
             if isAudioSessionActive {
@@ -497,8 +501,8 @@ public final class AVFoundationPlaybackController {
     }
 
     public func setAutoSkipEnabled(_ isEnabled: Bool) {
-        // Settings are applied again while an episode plays, and judging its live position can finish it.
-        guard pauseShorteningEngine == nil || playbackAdSkipPolicy.isEnabled != isEnabled else {
+        // Settings are applied again while an episode plays, and judging its position can skip or finish it.
+        guard playbackAdSkipPolicy.isEnabled != isEnabled else {
             return
         }
 
@@ -656,6 +660,7 @@ public final class AVFoundationPlaybackController {
         autoSkipEventSequence = 0
         lastAutoSkipEvent = nil
         pendingAutoSkipTarget = nil
+        awaitsDownloadDuration = false
         episodeBoundaries = .disabled
         hasFinishedCurrentEpisode = false
         recordDiagnosticsEvent("unloaded playback")
@@ -2332,7 +2337,11 @@ public final class AVFoundationPlaybackController {
             pendingAutoSkipTarget = nil
         }
         latestSeekIntent = mode.intent
-        let protectedSeekGeneration = playbackPositionProtection.startSeek(to: clamped)
+        let isListenerSeek = if case .userInitiated = mode { true } else { false }
+        let protectedSeekGeneration = playbackPositionProtection.startSeek(
+            to: clamped,
+            awaitsCompletion: isListenerSeek
+        )
         let itemGeneration = currentItemObservationGeneration
         if let pauseShorteningEngine {
             seeksInFlight += 1
@@ -2428,7 +2437,7 @@ public final class AVFoundationPlaybackController {
         cause: PlaybackAdSkipPolicy.EvaluationCause,
         measuredPosition: TimeInterval? = nil
     ) -> Bool {
-        guard let command = playbackAdSkipPolicy.evaluate(
+        guard !awaitsDownloadDuration, let command = playbackAdSkipPolicy.evaluate(
             previousPosition: previousPosition,
             position: position,
             duration: resolvedDuration(),
@@ -2713,6 +2722,15 @@ public final class AVFoundationPlaybackController {
         } else {
             syncObservableState()
         }
+
+        if awaitsDownloadDuration, finitePositive(observedDuration) != nil {
+            awaitsDownloadDuration = false
+            evaluateAutoSkip(
+                previousPosition: nil,
+                position: snapshot.position,
+                cause: .seekLanding(.restore)
+            )
+        }
     }
 
     private func refreshOutroBoundaryObserver() {
@@ -2766,7 +2784,8 @@ public final class AVFoundationPlaybackController {
         previousPosition: TimeInterval? = nil
     ) {
         guard observationGeneration == currentItemObservationGeneration,
-              snapshot.currentEpisode != nil
+              snapshot.currentEpisode != nil,
+              !isSeekInFlight
         else {
             return
         }
@@ -2860,10 +2879,6 @@ public final class AVFoundationPlaybackController {
         )
     }
 
-    // Asked of the seeks, not of the position protection, which a stale tick can end:
-    //   the listener scrubs back to 19.9
-    //   a tick sampled at 20.4 is accepted and ends the protection
-    //   the boundary at 20.5 is handled before the scrub's completion
     private var isSeekInFlight: Bool {
         seeksInFlight > 0 || pendingAutoSkipTarget != nil
     }

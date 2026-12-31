@@ -80,6 +80,7 @@ struct AVFoundationPlaybackControllerTests {
         #expect(events.contains { $0.contains("source=stream") && $0.contains("loaded episode") })
         #expect(controller.useDownloadedAudio(at: URL(filePath: "/tmp/logged-download.m4a"), for: current.id))
         controller.setSkipZones([PlaybackSkipZone(id: 1, startTime: 30, endTime: 40)])
+        controller.handleObservedDuration(240, observationGeneration: controller.observationGenerationForTesting)
         #expect(events.contains {
             $0.contains("source=local") && $0.contains("auto-skip zone=1") && $0.contains("to=40")
         })
@@ -829,7 +830,7 @@ struct AVFoundationPlaybackControllerTests {
     func protectedPlaybackPositionRejectsStaleObservationUntilSeekTargetAppears() {
         var protection = PlaybackPositionProtection()
 
-        guard let firstGeneration = protection.startSeek(to: 45) else {
+        guard let firstGeneration = protection.startSeek(to: 45, awaitsCompletion: false) else {
             Issue.record("Expected seek to return a protection generation.")
             return
         }
@@ -844,8 +845,8 @@ struct AVFoundationPlaybackControllerTests {
         #expect(acceptsSettledPosition)
         #expect(protection.position == nil)
 
-        guard let oldGeneration = protection.startSeek(to: 30),
-              let currentGeneration = protection.startSeek(to: 80)
+        guard let oldGeneration = protection.startSeek(to: 30, awaitsCompletion: false),
+              let currentGeneration = protection.startSeek(to: 80, awaitsCompletion: false)
         else {
             Issue.record("Expected overlapping seeks to return protection generations.")
             return
@@ -859,7 +860,7 @@ struct AVFoundationPlaybackControllerTests {
         let acceptsAfterCancelledSeek = protection.acceptsObservedPosition(30)
         #expect(acceptsAfterCancelledSeek)
 
-        _ = protection.startSeek(to: 0)
+        _ = protection.startSeek(to: 0, awaitsCompletion: false)
         let acceptsPreviousPositionAfterZeroSeek = protection.acceptsObservedPosition(60)
         #expect(!acceptsPreviousPositionAfterZeroSeek)
         let acceptsSettledZeroPosition = protection.acceptsObservedPosition(0.2)
@@ -870,7 +871,7 @@ struct AVFoundationPlaybackControllerTests {
     func protectedPlaybackPositionExpiresAfterTenRejectedTicks() {
         let start = ContinuousClock.now
         var protection = PlaybackPositionProtection()
-        _ = protection.startSeek(to: 45, now: start)
+        _ = protection.startSeek(to: 45, awaitsCompletion: false, now: start)
 
         for rejection in 1..<10 {
             let accepted = protection.acceptsObservedPosition(
@@ -892,7 +893,7 @@ struct AVFoundationPlaybackControllerTests {
     func protectedPlaybackPositionExpiresAfterFiveSeconds() {
         let start = ContinuousClock.now
         var protection = PlaybackPositionProtection()
-        _ = protection.startSeek(to: 45, now: start)
+        _ = protection.startSeek(to: 45, awaitsCompletion: false, now: start)
 
         let acceptedBeforeExpiry = protection.acceptsObservedPosition(
             0,
@@ -910,7 +911,7 @@ struct AVFoundationPlaybackControllerTests {
     func protectedPlaybackPositionStillAcceptsNormalSettleBeforeExpiry() {
         let start = ContinuousClock.now
         var protection = PlaybackPositionProtection()
-        _ = protection.startSeek(to: 45, now: start)
+        _ = protection.startSeek(to: 45, awaitsCompletion: false, now: start)
 
         let acceptedStalePosition = protection.acceptsObservedPosition(
             0,
@@ -1407,21 +1408,17 @@ struct AVFoundationPlaybackControllerTests {
         #expect(controller.snapshot.position == 19.9)
     }
 
-    @Test("A zone's start reached while a scrub is in flight does not skip after a stale tick ended its protection")
-    func zoneStartBoundaryAfterStaleTickDuringScrubDoesNotSkip() throws {
+    @Test("A reading sampled before a short scrub into a zone and handled after it does not let the landing skip the zone")
+    func staleReadingBeforeScrubIntoZoneDoesNotSkip() throws {
         let controller = AVFoundationPlaybackController()
         defer { controller.unload() }
         try controller.load(episode(duration: 100))
-        let zones = [
-            PlaybackSkipZone(id: 1, startTime: 10, endTime: 20),
-            PlaybackSkipZone(id: 2, startTime: 20.5, endTime: 30)
-        ]
-        controller.setSkipZones(zones)
-        controller.handleObservedPlaybackPosition(20.4, duration: 100)
-        controller.seek(to: 19.9)
-        controller.handleObservedPlaybackPosition(20.4, duration: 100)
+        controller.setSkipZones([PlaybackSkipZone(id: 1, startTime: 20, endTime: 30)])
+        controller.handleObservedPlaybackPosition(19.0, duration: 100)
 
-        controller.handleSkipZoneBoundaryReached(zones[1], playerTime: 20.5)
+        controller.seek(to: 20.5)
+        controller.handleObservedPlaybackPosition(19.0, duration: 100)
+        controller.handleObservedPlaybackPosition(20.5, duration: 100)
 
         #expect(controller.lastAutoSkipEvent == nil)
     }
@@ -1438,6 +1435,21 @@ struct AVFoundationPlaybackControllerTests {
         controller.handleObservedPlaybackPosition(20, duration: 100)
 
         controller.handleSkipZoneBoundaryReached(zone, playerTime: 19.97)
+
+        #expect(controller.lastAutoSkipEvent == PlaybackAutoSkipEvent(zoneID: 1, sequence: 1))
+    }
+
+    @Test("A playback settings load straight after an automatic skip does not let a landing a hair short skip the zone again")
+    func settingsLoadAfterSkipDoesNotSkipAgain() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(episode(duration: 100))
+        controller.setSkipZones([PlaybackSkipZone(id: 1, startTime: 10, endTime: 20)])
+        controller.handleObservedPlaybackPosition(9.6, duration: 100)
+        controller.handleObservedPlaybackPosition(10.6, duration: 100)
+
+        controller.setAutoSkipEnabled(true)
+        controller.handleObservedPlaybackPosition(19.97, duration: 100)
 
         #expect(controller.lastAutoSkipEvent == PlaybackAutoSkipEvent(zoneID: 1, sequence: 1))
     }
@@ -1521,6 +1533,22 @@ struct AVFoundationPlaybackControllerTests {
         #expect(controller.snapshot.position == 12)
     }
 
+    @Test("A skip made on the download before its item reports a longer duration ends at the zone's end once it does")
+    func skipBeforeDownloadDurationReachesZoneEnd() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        let current = episode(duration: 20)
+        try controller.load(current)
+        try #require(controller.useDownloadedAudio(at: URL(filePath: "/tmp/opencast-longer-download.m4a"), for: current.id))
+        controller.setSkipZones([PlaybackSkipZone(id: 1, startTime: 10, endTime: 30)])
+        controller.handleObservedPlaybackPosition(9.6, duration: nil)
+        controller.handleObservedPlaybackPosition(10.6, duration: nil)
+
+        controller.handleObservedDuration(40, observationGeneration: controller.observationGenerationForTesting)
+
+        #expect(controller.snapshot.position == 30)
+    }
+
     @Test
     func resolvingUnknownDurationInstallsPreciseBoundary() throws {
         let controller = AVFoundationPlaybackController()
@@ -1587,28 +1615,76 @@ struct AVFoundationPlaybackControllerTests {
     }
 
     @Test
-    func manualSeeksIntoTrimmedRegionsRemainExactAndDoNotCompleteOutro() throws {
+    func manualSeeksIntoTrimmedRegionsRemainExactAndDoNotCompleteOutro() async throws {
+        try await AVFoundationPlaybackTestGate.acquire()
+        defer { AVFoundationPlaybackTestGate.release() }
+        let fixtureURL = try VoiceBoostAudioFixture.writeSine(
+            fileExtension: "m4a", settings: VoiceBoostAudioFixture.aacSettings(), duration: 20
+        )
+        var current = episode(duration: 20)
+        current.audioURL = fixtureURL
         let controller = AVFoundationPlaybackController()
         defer {
             controller.unload()
+            try? FileManager.default.removeItem(at: fixtureURL)
         }
         try controller.load(
-            episode(duration: 100),
+            current,
             boundaries: PlaybackEpisodeBoundaries(
-                skipIntroSeconds: 15,
-                skipOutroSeconds: 10
+                skipIntroSeconds: 4,
+                skipOutroSeconds: 5
             )
         )
         var callbackCount = 0
         controller.setEpisodeFinishedHandler { _, _ in callbackCount += 1 }
+        var events: [String] = []
+        controller.setEventLogHandler { events.append($0) }
 
-        controller.seek(to: 5)
-        #expect(controller.snapshot.position == 5)
+        controller.seek(to: 2)
+        #expect(controller.snapshot.position == 2)
 
+        controller.seek(to: 17)
+        try await waitUntil { events.contains { $0.contains("seek completed target=17") } }
+        controller.handleObservedPlaybackPosition(18, duration: 20)
+
+        #expect(controller.snapshot.position == 18)
+        #expect(callbackCount == 0)
+    }
+
+    @Test("A reading sampled before a short seek back across the outro cutoff and handled after it does not finish the episode")
+    func staleReadingAfterSeekBackAcrossOutroDoesNotFinish() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(
+            episode(duration: 100),
+            boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 10)
+        )
+        var callbackCount = 0
+        controller.setEpisodeFinishedHandler { _, _ in callbackCount += 1 }
         controller.seek(to: 95)
-        controller.handleObservedPlaybackPosition(96, duration: 100)
+        controller.handleObservedPlaybackPosition(95.4, duration: 100)
 
-        #expect(controller.snapshot.position == 96)
+        controller.seek(to: 89)
+        controller.handleObservedPlaybackPosition(91.0, duration: 100)
+
+        #expect(callbackCount == 0)
+    }
+
+    @Test("The outro cutoff reached while a seek back below it is pending does not finish the episode")
+    func outroBoundaryDuringSeekBackDoesNotFinish() throws {
+        let controller = AVFoundationPlaybackController()
+        defer { controller.unload() }
+        try controller.load(
+            episode(duration: 100),
+            boundaries: PlaybackEpisodeBoundaries(skipOutroSeconds: 10)
+        )
+        var callbackCount = 0
+        controller.setEpisodeFinishedHandler { _, _ in callbackCount += 1 }
+        controller.handleObservedPlaybackPosition(89.75, duration: 100)
+
+        controller.seek(to: 88)
+        controller.handleOutroBoundaryReached(90, observationGeneration: controller.observationGenerationForTesting)
+
         #expect(callbackCount == 0)
     }
 

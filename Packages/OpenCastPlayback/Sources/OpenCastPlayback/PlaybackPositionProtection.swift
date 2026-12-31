@@ -9,22 +9,23 @@ struct PlaybackPositionProtection {
     private var generation = 0
     private var rejectionCount = 0
     private var startedAt: ContinuousClock.Instant?
+    private var awaitsCompletion = false
 
     mutating func startSeek(
         to seekPosition: TimeInterval,
+        awaitsCompletion: Bool,
         now: ContinuousClock.Instant = .now
     ) -> Int? {
         generation += 1
-        rejectionCount = 0
-        startedAt = nil
+        endProtection()
 
         guard seekPosition.isFinite else {
-            position = nil
             return nil
         }
 
         position = max(0, seekPosition)
         startedAt = now
+        self.awaitsCompletion = awaitsCompletion
         return generation
     }
 
@@ -33,6 +34,7 @@ struct PlaybackPositionProtection {
             return
         }
 
+        awaitsCompletion = false
         if !finished {
             endProtection()
         }
@@ -55,7 +57,7 @@ struct PlaybackPositionProtection {
             return false
         }
 
-        if abs(observedPosition - position) <= Self.settleTolerance {
+        if !awaitsCompletion, abs(observedPosition - position) <= Self.settleTolerance {
             endProtection()
             return true
         }
@@ -75,5 +77,6 @@ struct PlaybackPositionProtection {
         position = nil
         rejectionCount = 0
         startedAt = nil
+        awaitsCompletion = false
     }
 }

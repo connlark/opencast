@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 
 use opencast_trial_proxy_worker::admission::{admit_request, app_attest_subject};
 use opencast_trial_proxy_worker::bundle::embedded;
+use opencast_trial_proxy_worker::config::{price_table, LedgerConfig};
 use opencast_trial_proxy_worker::identifiers;
-use opencast_trial_proxy_worker::ledger::{self, Lane, LedgerStore, MirrorKey};
+use opencast_trial_proxy_worker::ledger::{self, Decision, Lane, LedgerStore, MirrorKey};
 use opencast_trial_proxy_worker::ledger_sql::{
     mirror_statement, SqlBackend, SqlStore, SqlValue, MIRROR_DAY_SQL, MIRROR_INSTALL_SQL,
     MIRROR_MONTH_SQL, MIRROR_PRUNE_RUNS_SQL, MIRROR_RUN_SQL, RETIRED_COLUMNS, STORED_COLUMNS,
@@ -358,7 +359,17 @@ fn the_mirror_matches_its_migration_and_holds_no_content_columns() {
 #[test]
 fn a_dump_after_a_forward_carries_nothing_from_the_request() {
     let bundle = embedded().unwrap();
-    let config = config();
+    let prices = json!([{
+        "model": bundle.model,
+        "effective_from": "2026-01-01T00:00:00Z",
+        "input_usd_per_million": 0.75,
+        "output_usd_per_million": 3.75,
+        "max_input_tokens": 1_048_576
+    }]);
+    let config = LedgerConfig {
+        prices: price_table(&prices.to_string()).unwrap(),
+        ..config()
+    };
     let body = json!({
         "feature": "ad_detection",
         "run_id": CANARY_RUN,
@@ -382,8 +393,14 @@ fn a_dump_after_a_forward_carries_nothing_from_the_request() {
         117_000,
     );
     let mut sql = Sql::new();
-    sql.op(|store| ledger::admit(store, &config, now, &request))
+    let admission = sql
+        .op(|store| ledger::admit(store, &config, now, &request))
         .unwrap();
+    assert!(
+        matches!(admission.decision, Decision::Admitted { .. }),
+        "{:?}",
+        admission.decision
+    );
     // The provider's reply text never reaches the ledger either: only the
     // numbers the classifier read.
     let reply = format!(

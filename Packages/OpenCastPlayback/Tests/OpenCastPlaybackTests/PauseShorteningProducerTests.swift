@@ -92,6 +92,7 @@ struct PauseShorteningProducerTests {
     }
 
     @available(macOS 27, *)
+    @MainActor
     private func produce(
         _ url: URL,
         from startTime: TimeInterval,
@@ -101,6 +102,9 @@ struct PauseShorteningProducerTests {
             diagnostics: nil
         )
     ) async throws -> [PauseShorteningBlock] {
+        // Reads that start together can fill the cooperative pool, and then none of them returns.
+        try await AVFoundationPlaybackTestGate.acquire()
+        defer { AVFoundationPlaybackTestGate.release() }
         let producer = try await PauseShorteningProducer(
             asset: AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]),
             startTime: startTime,
