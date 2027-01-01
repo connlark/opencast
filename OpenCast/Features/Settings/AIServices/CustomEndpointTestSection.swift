@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct CustomEndpointTestSection: View {
+    static let bottomRowID = "custom-endpoint-test-bottom-row"
+
     @Environment(OpenCastAppModel.self) private var appModel
     @Bindable var editor: CustomEndpointEditor
     @Binding var showsLiveTest: Bool
@@ -24,6 +26,7 @@ struct CustomEndpointTestSection: View {
             Button("Live Test", systemImage: "waveform", action: showLiveTest)
                 .disabled(!editor.canRunLiveTest(needsTest: needsTest))
                 .accessibilityIdentifier("Custom Endpoint Live Test")
+                .id(Self.bottomRowID)
         }
         Section {
             Toggle("Automatically Skip Ads", isOn: $editor.autoSkip)

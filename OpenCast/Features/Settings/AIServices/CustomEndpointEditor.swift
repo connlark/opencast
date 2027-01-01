@@ -67,7 +67,12 @@ final class CustomEndpointEditor {
         return syncChanged || autoSkip != savedAutoSkip
     }
 
-    func test(using appModel: OpenCastAppModel) {
+    func savesAfterTest(syncChanged: Bool, needsTest: Bool) -> Bool {
+        guard canTest, !canSave(syncChanged: syncChanged, needsTest: needsTest) else { return false }
+        return !canChangeSkips(needsTest: needsTest) || syncChanged || autoSkip != savedAutoSkip
+    }
+
+    func test(using appModel: OpenCastAppModel, then onAccepted: (@MainActor () -> Void)? = nil) {
         invalidate()
         guard isLoaded, stillCurrent(in: appModel.analysisKeys) else { return }
         var endpoint: CustomAnalysisEndpoint
@@ -94,10 +99,16 @@ final class CustomEndpointEditor {
                 }
                 tested = endpoint.with(capabilities: capabilities)
                 result = .accepted
+                onAccepted?()
             case .failure(let failure):
                 result = .failed(failure)
             }
         }
+    }
+
+    func cancelTest() {
+        testing?.cancel()
+        testing = nil
     }
 
     private var liveTestEndpoint: CustomAnalysisEndpoint? { tested ?? saved }

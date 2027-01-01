@@ -108,6 +108,34 @@ struct AnalysisKeySheetActionsTests {
         #expect(editor.autoSkip)
     }
 
+    @Test("Save’s own connection test goes on to save only once the server accepts the endpoint")
+    func saveContinuesOnlyAfterAcceptedTest() async throws {
+        let keys = AnalysisProviderKeyStore(storage: InMemoryAnalysisProviderKeyStorage())
+        let app = OpenCastAppModel(
+            library: LibraryStore(localCache: SQLiteLocalLibraryCacheStore.inMemory()),
+            analysisPolicy: .fixed(.baked),
+            analysisKeys: keys,
+            analysisKeyTester: FixedAnalysisKeyTester(results: [.failed(.invalidKey), .accepted]),
+            allowsAutomaticFeedRefresh: false
+        )
+        let editor = CustomEndpointEditor()
+        editor.load(from: keys)
+        editor.draft.baseURL = "https://example.com/v1"
+        editor.draft.model = "model"
+        editor.draft.key.text = AnalysisKeyFixtures.openAIText
+        var continued = 0
+
+        editor.test(using: app) { continued += 1 }
+        try #require(await waitUntil { !editor.isTesting })
+        #expect(continued == 0)
+        #expect(editor.savesAfterTest(syncChanged: false, needsTest: false))
+
+        editor.test(using: app) { continued += 1 }
+        try #require(await waitUntil { !editor.isTesting })
+        #expect(continued == 1)
+        #expect(editor.canSave(syncChanged: false, needsTest: false))
+    }
+
     @Test("Turning off automatic skips takes effect even if enabling sync fails")
     func skipOptOutSurvivesFailedSync() throws {
         let stack = try Stack()

@@ -24,26 +24,34 @@ struct AnalysisProviderKeySheet: View {
     @State private var removalScope = AnalysisSyncedCopyStatus.absent
     @State private var isConfirmingSyncedCopyRemoval = false
     @State private var isConfirmingLocalSave = false
+    @FocusState private var isEditingCustomFields: Bool
+    @State private var customSaveTests = 0
 
     var body: some View {
         NavigationStack {
-            Form {
-                if provider == .custom {
-                    CustomEndpointFields(draft: $custom.draft)
-                        .disabled(!custom.isLoaded)
-                    CustomEndpointTestSection(editor: custom, showsLiveTest: $showsLiveTest)
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .foregroundStyle(.red)
+            ScrollViewReader { proxy in
+                Form {
+                    if provider == .custom {
+                        CustomEndpointFields(draft: $custom.draft)
+                            .disabled(!custom.isLoaded)
+                            .focused($isEditingCustomFields)
+                        CustomEndpointTestSection(editor: custom, showsLiveTest: $showsLiveTest)
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .foregroundStyle(.red)
+                        }
+                        syncSection
+                    } else {
+                        keySection
+                        syncSection
+                        actionsSection
                     }
-                    syncSection
-                } else {
-                    keySection
-                    syncSection
-                    actionsSection
+                    if presence.isSaved {
+                        removeSection
+                    }
                 }
-                if presence.isSaved {
-                    removeSection
+                .onChange(of: customSaveTests) {
+                    revealCustomTest(in: proxy)
                 }
             }
             .navigationTitle(provider.displayName)
@@ -60,12 +68,12 @@ struct AnalysisProviderKeySheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(AIServicesCopy.cancel, action: dismiss.callAsFunction)
+                    Button(AIServicesCopy.cancel, action: cancel)
                         .accessibilityIdentifier("AI Services Cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(AIServicesCopy.save, action: requestSave)
-                        .disabled(!canSave)
+                        .disabled(!canSave && !customSaveNeedsTest)
                         .accessibilityIdentifier("AI Services Save Key")
                         .confirmationDialog(
                             "Save here and remove the key from other devices?",
@@ -87,6 +95,7 @@ struct AnalysisProviderKeySheet: View {
         .onChange(of: custom.draft.usesHTTP) { _, usesHTTP in
             if usesHTTP { syncs = false }
         }
+        .interactiveDismissDisabled(custom.isTesting)
         .onDisappear(perform: discardDraft)
         .onChange(of: draft) { _, _ in
             invalidateTestResult()
@@ -245,6 +254,13 @@ struct AnalysisProviderKeySheet: View {
         return syncs != savedSyncs
     }
 
+    private var customSaveNeedsTest: Bool {
+        provider == .custom && custom.savesAfterTest(
+            syncChanged: savedSyncs != syncs,
+            needsTest: appModel.analysisKeys.customEndpointNeedsTest
+        )
+    }
+
     private var testSubject: AnalysisKeyTestSubject {
         AnalysisKeyTestSubject.choose(draft: draft.text, hasSavedKey: presence.isSaved)
     }
@@ -316,8 +332,17 @@ struct AnalysisProviderKeySheet: View {
         }
     }
 
+    private func cancel() {
+        custom.cancelTest()
+        dismiss()
+    }
+
     private func requestSave() {
-        if provider == .custom, savedSyncs == true, !syncs {
+        if customSaveNeedsTest {
+            isEditingCustomFields = false
+            customSaveTests += 1
+            custom.test(using: appModel, then: requestSave)
+        } else if provider == .custom, savedSyncs == true, !syncs {
             isConfirmingLocalSave = true
         } else {
             save()
@@ -366,6 +391,12 @@ struct AnalysisProviderKeySheet: View {
             draft = AnalysisKeyDraft()
         } else {
             errorMessage = AIServicesCopy.saveFailed
+        }
+    }
+
+    private func revealCustomTest(in proxy: ScrollViewProxy) {
+        withAnimation {
+            proxy.scrollTo(CustomEndpointTestSection.bottomRowID)
         }
     }
 
