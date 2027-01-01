@@ -105,12 +105,14 @@ final class AIServicesSettingsUITests: XCTestCase {
         assertToggle(automaticSkips, isOn: false)
         assertNoFragment(of: Self.openAIFixtureKey, in: app)
         attachSmokeScreenshot(named: "ai_services_custom_test")
-        tapToggle(automaticSkips, to: true)
         app.swipeDown()
         model.tap()
         model.typeText("-b")
         save.tap()
-        assertDoesNotExist(app.navigationBars["Custom Endpoint"], named: "custom sheet after Save tested the edit", timeout: 5)
+        let skipAds = app.buttons["Skip Ads Automatically"]
+        assertHittable(skipAds, named: "automatic skip question after Save tested the edit")
+        skipAds.tap()
+        assertDoesNotExist(app.navigationBars["Custom Endpoint"], named: "custom sheet after Save", timeout: 5)
         assertPickerValue(picker("ad_detection", in: app), beginsWith: "Custom · Untested")
         attachSmokeScreenshot(named: "ai_services_custom_saved")
     }

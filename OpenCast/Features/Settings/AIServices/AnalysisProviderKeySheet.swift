@@ -24,6 +24,7 @@ struct AnalysisProviderKeySheet: View {
     @State private var removalScope = AnalysisSyncedCopyStatus.absent
     @State private var isConfirmingSyncedCopyRemoval = false
     @State private var isConfirmingLocalSave = false
+    @State private var isAskingAboutSkips = false
     @FocusState private var isEditingCustomFields: Bool
     @State private var customSaveTests = 0
 
@@ -82,6 +83,17 @@ struct AnalysisProviderKeySheet: View {
                         ) {
                             Button("Save on This Device Only", role: .destructive, action: save)
                             Button(AIServicesCopy.cancel, role: .cancel) {}
+                        }
+                        .confirmationDialog(
+                            "Automatically skip ads with this model?",
+                            isPresented: $isAskingAboutSkips,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Skip Ads Automatically", action: saveWithSkips)
+                            Button("Show Markers Only", action: saveWithMarkersOnly)
+                            Button(AIServicesCopy.cancel, role: .cancel) {}
+                        } message: {
+                            Text("opencast hasn’t tested this model, and models sometimes mistake parts of the show for ads. You can change this here later.")
                         }
                 }
             }
@@ -342,7 +354,25 @@ struct AnalysisProviderKeySheet: View {
             isEditingCustomFields = false
             customSaveTests += 1
             custom.test(using: appModel, then: requestSave)
-        } else if provider == .custom, savedSyncs == true, !syncs {
+        } else if provider == .custom, custom.asksAboutSkips {
+            isAskingAboutSkips = true
+        } else {
+            confirmSave()
+        }
+    }
+
+    private func saveWithSkips() {
+        custom.answerSkips(true)
+        confirmSave()
+    }
+
+    private func saveWithMarkersOnly() {
+        custom.answerSkips(false)
+        confirmSave()
+    }
+
+    private func confirmSave() {
+        if provider == .custom, savedSyncs == true, !syncs {
             isConfirmingLocalSave = true
         } else {
             save()

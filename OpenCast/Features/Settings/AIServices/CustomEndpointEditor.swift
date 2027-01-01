@@ -14,7 +14,14 @@ final class CustomEndpointEditor {
     private(set) var result: AnalysisKeyTestResult?
     private(set) var message: String?
     private(set) var isLoaded = false
-    var autoSkip = false
+    var autoSkip = false {
+        didSet {
+            if autoSkip != oldValue {
+                hasSkipAnswer = true
+            }
+        }
+    }
+    private var hasSkipAnswer = false
     private var savedEndpointID: UUID?
     private var savedAutoSkip = false
     private var testing: Task<Void, Never>?
@@ -46,6 +53,7 @@ final class CustomEndpointEditor {
             savedEndpointID = keys.customEndpointID
             savedAutoSkip = keys.customAutoSkipEnabled
             autoSkip = savedAutoSkip
+            hasSkipAnswer = false
             isLoaded = true
         } catch {
             message = AIServicesCopy.statusUnavailable
@@ -70,6 +78,13 @@ final class CustomEndpointEditor {
     func savesAfterTest(syncChanged: Bool, needsTest: Bool) -> Bool {
         guard canTest, !canSave(syncChanged: syncChanged, needsTest: needsTest) else { return false }
         return !canChangeSkips(needsTest: needsTest) || syncChanged || autoSkip != savedAutoSkip
+    }
+
+    var asksAboutSkips: Bool { tested != nil && !autoSkip && !hasSkipAnswer }
+
+    func answerSkips(_ skips: Bool) {
+        autoSkip = skips
+        hasSkipAnswer = true
     }
 
     func test(using appModel: OpenCastAppModel, then onAccepted: (@MainActor () -> Void)? = nil) {
@@ -223,6 +238,7 @@ final class CustomEndpointEditor {
         saved = nil
         savedEndpointID = nil
         autoSkip = false
+        hasSkipAnswer = false
         savedAutoSkip = false
         draft = CustomEndpointDraft()
         isLoaded = false
