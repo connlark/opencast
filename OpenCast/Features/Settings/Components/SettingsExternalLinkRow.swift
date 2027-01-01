@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SettingsExternalLinkRow: View {
     let title: String
-    let systemImage: String
+    var systemImage: String?
     let destination: URL
 
     var body: some View {
@@ -12,8 +12,14 @@ struct SettingsExternalLinkRow: View {
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             } label: {
-                Label(title, systemImage: systemImage)
-                    .foregroundStyle(Color.primary)
+                Group {
+                    if let systemImage {
+                        Label(title, systemImage: systemImage)
+                    } else {
+                        Text(title)
+                    }
+                }
+                .foregroundStyle(Color.primary)
             }
         }
         .accessibilityIdentifier("Settings Row \(title)")

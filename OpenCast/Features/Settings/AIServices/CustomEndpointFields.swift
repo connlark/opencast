@@ -33,6 +33,7 @@ struct CustomEndpointFields: View {
                     Text(level.title).tag(level.value)
                 }
             }
+            SettingsExternalLinkRow(title: "Model Discussion", destination: OpenCastConstants.modelDiscussionURL)
         }
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
