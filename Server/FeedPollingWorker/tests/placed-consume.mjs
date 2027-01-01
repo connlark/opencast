@@ -26,9 +26,8 @@ async function test(n, name, fn) {
   catch (error) { results.push({ n, ok: false }); console.log(`PLACED-CONSUME FAIL case ${n}: ${name}: ${String(error?.stack ?? error).split('\n').slice(0, 4).join(' | ')}`); }
 }
 // A run-independent form of rows or payloads: volatile columns dropped, UUIDs masked, JSON columns parsed, sorted.
-// payload_digest hashes the raw payload, its times included, and raw_date is the fixture item's pubDate text from
-// each harness's own start time: both differ between two runs by construction.
-const VOLATILE = /(_at|_ms|_until|_time|lease_id|lease|receipt_id|nonce)$|^(created|updated|lease|observation_id|scan_started|payload_digest|raw_date)/;
+// payload_digest hashes the raw payload, its observation UUID included, so it differs between two runs.
+const VOLATILE = /(_at|_ms|_until|_time|lease_id|lease|receipt_id|nonce)$|^(created|updated|lease|observation_id|scan_started|payload_digest)/;
 // The masks and the re-parse act on every string; the fields they touched are recorded (SCRUBBED), and case 3
 // asserts that none is a content field, so on these fixtures the normalization provably erases no content.
 const SCRUBBED = { uuid: new Set(), json: new Set() }, CONTENT = /title|summary|description|url|guid|link|name|author|text|subtitle|category/;
@@ -306,12 +305,15 @@ if (['1', '2', '4', '6', '9'].some(selected) || !only) {
 
 // ---- Case 3: the same fixtures through the shipped queue() at share 256 (H2) and share 0 (H3).
 if (selected(3)) {
-  async function scenario(share) {
+  async function scenario(share, at) {
     let version = 1;
     const h = await harness(request => (version === 1 ? v1 : v2)(h.now, request), { logs: true, replicas: 2, placed: { share, allowZero: share === '0', bindings: { 1: { NOTIFICATION_FEED_OBSERVATION: 'false' } } } });
     const log = [];
     try {
-      const A = await h.add('https://equivalence.example.com/a');
+      h.now = at;
+      for (const replica of [0, 1]) await h.invoke('freeze', String(at), undefined, replica);
+      await (await (await h.instance.getWorker('delivery-runtime')).fetch('https://delivery.invalid/clock', { method: 'POST', body: String(at - Math.floor(Date.now() / 1000)) })).text();
+      const A = await h.add('https://equivalence.example.com/a', at);
       const firstWake = await wakeOf(h, A);
       const r0 = await h.consume(firstWake); log.push({ label: 'baseline', outcome: r0.outcome, status: r0.status, decision: r0.decision, route: r0.route });
       await drainRecorded(h, log, 'baseline-continuations');
@@ -324,19 +326,19 @@ if (selected(3)) {
       const after = await h.consume(braked, { attempts: 2 }); log.push({ label: 'after-brake', outcome: after.outcome, decision: after.decision, route: after.route });
       await drainRecorded(h, log, 'after-brake-continuations');
       // scan_busy: B's changed scan holds both permits on a hung R2 read; behind a stalled owner C is refused at once.
-      const B = await h.add('https://equivalence.example.com/b');
+      const B = await h.add('https://equivalence.example.com/b', at);
       version = 1; await h.consume(await wakeOnly(h, B)); await drainRecorded(h, log, 'b-baseline');
       version = 2; await due(h, B); const bWake = await wakeOnly(h, B);
       await h.invoke('fault', 'hang_get');
       const hung = h.consume(bWake);
       await until(async () => (await h.invoke('test/stats')).active_permits === 2 && (await h.invoke('fault-state')) === 'hang_get_active', 15000, 'the hung read');
       await h.invoke('clock', '100');
-      const C = await h.add('https://equivalence.example.com/c'); const cWake = await wakeOnly(h, C);
+      const C = await h.add('https://equivalence.example.com/c', at); const cWake = await wakeOnly(h, C);
       const busy = await h.consume(cWake); log.push({ label: 'scan_busy', outcome: busy.outcome, decision: busy.decision, route: busy.route });
       await h.invoke('release-hang'); const hb = await hung; log.push({ label: 'hung-b', outcome: hb.outcome, decision: hb.decision, route: hb.route });
       await h.invoke('clock', '200'); await drainRecorded(h, log, 'continuations'); await h.invoke('clock', '0');
       // A dead-lettered message: the shipped queue()'s dead-letter branch, in process at every share.
-      const D = await h.add('https://equivalence.example.com/d'); const dWake = await wakeOnly(h, D);
+      const D = await h.add('https://equivalence.example.com/d', at); const dWake = await wakeOnly(h, D);
       const dl = await h.consume(dWake, { queue: 'isolated-poll-dlq' }); log.push({ label: 'dead-letter', decision: dl.decision, route: dl.route });
       // Every row of the tables a delivery writes, and every posted payload, normalized (times, UUIDs and leases
       // differ between two runs by construction) and sorted.
@@ -347,8 +349,11 @@ if (selected(3)) {
     } catch (error) { await closeHarness(h, 2); throw error; }
   }
   await test(3, 'equivalence through the shipped queue(): share 256 against share 0 on the same fixtures', async () => {
-    const placedRun = await scenario('256'); let inProcess;
-    try { inProcess = await scenario('0'); } finally { await closeHarness(placedRun.h, 2); }
+    // A delivery scans again when its feed's next slot on the 900 s poll grid is at most 30 s ahead, so runs at
+    // different seconds can differ. Both are frozen at one second of that grid.
+    const at = Math.floor(Date.now() / 900_000) * 900;
+    const placedRun = await scenario('256', at); let inProcess;
+    try { inProcess = await scenario('0', at); } finally { await closeHarness(placedRun.h, 2); }
     await closeHarness(inProcess.h, 2);
     const strip = log => log.map(({ route, ...rest }) => rest);
     console.log(`  share 256: ${JSON.stringify(placedRun.log.map(x => `${x.label}:${x.outcome ?? x.status}:${x.decision}:${x.route}`))}`);
